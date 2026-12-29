@@ -34,10 +34,14 @@ enum {
 };
 
 static const f32 UI_SCROLL_SETTLE_PX  = 0.35f;
+static const f32 UI_SCROLL_SETTLE_VEL = 12.0f;
+static const f32 UI_SCROLL_GLIDE_PX   = 1.5f;
+static const f32 UI_SCROLL_GLIDE_VEL  = 45.0f;
 static const f32 UI_SCROLL_DT_MIN     = 0.001f;
 static const f32 UI_SCROLL_DT_DEF     = 0.016667f;
-static const f32 UI_SCROLL_DT_MAX     = 0.05f;
-static const f32 UI_SCROLL_EXP_RATE   = 22.0f;
+static const f32 UI_SCROLL_DT_MAX     = 0.034f;
+static const f32 UI_SCROLL_SPRING_W   = 15.5f;
+static const f32 UI_SCROLL_EXP_C3     = 0.1666667f;
 static const f32 UI_SCROLL_MAX_GLIDE  = 900.0f;
 static const f32 UI_TB_FONT_PX        = 13.0f;
 static const f32 UI_TB_PAD_X          = 6.0f;
@@ -405,63 +409,98 @@ static inline b32 textbox_handle_input(TextBox *tb, const OS_Input *inp, Arena *
     return changed;
 }
 
-/* ---- Smooth Sub-Pixel Scroll Physics (Pade 1-exp(-22*dt), 0% idle CPU when settled) ---- */
+/* ---- Smooth Sub-Pixel Scroll Physics (Critically damped 2nd-order spring, 0% idle CPU when settled) ---- */
 
 typedef struct {
     f32 cur_y;
     f32 target_y;
+    f32 vel_y;
     b32 dragging_bar;
     i32 drag_grab_y;
 } ScrollState;
+
+static inline b32 smooth_scroll_is_gliding(const ScrollState *sc) {
+    if (!sc) return 0;
+    return (f32_abs(sc->target_y - sc->cur_y) > UI_SCROLL_GLIDE_PX ||
+            f32_abs(sc->vel_y) > UI_SCROLL_GLIDE_VEL) ? 1 : 0;
+}
 
 static inline b32 smooth_scroll_step(ScrollState *sc, f32 max_y, f32 dt, b32 smooth) {
     f32 lim = f32_max(0.0f, max_y);
     sc->target_y = f32_clamp(0.0f, sc->target_y, lim);
     sc->cur_y    = f32_clamp(0.0f, sc->cur_y, lim);
-    if (!smooth) {
+    f32 x0 = sc->cur_y - sc->target_y;
+    if (!smooth || (f32_abs(x0) < UI_SCROLL_SETTLE_PX && f32_abs(sc->vel_y) < UI_SCROLL_SETTLE_VEL)) {
         sc->cur_y = sc->target_y;
-        return 0;
-    }
-    f32 diff = sc->target_y - sc->cur_y;
-    if (diff > -UI_SCROLL_SETTLE_PX && diff < UI_SCROLL_SETTLE_PX) {
-        sc->cur_y = sc->target_y;
+        sc->vel_y = 0.0f;
         return 0;
     }
     f32 step_dt = f32_clamp(UI_SCROLL_DT_MIN, dt > 0.0f ? dt : UI_SCROLL_DT_DEF, UI_SCROLL_DT_MAX);
-    f32 k = step_dt * UI_SCROLL_EXP_RATE;
-    f32 alpha = f32_clamp(0.0f, 1.0f - 1.0f / (1.0f + k + 0.5f * k * k), 1.0f);
-    f32 next_y = sc->cur_y + diff * alpha;
-    if (next_y == sc->cur_y) {
+    f32 wt = UI_SCROLL_SPRING_W * step_dt;
+    f32 decay = 1.0f / (1.0f + wt + 0.5f * wt * wt + UI_SCROLL_EXP_C3 * wt * wt * wt);
+    f32 b = sc->vel_y + UI_SCROLL_SPRING_W * x0;
+    f32 next_y = f32_clamp(0.0f, sc->target_y + (x0 + b * step_dt) * decay, lim);
+    f32 next_v = (sc->vel_y - UI_SCROLL_SPRING_W * b * step_dt) * decay;
+    if ((next_y <= 0.0f && next_v < 0.0f) || (next_y >= lim && next_v > 0.0f)) next_v = 0.0f;
+    if ((next_y == sc->cur_y || f32_abs(sc->target_y - next_y) < UI_SCROLL_SETTLE_PX) &&
+        f32_abs(next_v) < UI_SCROLL_SETTLE_VEL) {
         sc->cur_y = sc->target_y;
+        sc->vel_y = 0.0f;
         return 0;
     }
     sc->cur_y = next_y;
-    f32 rem = sc->target_y - sc->cur_y;
-    if (rem > -UI_SCROLL_SETTLE_PX && rem < UI_SCROLL_SETTLE_PX) {
-        sc->cur_y = sc->target_y;
-        return 0;
-    }
+    sc->vel_y = next_v;
     return 1;
 }
 
 static inline void smooth_scroll_jump(ScrollState *sc, f32 dest_y, f32 max_y, b32 smooth) {
-    f32 lim = f32_max(0.0f, max_y);
-    f32 dst = f32_clamp(0.0f, dest_y, lim);
+    f32 dst = f32_clamp(0.0f, dest_y, f32_max(0.0f, max_y));
     sc->target_y = dst;
     if (!smooth) {
         sc->cur_y = dst;
-    } else {
-        f32 max_glide = UI_SCROLL_MAX_GLIDE;
-        f32 diff = dst - sc->cur_y;
-        if (diff > max_glide) sc->cur_y = dst - max_glide;
-        else if (diff < -max_glide) sc->cur_y = dst + max_glide;
+        sc->vel_y = 0.0f;
+        return;
+    }
+    f32 diff = dst - sc->cur_y;
+    if (diff > UI_SCROLL_MAX_GLIDE) {
+        sc->cur_y = dst - UI_SCROLL_MAX_GLIDE;
+        sc->vel_y = 0.0f;
+    } else if (diff < -UI_SCROLL_MAX_GLIDE) {
+        sc->cur_y = dst + UI_SCROLL_MAX_GLIDE;
+        sc->vel_y = 0.0f;
     }
 }
 
 /* ---- Immediate-Mode Widgets ---- */
 
-static inline UiBtnResult ui_button(const UiFrame *ui, Rect r, Str label, i32 font_px,
-                                    b32 enabled, b32 active, b32 accent, b32 flat) {
+#if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
+#define UI_SRC_PARAMS , const char *ui_f_, i32 ui_l_
+#define UI_SRC_ARGS   , ui_f_, ui_l_
+#define UI_KIT_BEGIN(c, wt, k, lbl, r, fl) \
+    UI_VERIFY_SCOPE_BEGIN((c), (wt), (k), (lbl), (r), (fl), __FILE__, ui_f_, ui_l_)
+#define UI_KIT_END(c) UI_VERIFY_SCOPE_END(c)
+#else
+#define UI_SRC_PARAMS
+#define UI_SRC_ARGS
+#define UI_KIT_BEGIN(c, wt, k, lbl, r, fl) ((void)0)
+#define UI_KIT_END(c) ((void)0)
+#endif
+
+static inline void ui_surface_begin_impl(SwCanvas *c, Str name, Rect r, UiWidgetFlags flags UI_SRC_PARAMS) {
+    (void)c;
+    (void)name;
+    (void)r;
+    (void)flags;
+    UI_KIT_BEGIN(c, UI_WT_SURFACE, UI_WK_SURFACE, name, r, flags);
+}
+
+static inline void ui_surface_end(SwCanvas *c) {
+    (void)c;
+    UI_KIT_END(c);
+}
+
+static inline UiBtnResult ui_button_core(const UiFrame *ui, Rect r, Str label, i32 font_px,
+                                         b32 enabled, b32 active, b32 accent, b32 flat) {
     UiBtnResult res = {0};
     const UiStyle *st = ui->style;
     b32 hot = ui->allow_input && enabled && rect_contains(r, ui->inp->mouse_x, ui->inp->mouse_y);
@@ -500,9 +539,18 @@ static inline UiBtnResult ui_button(const UiFrame *ui, Rect r, Str label, i32 fo
     return res;
 }
 
-static inline UiBtnResult ui_icon_button(const UiFrame *ui, Rect r, DrawIconId icon,
-                                         b32 enabled, b32 active, b32 accent, b32 flat) {
-    UiBtnResult res = ui_button(ui, r, STR_EMPTY, UI_FONT_PX_MIN, enabled, active, accent, flat);
+static inline UiBtnResult ui_button_impl(const UiFrame *ui, Rect r, Str label, i32 font_px,
+                                         b32 enabled, b32 active, b32 accent, b32 flat UI_SRC_PARAMS) {
+    UI_KIT_BEGIN(ui->c, UI_WT_BUTTON, UI_WK_INTERACTIVE, label, r, enabled ? UI_WF_ENABLED : UI_WF_NONE);
+    UiBtnResult res = ui_button_core(ui, r, label, font_px, enabled, active, accent, flat);
+    UI_KIT_END(ui->c);
+    return res;
+}
+
+static inline UiBtnResult ui_icon_button_impl(const UiFrame *ui, Rect r, DrawIconId icon,
+                                              b32 enabled, b32 active, b32 accent, b32 flat UI_SRC_PARAMS) {
+    UI_KIT_BEGIN(ui->c, UI_WT_ICON_BUTTON, UI_WK_INTERACTIVE, draw_icon_label(icon), r, enabled ? UI_WF_ENABLED : UI_WF_NONE);
+    UiBtnResult res = ui_button_core(ui, r, STR_EMPTY, UI_FONT_PX_MIN, enabled, active, accent, flat);
     const UiStyle *st = ui->style;
     Color fg = (accent && active) ? st->accent_fg : st->text;
     if (!enabled) fg.a = UI_BTN_DISABLED_A;
@@ -513,12 +561,14 @@ static inline UiBtnResult ui_icon_button(const UiFrame *ui, Rect r, DrawIconId i
     canvas_push_clip(ui->c, r);
     draw_icon_aa(ui->c, ir, icon, fg);
     canvas_pop_clip(ui->c);
+    UI_KIT_END(ui->c);
     return res;
 }
 
-static inline UiBtnResult ui_icon_toggle_button(const UiFrame *ui, Rect r, DrawIconId icon,
-                                                b32 enabled, b32 on) {
-    UiBtnResult res = ui_button(ui, r, STR_EMPTY, UI_FONT_PX_MIN, enabled, 0, 0, 0);
+static inline UiBtnResult ui_icon_toggle_button_impl(const UiFrame *ui, Rect r, DrawIconId icon,
+                                                     b32 enabled, b32 on UI_SRC_PARAMS) {
+    UI_KIT_BEGIN(ui->c, UI_WT_TOGGLE_BUTTON, UI_WK_INTERACTIVE, draw_icon_label(icon), r, enabled ? UI_WF_ENABLED : UI_WF_NONE);
+    UiBtnResult res = ui_button_core(ui, r, STR_EMPTY, UI_FONT_PX_MIN, enabled, 0, 0, 0);
     const UiStyle *st = ui->style;
     Color fg = on ? st->text : st->muted;
     if (!enabled) fg.a = UI_TOGGLE_DIS_A;
@@ -530,11 +580,13 @@ static inline UiBtnResult ui_icon_toggle_button(const UiFrame *ui, Rect r, DrawI
     canvas_push_clip(ui->c, r);
     draw_icon_aa(ui->c, ir, icon, fg);
     canvas_pop_clip(ui->c);
+    UI_KIT_END(ui->c);
     return res;
 }
 
-static inline UiBtnResult ui_icon_seg_button(const UiFrame *ui, Rect r, DrawIconId icon,
-                                             b32 enabled, b32 active, b32 draw_left_sep, b32 draw_right_sep) {
+static inline UiBtnResult ui_icon_seg_button_impl(const UiFrame *ui, Rect r, DrawIconId icon,
+                                                  b32 enabled, b32 active, b32 draw_left_sep, b32 draw_right_sep UI_SRC_PARAMS) {
+    UI_KIT_BEGIN(ui->c, UI_WT_SEG_BUTTON, UI_WK_INTERACTIVE, draw_icon_label(icon), r, enabled ? UI_WF_ENABLED : UI_WF_NONE);
     UiBtnResult res = {0};
     const UiStyle *st = ui->style;
     b32 hot = ui->allow_input && enabled && rect_contains(r, ui->inp->mouse_x, ui->inp->mouse_y);
@@ -561,20 +613,23 @@ static inline UiBtnResult ui_icon_seg_button(const UiFrame *ui, Rect r, DrawIcon
     canvas_push_clip(ui->c, r);
     draw_icon_aa(ui->c, ir, icon, fg);
     canvas_pop_clip(ui->c);
+    UI_KIT_END(ui->c);
     return res;
 }
 
-static inline b32 ui_link_text(const UiFrame *ui, i32 x, i32 y, i32 font_px, Str label,
-                               Color normal_col, Color hot_col, b32 underline_always, i32 *out_w) {
+static inline b32 ui_link_text_impl(const UiFrame *ui, i32 x, i32 y, i32 font_px, Str label,
+                                    Color normal_col, Color hot_col, b32 underline_always, i32 *out_w UI_SRC_PARAMS) {
     OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, font_px);
     i32 tw = os_text_width(OS_FONT_REGULAR, font_px, label);
     if (out_w) *out_w = tw;
     Rect hit = rect_make(x, y, tw, fm.line_height + UI_LINK_HIT_PAD);
+    UI_KIT_BEGIN(ui->c, UI_WT_LINK, UI_WK_INTERACTIVE, label, hit, UI_WF_ENABLED);
     b32 hot = ui->allow_input && rect_contains(hit, ui->inp->mouse_x, ui->inp->mouse_y);
     if (hot && ui->cursor) *ui->cursor = OS_CURSOR_HAND;
     Color col = hot ? hot_col : normal_col;
     TextDeco deco = (underline_always || hot) ? DECO_UNDERLINE : DECO_NONE;
     draw_text_deco(ui->c, OS_FONT_REGULAR, font_px, x, y, label, col, deco);
+    UI_KIT_END(ui->c);
     return hot && ui->inp->btn_pressed[OS_MBTN_LEFT];
 }
 
@@ -592,7 +647,8 @@ static inline isize textbox_pos_from_x(const TextBox *tb, i32 px, i32 rel_x) {
     return tb->len;
 }
 
-static inline b32 ui_textbox(const UiFrame *ui, Rect r, TextBox *tb, Str placeholder, b32 focused) {
+static inline b32 ui_textbox_impl(const UiFrame *ui, Rect r, TextBox *tb, Str placeholder, b32 focused UI_SRC_PARAMS) {
+    UI_KIT_BEGIN(ui->c, UI_WT_TEXTBOX, UI_WK_INTERACTIVE, placeholder, r, UI_WF_ENABLED | UI_WF_ALLOW_TEXT_CLIP | (focused ? UI_WF_FOCUSED : 0));
     const UiStyle *st = ui->style;
     f32 z = ui->scale;
     b32 clicked = 0;
@@ -717,10 +773,12 @@ static inline b32 ui_textbox(const UiFrame *ui, Rect r, TextBox *tb, Str placeho
         }
     }
     canvas_pop_clip(ui->c);
+    UI_KIT_END(ui->c);
     return clicked;
 }
 
-static inline b32 ui_checkbox(const UiFrame *ui, Rect r, Str label, i32 font_px, b32 checked) {
+static inline b32 ui_checkbox_impl(const UiFrame *ui, Rect r, Str label, i32 font_px, b32 checked UI_SRC_PARAMS) {
+    UI_KIT_BEGIN(ui->c, UI_WT_CHECKBOX, UI_WK_INTERACTIVE, label, r, UI_WF_ENABLED);
     const UiStyle *st = ui->style;
     f32 z = ui->scale;
     b32 hot = ui->allow_input && rect_contains(r, ui->inp->mouse_x, ui->inp->mouse_y);
@@ -744,11 +802,13 @@ static inline b32 ui_checkbox(const UiFrame *ui, Rect r, Str label, i32 font_px,
     (void)rect_cut_left(&rem, ui_sc(z, UI_CHECK_GAP, UI_CHECK_GAP_MIN));
     i32 ty = rem.y + (rem.h - fm.line_height) / 2;
     draw_text(ui->c, OS_FONT_REGULAR, font_px, rem.x, ty, label, st->text);
+    UI_KIT_END(ui->c);
     return hot && ui->inp->btn_pressed[OS_MBTN_LEFT];
 }
 
-static inline b32 ui_slider(const UiFrame *ui, Rect r, f32 value, f32 min_v, f32 max_v,
-                            b32 *dragging, f32 *out_new_val) {
+static inline b32 ui_slider_impl(const UiFrame *ui, Rect r, f32 value, f32 min_v, f32 max_v,
+                                 b32 *dragging, f32 *out_new_val UI_SRC_PARAMS) {
+    UI_KIT_BEGIN(ui->c, UI_WT_SLIDER, UI_WK_INTERACTIVE, STR_EMPTY, r, UI_WF_ENABLED);
     const UiStyle *st = ui->style;
     f32 z = ui->scale;
     f32 span = f32_max(UI_SLIDER_EPS, max_v - min_v);
@@ -785,83 +845,155 @@ static inline b32 ui_slider(const UiFrame *ui, Rect r, f32 value, f32 min_v, f32
     i32 knob_h = i32_min(r.h, ui_sc(z, UI_SLIDER_KNOB_H, UI_SLIDER_KNOB_HMIN));
     i32 knob_x = i32_clamp(r.x, r.x + fill_w - knob_w / 2, r.x + r.w - knob_w);
     draw_rect_fill(ui->c, rect_make(knob_x, r.y + (r.h - knob_h) / 2, knob_w, knob_h), st->text);
+    UI_KIT_END(ui->c);
     return changed;
 }
 
-static inline void ui_scrollbar(const UiFrame *ui, Rect bar, f32 content_h, f32 view_h, ScrollState *sc) {
-    const UiStyle *st = ui->style;
-    f32 z = ui->scale;
+static inline b32 ui_scrollbar_update(const UiFrame *ui, Rect bar, f32 content_h, f32 view_h, ScrollState *sc) {
     f32 max_y = f32_max(0.0f, content_h - view_h);
     if (max_y <= 1.0f || bar.w <= 0 || bar.h <= 0) {
         sc->dragging_bar = 0;
-        return;
+        return 0;
     }
-    i32 min_thumb = i32_min(bar.h, ui_sc(z, UI_SCROLL_THUMB_BASE, UI_SCROLL_THUMB_MIN));
+    i32 min_thumb = i32_min(bar.h, ui_sc(ui->scale, UI_SCROLL_THUMB_BASE, UI_SCROLL_THUMB_MIN));
     i32 thumb_h = i32_clamp(min_thumb, (i32)(bar.h * (view_h / f32_max(1.0f, content_h)) + 0.5f), bar.h);
     i32 travel = i32_max(1, bar.h - thumb_h);
     i32 thumb_y = bar.y + (i32)((f32)travel * f32_clamp(0.0f, sc->cur_y / max_y, 1.0f) + 0.5f);
-
-    b32 over = ui->allow_input && rect_contains(bar, ui->inp->mouse_x, ui->inp->mouse_y);
+    b32 over = ui->allow_input && ui_region_contains(bar, ui->inp->mouse_x, ui->inp->mouse_y);
     if (over && ui->inp->btn_pressed[OS_MBTN_LEFT]) {
         sc->dragging_bar = 1;
         b32 on_thumb = (ui->inp->mouse_y >= thumb_y && ui->inp->mouse_y < thumb_y + thumb_h);
         sc->drag_grab_y = on_thumb ? (ui->inp->mouse_y - thumb_y) : (thumb_h / 2);
     }
-    if (sc->dragging_bar) {
-        if (ui->inp->btn_down[OS_MBTN_LEFT]) {
-            i32 pos = i32_clamp(0, ui->inp->mouse_y - bar.y - sc->drag_grab_y, travel);
-            f32 ny = ((f32)pos / (f32)travel) * max_y;
-            sc->cur_y = ny;
-            sc->target_y = ny;
-            thumb_y = bar.y + pos;
-        } else {
-            sc->dragging_bar = 0;
-        }
+    if (!sc->dragging_bar) return 0;
+    if (!ui->inp->btn_down[OS_MBTN_LEFT]) {
+        sc->dragging_bar = 0;
+        return 0;
     }
-
-    draw_rect_fill(ui->c, bar, st->scroll_track);
-    Color tc = (sc->dragging_bar || over) ? st->scroll_thumb_hot : st->scroll_thumb;
-    i32 inset = ui_sc(z, UI_SCROLL_INSET_BASE, 1);
-    draw_rect_fill(ui->c, rect_make(bar.x + inset, thumb_y + 1,
-                                    i32_max(2, bar.w - inset * 2), i32_max(UI_SCROLL_THUMB_HMIN, thumb_h - 2)), tc);
+    i32 pos = i32_clamp(0, ui->inp->mouse_y - bar.y - sc->drag_grab_y, travel);
+    f32 ny = ((f32)pos / (f32)travel) * max_y;
+    sc->cur_y = ny;
+    sc->target_y = ny;
+    sc->vel_y = 0.0f;
+    return 1;
 }
 
-static inline UiMenuResult ui_menu_list(const UiFrame *ui, Rect pop_rect, i32 pad, i32 row_h, i32 font_px,
-                                        const char *const *labels, i32 count, i32 selected_idx, b32 allow_click) {
+static inline void ui_scrollbar_impl(const UiFrame *ui, Rect bar, f32 content_h, f32 view_h,
+                                     ScrollState *sc, b32 run_input UI_SRC_PARAMS) {
+    f32 max_y = f32_max(0.0f, content_h - view_h);
+    if (max_y <= 1.0f || bar.w <= 0 || bar.h <= 0) {
+        sc->dragging_bar = 0;
+        return;
+    }
+    if (run_input) (void)ui_scrollbar_update(ui, bar, content_h, view_h, sc);
+    UI_KIT_BEGIN(ui->c, UI_WT_SCROLLBAR, UI_WK_INTERACTIVE, STR_EMPTY, bar, UI_WF_ENABLED);
+    i32 min_thumb = i32_min(bar.h, ui_sc(ui->scale, UI_SCROLL_THUMB_BASE, UI_SCROLL_THUMB_MIN));
+    i32 thumb_h = i32_clamp(min_thumb, (i32)(bar.h * (view_h / f32_max(1.0f, content_h)) + 0.5f), bar.h);
+    i32 travel = i32_max(1, bar.h - thumb_h);
+    i32 thumb_y = bar.y + (i32)((f32)travel * f32_clamp(0.0f, sc->cur_y / max_y, 1.0f) + 0.5f);
+    b32 over = ui->allow_input && rect_contains(bar, ui->inp->mouse_x, ui->inp->mouse_y);
+    draw_rect_fill(ui->c, bar, ui->style->scroll_track);
+    Color tc = (sc->dragging_bar || over) ? ui->style->scroll_thumb_hot : ui->style->scroll_thumb;
+    i32 inset = ui_sc(ui->scale, UI_SCROLL_INSET_BASE, 1);
+    draw_rect_fill(ui->c, rect_make(bar.x + inset, thumb_y + 1,
+                                    i32_max(2, bar.w - inset * 2), i32_max(UI_SCROLL_THUMB_HMIN, thumb_h - 2)), tc);
+    UI_KIT_END(ui->c);
+}
+
+static inline UiBtnResult ui_list_row_impl(const UiFrame *ui, Rect r, Str label, Str right_label, i32 font_px,
+                                           b32 selected, b32 allow_click UI_SRC_PARAMS) {
+    UI_KIT_BEGIN(ui->c, UI_WT_LIST_ROW, UI_WK_INTERACTIVE, label, r, UI_WF_ENABLED | UI_WF_ALLOW_TEXT_CLIP);
+    UiBtnResult res = {0};
+    const UiStyle *st = ui->style;
+    b32 hot = ui->allow_input && rect_contains(r, ui->inp->mouse_x, ui->inp->mouse_y);
+    res.hovered = hot;
+    if (hot) {
+        if (ui->cursor) *ui->cursor = OS_CURSOR_HAND;
+        if (allow_click && ui->inp->btn_pressed[OS_MBTN_LEFT])   res.clicked = 1;
+        if (allow_click && ui->inp->btn_pressed[OS_MBTN_MIDDLE]) res.middle_clicked = 1;
+    }
+    if (hot) draw_rect_fill(ui->c, r, st->active_bg);
+    else if (selected) draw_rect_fill(ui->c, r, st->accent_bg);
+    Color fg = (selected && !hot) ? st->accent_fg : st->text;
+    OS_FontStyle fst = selected ? OS_FONT_BOLD : OS_FONT_REGULAR;
+    OS_FontMetrics fm = os_font_metrics(fst, font_px);
+    i32 pad = ui_sc(ui->scale, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
+    i32 ty = r.y + (r.h - fm.line_height) / 2;
+    canvas_push_clip(ui->c, r);
+    draw_text(ui->c, fst, font_px, r.x + pad, ty, label, fg);
+    if (right_label.len > 0) {
+        i32 rw = os_text_width(OS_FONT_REGULAR, font_px, right_label);
+        draw_text(ui->c, OS_FONT_REGULAR, font_px, r.x + r.w - pad - rw, ty, right_label,
+                  (selected && !hot) ? st->accent_fg : st->muted);
+    }
+    canvas_pop_clip(ui->c);
+    UI_KIT_END(ui->c);
+    return res;
+}
+
+static inline UiMenuResult ui_menu_list_impl(const UiFrame *ui, Rect pop_rect, i32 pad, i32 row_h, i32 font_px,
+                                             const char *const *labels, i32 count, i32 selected_idx, b32 allow_click UI_SRC_PARAMS) {
     UiMenuResult res = { -1, -1 };
     const UiStyle *st = ui->style;
     Rect inner = rect_pad(pop_rect, pad);
     if (inner.w < 1) inner.w = 1;
-
+    UI_KIT_BEGIN(ui->c, UI_WT_MENU_LIST, UI_WK_SURFACE, STR_EMPTY, inner, UI_WF_NONE);
     Rect hit_rem = inner;
     for (i32 i = 0; i < count; ++i) {
         Rect row = rect_cut_top(&hit_rem, row_h);
-        if (ui->allow_input && rect_contains(row, ui->inp->mouse_x, ui->inp->mouse_y)) {
+        if (ui->allow_input && rect_contains_raw(row, ui->inp->mouse_x, ui->inp->mouse_y)) {
             res.hovered_idx = i;
             if (ui->cursor) *ui->cursor = OS_CURSOR_HAND;
-            if (allow_click && ui->inp->btn_pressed[OS_MBTN_LEFT]) {
-                res.clicked_idx = i;
-            }
+            if (allow_click && ui->inp->btn_pressed[OS_MBTN_LEFT]) res.clicked_idx = i;
             break;
         }
     }
-
     OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, font_px);
     i32 text_pad = ui_sc(ui->scale, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
     Rect draw_rem = inner;
     for (i32 i = 0; i < count; ++i) {
         Rect row = rect_cut_top(&draw_rem, row_h);
+        Str lbl = str_from_cstr(labels[i]);
+        UI_KIT_BEGIN(ui->c, UI_WT_MENU_ROW, UI_WK_INTERACTIVE, lbl, row, UI_WF_ENABLED);
         b32 is_hov = (i == res.hovered_idx);
         b32 is_sel = (i == selected_idx && res.hovered_idx < 0);
-        if (is_hov) {
-            draw_rect_fill(ui->c, row, st->active_bg);
-        } else if (is_sel) {
-            draw_rect_fill(ui->c, row, st->accent_bg);
-        }
+        if (is_hov) draw_rect_fill(ui->c, row, st->active_bg);
+        else if (is_sel) draw_rect_fill(ui->c, row, st->accent_bg);
         Color fg = is_sel ? st->accent_fg : st->text;
         draw_text(ui->c, is_sel ? OS_FONT_BOLD : OS_FONT_REGULAR, font_px,
-                  row.x + text_pad, row.y + (row.h - fm.line_height) / 2,
-                  str_from_cstr(labels[i]), fg);
+                  row.x + text_pad, row.y + (row.h - fm.line_height) / 2, lbl, fg);
+        UI_KIT_END(ui->c);
     }
+    UI_KIT_END(ui->c);
     return res;
 }
+
+#if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
+#define ui_surface_begin(c, name, r, fl)              ui_surface_begin_impl((c), (name), (r), (fl), __FILE__, __LINE__)
+#define ui_button(ui, r, l, px, en, act, acc, fl)     ui_button_impl((ui), (r), (l), (px), (en), (act), (acc), (fl), __FILE__, __LINE__)
+#define ui_icon_button(ui, r, ic, en, act, acc, fl)   ui_icon_button_impl((ui), (r), (ic), (en), (act), (acc), (fl), __FILE__, __LINE__)
+#define ui_icon_toggle_button(ui, r, ic, en, on)      ui_icon_toggle_button_impl((ui), (r), (ic), (en), (on), __FILE__, __LINE__)
+#define ui_icon_seg_button(ui, r, ic, en, a, ls, rs)  ui_icon_seg_button_impl((ui), (r), (ic), (en), (a), (ls), (rs), __FILE__, __LINE__)
+#define ui_link_text(ui, x, y, px, l, nc, hc, u, ow)  ui_link_text_impl((ui), (x), (y), (px), (l), (nc), (hc), (u), (ow), __FILE__, __LINE__)
+#define ui_textbox(ui, r, tb, ph, foc)                ui_textbox_impl((ui), (r), (tb), (ph), (foc), __FILE__, __LINE__)
+#define ui_checkbox(ui, r, l, px, chk)                ui_checkbox_impl((ui), (r), (l), (px), (chk), __FILE__, __LINE__)
+#define ui_slider(ui, r, v, mn, mx, dr, nv)           ui_slider_impl((ui), (r), (v), (mn), (mx), (dr), (nv), __FILE__, __LINE__)
+#define ui_scrollbar(ui, bar, ch, vh, sc)             ui_scrollbar_impl((ui), (bar), (ch), (vh), (sc), 1, __FILE__, __LINE__)
+#define ui_scrollbar_draw(ui, bar, ch, vh, sc)        ui_scrollbar_impl((ui), (bar), (ch), (vh), (sc), 0, __FILE__, __LINE__)
+#define ui_list_row(ui, r, l, rl, px, sel, ac)        ui_list_row_impl((ui), (r), (l), (rl), (px), (sel), (ac), __FILE__, __LINE__)
+#define ui_menu_list(ui, pr, p, rh, px, ls, n, s, ac) ui_menu_list_impl((ui), (pr), (p), (rh), (px), (ls), (n), (s), (ac), __FILE__, __LINE__)
+#else
+#define ui_surface_begin      ui_surface_begin_impl
+#define ui_button             ui_button_impl
+#define ui_icon_button        ui_icon_button_impl
+#define ui_icon_toggle_button ui_icon_toggle_button_impl
+#define ui_icon_seg_button    ui_icon_seg_button_impl
+#define ui_link_text          ui_link_text_impl
+#define ui_textbox            ui_textbox_impl
+#define ui_checkbox           ui_checkbox_impl
+#define ui_slider             ui_slider_impl
+#define ui_scrollbar(ui, bar, ch, vh, sc)             ui_scrollbar_impl((ui), (bar), (ch), (vh), (sc), 1)
+#define ui_scrollbar_draw(ui, bar, ch, vh, sc)        ui_scrollbar_impl((ui), (bar), (ch), (vh), (sc), 0)
+#define ui_list_row           ui_list_row_impl
+#define ui_menu_list          ui_menu_list_impl
+#endif

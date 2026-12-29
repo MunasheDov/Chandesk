@@ -460,26 +460,34 @@ static void test_settings_quick_boards_and_find_overlay(void) {
     CHECK(app->settings_sub_open == SETTINGS_SUB_NONE && app->focus == FOCUS_NONE);
     CHECK(cstr_eq(app->font_family, "Liberation Sans") && cstr_eq(g_mock_font_family, "Liberation Sans"));
 
-    /* Font size stepper: +, reset, - */
+    /* Font size stepper (matches dd_w width): +, -, - */
     i32 fsz_y = pop_y + 8 + 20 + 26 * 2;
-    i32 step_x0 = sp_x + 270 - 12 - (26 * 2 + 54 + 4 * 2);
-    inp.mouse_x = step_x0 + 26 + 4 + 54 + 4 + 10; /* "+" button */
+    inp.mouse_x = dd_x + 136 - 10; /* "+" button */
     inp.mouse_y = fsz_y + 10;
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&cv, fb, W, H);
     app_update_and_render(app, &inp, &cv, 2.192);
     CHECK(app->font_size == CHAN_DEFAULT_FONT_SIZE + 1);
-    inp.mouse_x = step_x0 + 10; /* "-" button */
+    inp.mouse_x = dd_x + 10; /* "-" button aligned with dropdown left edge */
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&cv, fb, W, H);
     app_update_and_render(app, &inp, &cv, 2.194);
     CHECK(app->font_size == CHAN_DEFAULT_FONT_SIZE);
-    inp.mouse_x = step_x0 + 10; /* "-" again -> 12px */
+    inp.mouse_x = dd_x + 10; /* "-" again -> 12px */
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&cv, fb, W, H);
     app_update_and_render(app, &inp, &cv, 2.196);
     CHECK(app->font_size == CHAN_DEFAULT_FONT_SIZE - 1);
+
+    /* Zoom stepper (matches dd_w width): "-" button at dropdown left edge */
+    inp.mouse_x = dd_x + 10;
+    inp.mouse_y = pop_y + 8 + 20 + 26 * 4 + 10;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.1962);
+    CHECK(app->zoom < 0.99f);
+    app_set_zoom(app, 1.0f);
 
     /* Font rendering dropdown: open -> hover BGR live preview -> Escape revert -> reopen & commit Grayscale -> persist */
     CHECK(app->font_render_mode == OS_FONT_RENDER_AUTO);

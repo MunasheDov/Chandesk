@@ -140,6 +140,7 @@ void chan_handle_scroll(ChanUi *ui, ScrollState *sc, Rect viewport, f32 max_scro
                 if (f32_abs(next_y - sc->cur_y) > WID_AS_EPS) {
                     sc->cur_y = next_y;
                     sc->target_y = next_y;
+                    sc->vel_y = 0.0f;
                     if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
                 }
             }
@@ -150,12 +151,13 @@ void chan_handle_scroll(ChanUi *ui, ScrollState *sc, Rect viewport, f32 max_scro
             }
         }
     } else if (ui->f.allow_input && !scroll_consumed && inp->scroll_y != 0.0f &&
-               rect_contains(viewport, inp->mouse_x, inp->mouse_y)) {
+               ui_region_contains(viewport, inp->mouse_x, inp->mouse_y)) {
         f32 mult = app_effective_scroll_mult(app);
         f32 step = inp->scroll_is_smooth ? WID_SCROLL_SMOOTH_STEP : app->tw.scroll_step_px;
         sc->target_y = f32_clamp(0.0f, sc->target_y + inp->scroll_y * step * mult, max_scroll);
         if (on_wheel_clear_hovers) {
             app->hover_quote.active = 0;
+            app->hover_yt.active = 0;
             hover_media_stop(app);
         }
     }
@@ -181,7 +183,7 @@ void chan_maybe_start_autoscroll(ChanUi *ui, const BrowserTab *tab, Rect viewpor
     const OS_Input *inp = ui->f.inp;
     if (!tab || !ui->f.allow_input || app->autoscroll.mode != AUTOSCROLL_IDLE) return;
     if (max_scroll <= 0.5f || !inp->btn_pressed[OS_MBTN_MIDDLE]) return;
-    if (!rect_contains(viewport, inp->mouse_x, inp->mouse_y)) return;
+    if (!ui_region_contains(viewport, inp->mouse_x, inp->mouse_y)) return;
     if (ui->f.cursor && *ui->f.cursor == OS_CURSOR_HAND) return;
 
     app->autoscroll.mode = AUTOSCROLL_PRESSED;
@@ -192,6 +194,7 @@ void chan_maybe_start_autoscroll(ChanUi *ui, const BrowserTab *tab, Rect viewpor
     app->autoscroll.history_idx = tab->history_idx;
     hover_media_stop(app);
     app->hover_quote.active = 0;
+    app->hover_yt.active = 0;
     app->hover_tooltip.active = 0;
     if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_NS;
     if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
@@ -301,6 +304,7 @@ void app_open_selection_context_menu(AppState *app, i32 x, i32 y) {
     app_close_popover(app, app_cur_tab(app), 0);
     hover_media_stop(app);
     app->hover_quote.active = 0;
+    app->hover_yt.active = 0;
     mem_zero(&app->ctx_menu, sizeof(app->ctx_menu));
     app->ctx_menu.x = x;
     app->ctx_menu.y = y;
@@ -575,6 +579,8 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
     if (out_vid_w) *out_vid_w = vf.w;
     if (out_vid_h) *out_vid_h = vf.h;
 
+    UI_VERIFY_SCOPE_BEGIN(c, CHAN_WT_VIDEO_PLAYER, UI_WK_INTERACTIVE, STR("video"), vid_r,
+                          UI_WF_ENABLED | UI_WF_ALLOW_OVERFLOW, __FILE__, __FILE__, __LINE__);
     if (vf.ready && vf.pixels && vf.w > 0 && vf.h > 0) {
         draw_image_scaled(c, vf.pixels, vf.w, vf.h, vid_r);
     } else {
@@ -602,6 +608,7 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
             if (out_scroll_consumed) *out_scroll_consumed = 1;
         }
     }
+    UI_VERIFY_SCOPE_END(c);
 
     /* Classic video control bar + scrubber directly below */
     Rect cbar = rect_make(vid_r.x, vid_r.y + vid_r.h, vid_r.w, ctrl_h);
@@ -667,6 +674,8 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
 
     i32 scr_w = i32_max(ui_sc(z, WID_SCR_MIN_W_DP, WID_SCR_MIN_W), row.w - ui_sc(z, WID_SCR_GAP_DP, WID_SCR_GAP_MIN));
     Rect scr = rect_make(row.x + 2, row.y, scr_w, row.h);
+    UI_VERIFY_SCOPE_BEGIN(c, CHAN_WT_VIDEO_SCRUBBER, UI_WK_INTERACTIVE, STR("scrubber"), scr,
+                          UI_WF_ENABLED | UI_WF_ALLOW_OVERFLOW, __FILE__, __FILE__, __LINE__);
     b32 scr_hot = ui->f.allow_input && rect_contains(scr, inp->mouse_x, inp->mouse_y);
     if (scr_hot && ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
     if (scr_hot && inp->btn_pressed[OS_MBTN_LEFT] && vf.dur_sec > 0.0) {
@@ -707,11 +716,13 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
     i32 knob_h = i32_min(scr.h, ui_sc(z, WID_KNOB_H_DP, WID_KNOB_H_MIN));
     i32 knob_x = i32_clamp(scr.x, scr.x + fill_w - knob_w / 2, scr.x + scr.w - knob_w);
     draw_rect_fill(c, rect_center_y(rect_make(knob_x, scr.y, knob_w, scr.h), knob_h), th->text);
+    UI_VERIFY_SCOPE_END(c);
     return close_clicked;
 }
 
 void hover_media_trigger(AppState *app, const Post *p, const OS_Input *inp) {
     if (!app || !p || !post_has_media(p)) return;
+    app->hover_yt.active = 0;
     HoverMediaState *hm = &app->hover_media;
     if (!hm->active || hm->media_hash != p->media_hash) {
         hover_media_stop(app);
@@ -896,6 +907,7 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
     i32 py = i32_clamp(HOVER_MEDIA_CLAMP_Y, hm->anchor_y - disp_h / 2, i32_max(HOVER_MEDIA_CLAMP_Y, c->h - disp_h - HOVER_MEDIA_CLAMP_Y));
 
     Rect box = rect_make(px, py, disp_w + 2, disp_h + 2);
+    chan_surface_begin(c, CHAN_WT_HOVERCARD, STR("hover_media"), box, UI_WF_NONE);
     draw_rect_fill(c, rect_make(box.x + HOVER_MEDIA_SHADOW_OFF, box.y + HOVER_MEDIA_SHADOW_OFF, box.w, box.h), rgba(0, 0, 0, HOVER_MEDIA_SHADOW_A));
     draw_rect_fill(c, box, rgb_hex(HOVER_MEDIA_BG_HEX));
 
@@ -922,4 +934,5 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
                   hud, rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, RGBA_MAX));
         *out_needs_redraw = 1;
     }
+    chan_surface_end(c);
 }

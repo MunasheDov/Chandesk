@@ -40,6 +40,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
 
     Rect bar = rect_make(0, top_y, c->w, top_h);
+    chan_surface_begin(c, CHAN_WT_CHROME_BAR, STR("top_bar"), bar, UI_WF_NONE);
     draw_rect_fill(c, bar, th->bar_bg);
     draw_rect_fill(c, rect_get_bottom(bar, 1), th->bar_border);
 
@@ -71,11 +72,12 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
 
     b32 can_home = (cur_entry != 0 && cur_entry->kind == VIEW_THREAD && cur_entry->board[0] != 0);
     ca->home_btn = rect_cut_left(&row, nav_w);
-    if (ui_icon_button(&top_f, ca->home_btn, DRAW_ICON_HOME, can_home, 0, 0, 0).clicked && can_home) {
+    UiBtnResult home_res = ui_icon_button(&top_f, ca->home_btn, DRAW_ICON_HOME, can_home, 0, 0, 0);
+    if (home_res.clicked && can_home) {
         tab_navigate_catalog(app, app->active_tab, cur_entry->board, 0);
         *ui->f.needs_redraw = 1;
     }
-    if (top_f.allow_input && rect_contains(ca->home_btn, inp->mouse_x, inp->mouse_y)) {
+    if (top_f.allow_input && (home_res.hovered || ui_region_contains(ca->home_btn, inp->mouse_x, inp->mouse_y))) {
         Str htip = can_home ? str_fmt(&app->frame, "Back to /%s/", cur_entry->board) : STR("Board index");
         top_bar_set_tooltip(ui, ca, ca->home_btn, htip);
     }
@@ -85,20 +87,21 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
     i32 icon_w = nav_w;
 
     ca->settings_btn = rect_cut_right(&row, icon_w);
-    if (ui_icon_button(&top_f, ca->settings_btn, DRAW_ICON_GEAR, 1, app->popover == POP_SETTINGS, 0, 0).clicked) {
+    UiBtnResult set_res = ui_icon_button(&top_f, ca->settings_btn, DRAW_ICON_GEAR, 1, app->popover == POP_SETTINGS, 0, 0);
+    if (set_res.clicked) {
         app_toggle_popover(app, tab, POP_SETTINGS);
         ca->clicked_chrome_toggle = 1;
         *ui->f.needs_redraw = 1;
     }
-    if (top_f.allow_input && rect_contains(ca->settings_btn, inp->mouse_x, inp->mouse_y))
-        top_bar_set_tooltip(ui, ca, ca->settings_btn, STR("Settings"));
+    if (set_res.hovered) top_bar_set_tooltip(ui, ca, ca->settings_btn, STR("Settings"));
 
     b32 in_thread = (tab && cur_entry && cur_entry->kind == VIEW_THREAD && tab->has_thread);
 
     (void)rect_cut_right(&row, gap_s);
     Rect pref_r = rect_cut_right(&row, icon_w);
     b32 pref_on = (in_thread && tab->prefetch_images);
-    if (ui_icon_toggle_button(&top_f, pref_r, DRAW_ICON_BOLT, in_thread, pref_on).clicked && in_thread) {
+    UiBtnResult pref_res = ui_icon_toggle_button(&top_f, pref_r, DRAW_ICON_BOLT, in_thread, pref_on);
+    if (pref_res.clicked && in_thread) {
         tab->prefetch_images = !tab->prefetch_images;
         if (tab->prefetch_images) {
             chan_prefetch_thread_images(&tab->thread, VW_PREF_IMG_W, VW_PREF_IMG_H, VW_PREF_IMG_MAX);
@@ -108,7 +111,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
         }
         *ui->f.needs_redraw = 1;
     }
-    if (top_f.allow_input && rect_contains(pref_r, inp->mouse_x, inp->mouse_y)) {
+    if (top_f.allow_input && (pref_res.hovered || ui_region_contains(pref_r, inp->mouse_x, inp->mouse_y))) {
         Str ptip = !in_thread ? STR("Prefetch thread images (open a thread)")
                               : (pref_on ? STR("Prefetch thread images: On (click to disable)")
                                          : STR("Prefetch thread images: Off (preload full images)"));
@@ -118,7 +121,8 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
     (void)rect_cut_right(&row, gap_s);
     Rect exp_r = rect_cut_right(&row, icon_w);
     b32 expand_on = (in_thread && (tab->images_expanded || tab->expanded_count > 0));
-    if (ui_icon_toggle_button(&top_f, exp_r, DRAW_ICON_EXPAND, in_thread, expand_on).clicked && in_thread) {
+    UiBtnResult exp_res = ui_icon_toggle_button(&top_f, exp_r, DRAW_ICON_EXPAND, in_thread, expand_on);
+    if (exp_res.clicked && in_thread) {
         if (expand_on) {
             tab_collapse_all_media(app, tab);
             tab->images_expanded = 0;
@@ -128,7 +132,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
         }
         *ui->f.needs_redraw = 1;
     }
-    if (top_f.allow_input && rect_contains(exp_r, inp->mouse_x, inp->mouse_y)) {
+    if (top_f.allow_input && (exp_res.hovered || ui_region_contains(exp_r, inp->mouse_x, inp->mouse_y))) {
         Str etip = !in_thread ? STR("Expand all images (open a thread)")
                               : (expand_on ? STR("Collapse all expanded images")
                                            : STR("Expand all images in thread"));
@@ -174,7 +178,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
             Rect st_r = rect_cut_right(&row, st_w);
             i32 st_ty = st_r.y + (st_r.h - fm12.line_height) / 2;
             draw_text(c, OS_FONT_REGULAR, f12, st_r.x, st_ty, stats_s, th->muted_text);
-            if (top_f.allow_input && rect_contains(st_r, inp->mouse_x, inp->mouse_y)) {
+            if (top_f.allow_input && ui_region_contains(st_r, inp->mouse_x, inp->mouse_y)) {
                 top_bar_set_tooltip(ui, ca, st_r, stats_tip);
             }
         }
@@ -211,7 +215,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
             app->focus = FOCUS_JUMP;
             if (!was_focused) textbox_select_all(&app->jump_box);
             *ui->f.needs_redraw = 1;
-        } else if (rect_contains(addr_r, inp->mouse_x, inp->mouse_y) && inp->btn_pressed[OS_MBTN_RIGHT]) {
+        } else if (ui_region_contains(addr_r, inp->mouse_x, inp->mouse_y) && inp->btn_pressed[OS_MBTN_RIGHT]) {
             app_open_addr_context_menu(app, inp->mouse_x, inp->mouse_y);
             ca->opened_ctx = 1;
             *ui->f.needs_redraw = 1;
@@ -256,24 +260,16 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
             }
             b32 is_cur_b = (cur_entry && str_eq_nocase(str_from_cstr(cur_entry->board), tok));
             Rect qr = rect_cut_left(&qb_r, cw);
-            b32 qhot = rect_contains(qr, inp->mouse_x, inp->mouse_y);
-            if (qhot) {
-                *ui->f.cursor = OS_CURSOR_HAND;
-                if (!is_cur_b) {
-                    app_note_hover_prefetch(app, code_buf, 0, ui->now_sec);
-                }
-                if (inp->btn_pressed[OS_MBTN_LEFT]) {
-                    tab_navigate_catalog(app, app->active_tab, code_buf, 0);
-                    *ui->f.needs_redraw = 1;
-                } else if (inp->btn_pressed[OS_MBTN_MIDDLE]) {
-                    app_create_tab(app, VIEW_CATALOG, code_buf, 0, STR_EMPTY, 0, 0, 1);
-                    *ui->f.needs_redraw = 1;
-                }
+            UiBtnResult qres = chan_quick_board_link(&top_f, qr, tok, f12, ui_sc(z, VW_GAP_S_DP, VW_MIN_GAP_S),
+                                                     qb_ty, is_cur_b, th->subject, th->link, th->quotelink);
+            if (qres.hovered && !is_cur_b) app_note_hover_prefetch(app, code_buf, 0, ui->now_sec);
+            if (qres.clicked) {
+                tab_navigate_catalog(app, app->active_tab, code_buf, 0);
+                *ui->f.needs_redraw = 1;
+            } else if (qres.middle_clicked) {
+                app_create_tab(app, VIEW_CATALOG, code_buf, 0, STR_EMPTY, 0, 0, 1);
+                *ui->f.needs_redraw = 1;
             }
-            draw_text_deco(c, is_cur_b ? OS_FONT_BOLD : OS_FONT_REGULAR, f12,
-                           qr.x + ui_sc(z, VW_GAP_S_DP, VW_MIN_GAP_S), qb_ty, tok,
-                           is_cur_b ? th->subject : (qhot ? th->quotelink : th->link),
-                           qhot ? DECO_UNDERLINE : DECO_NONE);
             drawn_qb++;
         }
         i32 close_w = draw_text(c, OS_FONT_REGULAR, f12, qb_r.x + ui_sc(z, VW_GAP_XS_DP, 1), qb_ty, STR("]"), th->muted_text);
@@ -297,17 +293,18 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
 
     if (on_board_view) {
         ca->sort_btn = rect_cut_left(&mid_r, sort_btn_w);
-        if (ui_button(&top_f, ca->sort_btn, sort_lbl, f12, 1, app->popover == POP_SORT, 0, 0).clicked) {
+        UiBtnResult sort_res = ui_button(&top_f, ca->sort_btn, sort_lbl, f12, 1, app->popover == POP_SORT, 0, 0);
+        if (sort_res.clicked) {
             app_toggle_popover(app, tab, POP_SORT);
             ca->clicked_chrome_toggle = 1;
             *ui->f.needs_redraw = 1;
         }
-        if (top_f.allow_input && rect_contains(ca->sort_btn, inp->mouse_x, inp->mouse_y))
-            top_bar_set_tooltip(ui, ca, ca->sort_btn, STR("Sort order"));
+        if (sort_res.hovered) top_bar_set_tooltip(ui, ca, ca->sort_btn, STR("Sort order"));
         (void)rect_cut_left(&mid_r, gap_s);
 
         ca->view_btn = rect_cut_left(&mid_r, view_btn_w);
-        if (ui_button(&top_f, ca->view_btn, view_lbl, f12, 1, is_classic, 0, 0).clicked) {
+        UiBtnResult view_res = ui_button(&top_f, ca->view_btn, view_lbl, f12, 1, is_classic, 0, 0);
+        if (view_res.clicked) {
             app->board_view_mode = is_classic ? BOARD_DISP_CATALOG : BOARD_DISP_CLASSIC;
             tab->scroll.cur_y = 0.0f;
             tab->scroll.target_y = 0.0f;
@@ -315,7 +312,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
             app->config_save_state = CFG_SAVE_IMMEDIATE;
             *ui->f.needs_redraw = 1;
         }
-        if (top_f.allow_input && rect_contains(ca->view_btn, inp->mouse_x, inp->mouse_y)) {
+        if (view_res.hovered) {
             top_bar_set_tooltip(ui, ca, ca->view_btn,
                                 is_classic ? STR("Board view: Classic (click for Catalog)")
                                            : STR("Board view: Catalog (click for Classic)"));
@@ -324,6 +321,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
         ca->sort_btn = rect_make(0, 0, 0, 0);
         ca->view_btn = rect_make(0, 0, 0, 0);
     }
+    chan_surface_end(c);
 }
 
 static void draw_window_controls(ChanUi *ui, i32 x0, i32 bar_h, i32 btn_w, b32 is_restorable, b32 allow_input) {
@@ -339,11 +337,12 @@ static void draw_window_controls(ChanUi *ui, i32 x0, i32 bar_h, i32 btn_w, b32 i
     Color base_fg = th->text;
     if (!inp->focused) base_fg.a = VW_WIN_UNFOCUSED_A;
 
+    static const char *const kWinBtnNames[VW_WIN_BTN_COUNT] = { "min", "max", "close" };
     Rect ctrl = rect_make(x0, 0, i32_max(btn_w * VW_WIN_BTN_COUNT, c->w - x0), bar_h);
     for (i32 bi = 0; bi < VW_WIN_BTN_COUNT; ++bi) {
         Rect hit_r = rect_cut_left(&ctrl, bi == VW_WIN_BTN_COUNT - 1 ? ctrl.w : btn_w);
         Rect vis_r = rect_get_top(hit_r, draw_h);
-        b32 hot = in_win && rect_contains(hit_r, inp->mouse_x, inp->mouse_y);
+        b32 hot = chan_win_btn_begin(c, inp, in_win, str_from_cstr(kWinBtnNames[bi]), hit_r);
         b32 is_close = (bi == VW_WIN_BTN_COUNT - 1);
 
         if (hot) {
@@ -385,6 +384,7 @@ static void draw_window_controls(ChanUi *ui, i32 x0, i32 bar_h, i32 btn_w, b32 i
             draw_line_aa(c, x0_f, y0_f, x1_f, y1_f, lth, fg);
             draw_line_aa(c, x1_f, y0_f, x0_f, y1_f, lth, fg);
         }
+        chan_win_btn_end(c);
     }
 }
 
@@ -406,6 +406,7 @@ void draw_tab_bar(ChanUi *ui, const HistoryEntry *cur_entry, ChromeAnchors *ca) 
     b32 flush_top = (is_max || is_fs) ? 1 : 0;
 
     Rect bar = rect_make(0, 0, c->w, tabs_h);
+    chan_surface_begin(c, CHAN_WT_CHROME_BAR, STR("tab_bar"), bar, UI_WF_NONE);
     draw_rect_fill(c, bar, th->tab_bg);
     draw_rect_fill(c, rect_get_bottom(bar, 1), th->bar_border);
 
@@ -420,22 +421,30 @@ void draw_tab_bar(ChanUi *ui, const HistoryEntry *cur_entry, ChromeAnchors *ca) 
     i32 drag_min_w = custom_chrome ? ui_sc(z, VW_WIN_DRAG_MIN_DP, VW_MIN_WIN_DRAG_W) : 0;
 
     i32 new_tab_w = ui_sc(z, VW_ZPM_W_DP, VW_MIN_ZPM_W);
+    i32 tab_x_w = ui_sc(z, VW_TAB_XW_DP, VW_MIN_TAB_XW);
+    i32 tab_x_off = ui_sc(z, VW_TAB_XOFF_DP, VW_MIN_TAB_XOFF);
+    i32 tab_txt_pad = ui_sc(z, VW_TAB_TPAD_DP, VW_MIN_TAB_TPAD);
+    i32 plus_reserve = new_tab_w + gap_m + gap_s;
+    i32 tab_area_max = i32_max(0, bar.w - tab_start_x - plus_reserve);
     i32 right_reserve = drag_min_w + new_tab_w + ui_sc(z, VW_TAB_RES_DP, VW_MIN_TAB_RES);
     i32 avail_tabs_w = i32_max(VW_MIN_TAB_W, bar.w - tab_start_x - right_reserve);
     i32 tab_slot_cap = i32_max(VW_MIN_TAB_W, avail_tabs_w / i32_max(1, app->tab_count) - gap_s);
+    i32 per_tab_fit = (app->tab_count > 0) ? (tab_area_max / app->tab_count - gap_s) : tab_area_max;
+    if (per_tab_fit < tab_slot_cap) {
+        tab_slot_cap = i32_max(tab_x_w + gap_s * 2, per_tab_fit);
+    }
     i32 tab_max_w = i32_min(ui_sc(z, VW_TAB_CAP_DP, VW_MIN_TAB_CAP), tab_slot_cap);
     i32 tab_min_w = i32_min(ui_sc(z, VW_TAB_MIN_W_DP, VW_MIN_TAB_W), tab_max_w);
 
     (void)rect_cut_left(&bar, tab_start_x);
     (void)rect_cut_top(&bar, tab_top_pad);
     Rect strip = bar;
+    strip.w = i32_min(strip.w, tab_area_max);
     i32 close_tab_idx = IDX_NONE;
     i32 switch_tab_idx = IDX_NONE;
-    i32 tab_x_w = ui_sc(z, VW_TAB_XW_DP, VW_MIN_TAB_XW);
-    i32 tab_x_off = ui_sc(z, VW_TAB_XOFF_DP, VW_MIN_TAB_XOFF);
-    i32 tab_txt_pad = ui_sc(z, VW_TAB_TPAD_DP, VW_MIN_TAB_TPAD);
 
     Rect tab_rects[MAX_TABS];
+    mem_zero(tab_rects, sizeof(tab_rects));
     Str tab_labels[MAX_TABS];
     Str tab_badges[MAX_TABS];
     Color tab_badge_cols[MAX_TABS];
@@ -473,6 +482,7 @@ void draw_tab_bar(ChanUi *ui, const HistoryEntry *cur_entry, ChromeAnchors *ca) 
                      : i32_clamp(tab_min_w,
                                  os_text_width(OS_FONT_BOLD, f12, tlabel) + badge_w + ui_sc(z, VW_TAB_TW_PAD_DP, VW_MIN_TAB_TW_PAD), tab_max_w);
         Rect tr = rect_cut_left(&strip, tw);
+        if (tr.w <= 0) break;
         (void)rect_cut_left(&strip, gap_s);
         tab_rects[ti] = tr;
         b32 is_act = (ti == app->active_tab);
@@ -482,8 +492,9 @@ void draw_tab_bar(ChanUi *ui, const HistoryEntry *cur_entry, ChromeAnchors *ca) 
         (void)rect_cut_right(&tab_in, i32_max(0, tab_x_off - tab_x_w));
         Rect xr = rect_cut_right(&tab_in, tab_x_w);
         xr.h = i32_max(VW_MIN_TAB_X_H, xr.h);
-        b32 xhot = ui->f.allow_input && rect_contains(xr, inp->mouse_x, inp->mouse_y);
-        b32 thot = ui->f.allow_input && rect_contains(tr, inp->mouse_x, inp->mouse_y);
+        b32 show_close = (xr.w >= tab_x_w / 2);
+        b32 thot = chan_tab_begin(c, inp, ui->f.allow_input, tlabel, tr);
+        b32 xhot = show_close && ui->f.allow_input && rect_contains_raw(xr, inp->mouse_x, inp->mouse_y);
 
         draw_rect_fill(c, tr, is_drag_src ? th->input_bg : (is_act ? th->bar_bg : th->tab_bg));
         if (thot && !is_act && !is_drag_src) {
@@ -534,12 +545,17 @@ void draw_tab_bar(ChanUi *ui, const HistoryEntry *cur_entry, ChromeAnchors *ca) 
         if (is_drag_src) title_col.a = VW_TAB_DRAG_DIM_A;
         draw_text(c, is_act ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, lx, tab_ty, tlabel, title_col);
         canvas_pop_clip(c);
-        i32 x_tw = os_text_width(OS_FONT_BOLD, f12, STR("x"));
-        Color x_col = xhot ? th->quotelink : th->muted_text;
-        if (is_drag_src) x_col.a = VW_TAB_DRAG_DIM_A;
-        draw_text(c, OS_FONT_BOLD, f12, xr.x + i32_max(1, (xr.w - x_tw) / 2),
-                  xr.y + (xr.h - fm12.line_height) / 2,
-                  STR("x"), x_col);
+        if (show_close) {
+            i32 x_tw = os_text_width(OS_FONT_BOLD, f12, STR("x"));
+            Color x_col = xhot ? th->quotelink : th->muted_text;
+            if (is_drag_src) x_col.a = VW_TAB_DRAG_DIM_A;
+            (void)chan_tab_close_hit(c, inp, ui->f.allow_input, xr);
+            draw_text(c, OS_FONT_BOLD, f12, xr.x + i32_max(1, (xr.w - x_tw) / 2),
+                      xr.y + (xr.h - fm12.line_height) / 2,
+                      STR("x"), x_col);
+            chan_tab_close_end(c);
+        }
+        chan_tab_end(c);
     }
 
     i32 plus_x = i32_min(strip.x, i32_max(tab_start_x, win_ctrl_x0 - new_tab_w - gap_m));
@@ -649,4 +665,5 @@ void draw_tab_bar(ChanUi *ui, const HistoryEntry *cur_entry, ChromeAnchors *ca) 
         app_switch_tab(app, switch_tab_idx);
         *ui->f.needs_redraw = 1;
     }
+    chan_surface_end(c);
 }

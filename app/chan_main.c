@@ -86,7 +86,7 @@ static f64 chan_next_timer_deadline(const AppState *app) {
     return next_t;
 }
 
-static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
+static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_bench, b32 live_trace) {
     char exe_dir[PATH_CAP];
     exe_dir[0] = 0;
     os_get_app_dir(OS_DIR_EXE, "chandesk", exe_dir, (isize)sizeof(exe_dir));
@@ -154,10 +154,12 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
 
     /* Default desktop policy: VSync when animating, visibility-based pause, 0-wakeup idle */
     OS_LoopConfig loop_cfg = {0};
-    if (bench_dir && !startup_only) {
+    if (bench_dir && !startup_only && !scroll_bench && !live_trace) {
         loop_cfg.mode = OS_LOOP_UNCAPPED;
         loop_cfg.bg_policy = OS_BG_ALWAYS_RUN;
         loop_cfg.no_vsync = 1;
+    } else if (scroll_bench || live_trace) {
+        loop_cfg.bg_policy = OS_BG_ALWAYS_RUN;
     }
     OS_Loop loop = {0};
     loop.dirty = 1;
@@ -181,13 +183,31 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
             if (next_timer <= 0.0 || stop_at < next_timer) next_timer = stop_at;
         }
 #endif
+#ifdef CHANDESK_BENCH
+        if (scroll_bench) {
+            loop_cfg.max_wait_ms = bench_scroll_wait_ms(&bench, os_now_sec());
+        }
+#endif
         b32 woke = chan_jobs_take_wakeup();
-        if (woke) scroll_blit_invalidate_cache(&app->scroll_blit);
+        if (woke && app->scroll_blit.had_pending_media) {
+            scroll_blit_invalidate_cache(&app->scroll_blit);
+        }
         OS_StepAction act = os_loop_step(&loop, &loop_cfg, &inp, woke, next_timer, &now);
         if (os_window_should_close()) break;
 
+#ifdef CHANDESK_BENCH
+        if (scroll_bench) {
+            bench_scroll_pre_render(app, &inp, now, start_t, &bench, &loop.dirty);
+            if (loop.dirty && act != OS_STEP_RENDER) {
+                act = OS_STEP_RENDER;
+                loop.dirty = 0;
+            }
+        }
+#endif
+
         if (act == OS_STEP_RENDER) {
             last_activity_t = now;
+            f64 frame_t0 = os_now_sec();
             u32 *pixels = os_window_pixels(&fb_w, &fb_h);
             if (pixels && fb_w > 0 && fb_h > 0) {
                 PROF_BEGIN("frame_total");
@@ -203,7 +223,13 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
                     prewarm_pending = 1;
                 }
                 PROF_END();
+#ifdef CHANDESK_BENCH
+                if (scroll_bench) {
+                    bench_scroll_post_render(bench_dir, app, frame_t0, os_now_sec(), start_t, &bench);
+                }
+#endif
             }
+            (void)frame_t0;
         } else if (act == OS_STEP_TIMER_ONLY) {
             app->last_time_sec = now;
             if (app_poll_http(app, now)) loop.dirty = 1;
@@ -229,7 +255,7 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
             if (now - start_t >= kBenchStartupSec) {
                 os_window_request_quit();
             }
-        } else if (bench_dir) {
+        } else if (bench_dir && !scroll_bench && !live_trace) {
             bench_step(bench_dir, app, &inp, now, start_t, &bench, &loop.dirty, &loop.animating);
         }
 #endif
@@ -253,22 +279,24 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
 void __stdcall ExitProcess(u32 exit_code);
 
 void WinMainCRTStartup(void) {
-    i32 rc = chan_run_app(0, 0);
+    i32 rc = chan_run_app(0, 0, 0, 0);
     ExitProcess((u32)rc);
 }
 #else
 int main(int argc, char **argv) {
     const char *bench_dir = 0;
     b32 startup_only = 0;
+    b32 scroll_bench = 0;
+    b32 live_trace = 0;
 #ifdef CHANDESK_BENCH
     int cli_rc = 0;
-    if (bench_handle_cli(argc, argv, &bench_dir, &startup_only, &cli_rc)) {
+    if (bench_handle_cli(argc, argv, &bench_dir, &startup_only, &scroll_bench, &live_trace, &cli_rc)) {
         return cli_rc;
     }
 #else
     (void)argc;
     (void)argv;
 #endif
-    return (int)chan_run_app(bench_dir, startup_only);
+    return (int)chan_run_app(bench_dir, startup_only, scroll_bench, live_trace);
 }
 #endif

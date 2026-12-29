@@ -11,8 +11,9 @@
  *   ./nob lint           Run style & boundary checker
  *   ./nob release        Build Linux Release (bin/chandesk)
  *   ./nob debug          Build Linux Debug (ASan + UBSan)
- *   ./nob test           Build & run headless core tests (Linux)
- *   ./nob debug test     Build & run headless core tests under ASan + UBSan
+ *   ./nob test           Build & run headless core tests + clint tests + G-buffer UI verifier (Linux)
+ *   ./nob debug test     Build & run headless tests + UI verifier under ASan + UBSan
+ *   ./nob verify-ui      Build & run headless widget-tree/G-buffer UI verifier (pass tool flags after --)
  *   ./nob win            Build CRT-free Windows x64 Release (bin/chandesk.exe)
  *   ./nob win-test       Build CRT-free Windows x64 test binary (bin/test_core.exe)
  *   ./nob dist           Build Linux + Win64 Release, bundle fonts/desktop, emit dist/chandesk-manifest.ini
@@ -41,6 +42,7 @@ static const char *const kAppCoreSrcs[] = {
     "app/chan_views.c",
     "app/chan_popovers.c",
     "app/chan_ram_treemap.c",
+    "app/chan_syntax.c",
 };
 
 static const char *const kAppRuntimeSrcs[] = {
@@ -313,24 +315,34 @@ static void append_common_cc_flags(NobCmd *cmd, TargetOS os, BuildCfg cfg, b32 i
     }
 }
 
+static b32 build_host_tool(const char *cc, const char *src, const char *out_bin,
+                           const char *const *deps, isize n_deps, const char *extra_flag) {
+    if (!nob_needs_rebuild(out_bin, deps, n_deps)) return 1;
+    NobCmd cmd = {0};
+    nob_cmd_push(&cmd, cc);
+    nob_cmd_add(&cmd, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", src);
+    if (extra_flag && extra_flag[0]) nob_cmd_push(&cmd, extra_flag);
+    nob_cmd_add(&cmd, "-o", out_bin);
+    char label[128];
+    cstr_fmt(label, (isize)sizeof(label), "[CC] %s", out_bin);
+    b32 ok = nob_run_sync(&cmd, label);
+    nob_cmd_free(&cmd);
+    return ok;
+}
+
 static b32 run_codegen(void) {
     if (!nob_mkdir_p("bin") || !nob_mkdir_p("gen")) return 0;
 #ifdef _WIN32
-    const char *gen_bin = "bin/gen_containers.exe";
     const char *cc = pick_cc(TARGET_WIN32);
+    const char *gen_bin = "bin/gen_containers.exe", *tw_bin = "bin/gen_tweaks.exe", *ic_bin = "bin/gen_icon.exe";
+    const char *ic_lm = 0;
 #else
-    const char *gen_bin = "bin/gen_containers";
     const char *cc = pick_cc(TARGET_LINUX);
+    const char *gen_bin = "bin/gen_containers", *tw_bin = "bin/gen_tweaks", *ic_bin = "bin/gen_icon";
+    const char *ic_lm = "-lm";
 #endif
-    const char *tool_deps[] = { "tools/gen_containers.c", "base/nob.h", "base/base.h", "base/base_str.h" };
-    if (nob_needs_rebuild(gen_bin, tool_deps, countof(tool_deps))) {
-        NobCmd cmd = {0};
-        nob_cmd_push(&cmd, cc);
-        nob_cmd_add(&cmd, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", "tools/gen_containers.c", "-o", gen_bin);
-        b32 ok = nob_run_sync(&cmd, "[CC] bin/gen_containers");
-        nob_cmd_free(&cmd);
-        if (!ok) return 0;
-    }
+    const char *c_deps[] = { "tools/gen_containers.c", "base/nob.h", "base/base.h", "base/base_str.h" };
+    if (!build_host_tool(cc, "tools/gen_containers.c", gen_bin, c_deps, countof(c_deps), 0)) return 0;
     const char *gen_deps[] = { "app/containers.def", gen_bin };
     if (nob_needs_rebuild("gen/containers.h", gen_deps, countof(gen_deps))) {
         NobCmd run = {0};
@@ -339,20 +351,8 @@ static b32 run_codegen(void) {
         nob_cmd_free(&run);
         if (!ok) return 0;
     }
-#ifdef _WIN32
-    const char *tw_bin = "bin/gen_tweaks.exe";
-#else
-    const char *tw_bin = "bin/gen_tweaks";
-#endif
-    const char *tw_tool_deps[] = { "tools/gen_tweaks.c", "base/nob.h", "base/base.h", "base/base_str.h" };
-    if (nob_needs_rebuild(tw_bin, tw_tool_deps, countof(tw_tool_deps))) {
-        NobCmd cmd = {0};
-        nob_cmd_push(&cmd, cc);
-        nob_cmd_add(&cmd, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", "tools/gen_tweaks.c", "-o", tw_bin);
-        b32 ok = nob_run_sync(&cmd, "[CC] bin/gen_tweaks");
-        nob_cmd_free(&cmd);
-        if (!ok) return 0;
-    }
+    const char *t_deps[] = { "tools/gen_tweaks.c", "base/nob.h", "base/base.h", "base/base_str.h" };
+    if (!build_host_tool(cc, "tools/gen_tweaks.c", tw_bin, t_deps, countof(t_deps), 0)) return 0;
     const char *tw_deps[] = { "app/tweaks.def", tw_bin };
     if (nob_needs_rebuild("gen/tweaks.h", tw_deps, countof(tw_deps))) {
         NobCmd run = {0};
@@ -361,24 +361,8 @@ static b32 run_codegen(void) {
         nob_cmd_free(&run);
         if (!ok) return 0;
     }
-#ifdef _WIN32
-    const char *ic_bin = "bin/gen_icon.exe";
-#else
-    const char *ic_bin = "bin/gen_icon";
-#endif
-    const char *ic_tool_deps[] = { "tools/gen_icon.c", "base/nob.h", "base/base.h", "base/base_str.h" };
-    if (nob_needs_rebuild(ic_bin, ic_tool_deps, countof(ic_tool_deps))) {
-        NobCmd cmd = {0};
-        nob_cmd_push(&cmd, cc);
-        nob_cmd_add(&cmd, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", "tools/gen_icon.c");
-#ifndef _WIN32
-        nob_cmd_push(&cmd, "-lm");
-#endif
-        nob_cmd_add(&cmd, "-o", ic_bin);
-        b32 ok = nob_run_sync(&cmd, "[CC] bin/gen_icon");
-        nob_cmd_free(&cmd);
-        if (!ok) return 0;
-    }
+    const char *i_deps[] = { "tools/gen_icon.c", "base/nob.h", "base/base.h", "base/base_str.h" };
+    if (!build_host_tool(cc, "tools/gen_icon.c", ic_bin, i_deps, countof(i_deps), ic_lm)) return 0;
     const char *ic_deps[] = { "tools/gen_icon.c", ic_bin };
     if (nob_needs_rebuild("assets/chandesk.ico", ic_deps, countof(ic_deps)) ||
         nob_needs_rebuild("assets/chandesk.png", ic_deps, countof(ic_deps)) ||
@@ -392,86 +376,65 @@ static b32 run_codegen(void) {
     return 1;
 }
 
-static b32 run_clint(b32 include_rep) {
+static b32 run_clint_common(const char *src, const char *out_bin, BuildCfg cfg, b32 is_test, b32 include_rep) {
     if (!nob_mkdir_p("bin")) return 0;
 #ifdef _WIN32
-    const char *out_bin = "bin/clint.exe";
     const char *cc = pick_cc(TARGET_WIN32);
 #else
-    const char *out_bin = "bin/clint";
     const char *cc = pick_cc(TARGET_LINUX);
 #endif
     const char *deps[] = {
-        "tools/clint_cli.c",
-        "tools/clint/clint.h",
-        "tools/clint/clint_tables.h",
-        "tools/clint/clint_scan.h",
-        "tools/clint/clint_rep.h",
-        "base/base.h",
-        "base/base_str.h",
-        "base/nob.h",
-    };
-    if (nob_needs_rebuild(out_bin, deps, countof(deps))) {
-        NobCmd cmd = {0};
-        nob_cmd_push(&cmd, cc);
-        nob_cmd_add(&cmd,
-            "-std=c11", "-O2", "-s", "-Wall", "-Wextra", "-Wno-unused-function",
-            "-I.", "tools/clint_cli.c", "-o", out_bin
-        );
-        b32 ok = nob_run_sync(&cmd, "[CC] bin/clint");
-        nob_cmd_free(&cmd);
-        if (!ok) return 0;
-    }
-    NobCmd run = {0};
-    nob_cmd_push(&run, out_bin);
-    if (!include_rep) nob_cmd_push(&run, "--no-rep");
-    b32 ok = nob_run_sync(&run, include_rep ? "[LINT] bin/clint" : "[LINT] bin/clint --no-rep");
-    nob_cmd_free(&run);
-    return ok;
-}
-
-static b32 run_clint_tests(BuildCfg cfg) {
-    if (!nob_mkdir_p("bin")) return 0;
-#ifdef _WIN32
-    const char *out_bin = "bin/test_clint.exe";
-    const char *cc = pick_cc(TARGET_WIN32);
-#else
-    const char *out_bin = (cfg == CFG_DEBUG) ? "bin/test_clint_asan" : "bin/test_clint";
-    const char *cc = pick_cc(TARGET_LINUX);
-#endif
-    const char *deps[] = {
-        "tools/test_clint.c",
-        "tools/clint/clint.h",
-        "tools/clint/clint_tables.h",
-        "tools/clint/clint_scan.h",
-        "tools/clint/clint_rep.h",
-        "base/base.h",
-        "base/base_str.h",
-        "base/nob.h",
+        src, "tools/clint/clint.h", "tools/clint/clint_tables.h",
+        "tools/clint/clint_scan.h", "tools/clint/clint_rep.h",
+        "base/base.h", "base/base_str.h", "base/nob.h",
     };
     if (nob_needs_rebuild(out_bin, deps, countof(deps))) {
         NobCmd cmd = {0};
         nob_cmd_push(&cmd, cc);
         nob_cmd_add(&cmd, "-std=c11", "-Wall", "-Wextra", "-Wno-unused-function", "-I.");
-        if (cfg == CFG_DEBUG) {
+        if (is_test && cfg == CFG_DEBUG) {
 #ifndef _WIN32
             nob_cmd_add(&cmd, "-O0", "-g", "-fsanitize=address,undefined");
 #else
             nob_cmd_add(&cmd, "-O0", "-g");
 #endif
-        } else {
+        } else if (is_test) {
             nob_cmd_add(&cmd, "-O2");
+        } else {
+            nob_cmd_add(&cmd, "-O2", "-s");
         }
-        nob_cmd_add(&cmd, "tools/test_clint.c", "-o", out_bin);
-        b32 ok = nob_run_sync(&cmd, "[CC] test_clint");
+        nob_cmd_add(&cmd, src, "-o", out_bin);
+        char lbl[128];
+        cstr_fmt(lbl, (isize)sizeof(lbl), "[CC] %s", out_bin);
+        b32 ok = nob_run_sync(&cmd, lbl);
         nob_cmd_free(&cmd);
         if (!ok) return 0;
     }
     NobCmd run = {0};
     nob_cmd_push(&run, out_bin);
-    b32 ok = nob_run_sync(&run, (cfg == CFG_DEBUG) ? "[TEST] test_clint (asan)" : "[TEST] test_clint");
+    if (!is_test && !include_rep) nob_cmd_push(&run, "--no-rep");
+    const char *rlbl = is_test
+        ? ((cfg == CFG_DEBUG) ? "[TEST] test_clint (asan)" : "[TEST] test_clint")
+        : (include_rep ? "[LINT] bin/clint" : "[LINT] bin/clint --no-rep");
+    b32 ok = nob_run_sync(&run, rlbl);
     nob_cmd_free(&run);
     return ok;
+}
+
+static b32 run_clint(b32 include_rep) {
+#ifdef _WIN32
+    return run_clint_common("tools/clint_cli.c", "bin/clint.exe", CFG_RELEASE, 0, include_rep);
+#else
+    return run_clint_common("tools/clint_cli.c", "bin/clint", CFG_RELEASE, 0, include_rep);
+#endif
+}
+
+static b32 run_clint_tests(BuildCfg cfg) {
+#ifdef _WIN32
+    return run_clint_common("tools/test_clint.c", "bin/test_clint.exe", cfg, 1, 0);
+#else
+    return run_clint_common("tools/test_clint.c", (cfg == CFG_DEBUG) ? "bin/test_clint_asan" : "bin/test_clint", cfg, 1, 0);
+#endif
 }
 
 static b32 link_binary(const char *cc, TargetOS os, BuildCfg cfg, const char *out_bin,
@@ -515,6 +478,73 @@ static b32 link_binary(const char *cc, TargetOS os, BuildCfg cfg, const char *ou
         if (sz > 0) nob_print("[OK] %s (%.1f KB)\n", out_bin, (f64)sz / 1024.0);
     }
     return 1;
+}
+
+static b32 link_binary(const char *cc, TargetOS os, BuildCfg cfg, const char *out_bin,
+                       const char *const *link_in, isize n_in, b32 is_app);
+
+static b32 run_verify_ui(BuildCfg cfg, i32 jobs, char **extra_argv, i32 extra_argc) {
+#ifdef _WIN32
+    (void)cfg;
+    (void)jobs;
+    (void)extra_argv;
+    (void)extra_argc;
+    return 1;
+#else
+    const char *cc = pick_cc(TARGET_LINUX);
+    const char *obj_dir = (cfg == CFG_DEBUG) ? "build/linux-verify-debug" : "build/linux-verify";
+    const char *out_bin = (cfg == CFG_DEBUG) ? "bin/ui_verify_asan" : "bin/ui_verify";
+    if (!nob_mkdir_p(obj_dir) || !nob_mkdir_p("bin")) return 0;
+
+    char stamp[256], sig[256];
+    cstr_fmt(stamp, (isize)sizeof(stamp), "%s/.flags", obj_dir);
+    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s cfg=%d verify=v1", cc, (i32)cfg);
+    nob_sync_flags_stamp(stamp, sig);
+
+    const char *srcs[20];
+    b32 is_ft[20];
+    isize n = 0;
+    for (isize i = 0; i < countof(kAppCoreSrcs); ++i) {
+        srcs[n] = kAppCoreSrcs[i];
+        is_ft[n++] = 0;
+    }
+    static const char *const kVerifyExtra[] = { "platform/os_linux_font.c", "platform/os_linux_sys.c", "app/verify_ui.c" };
+    for (isize i = 0; i < countof(kVerifyExtra); ++i) {
+        srcs[n] = kVerifyExtra[i];
+        is_ft[n++] = (i < 2);
+    }
+
+    NobPool pool;
+    nob_pool_init(&pool, jobs);
+    char objs[20][512], deps[20][512];
+    for (isize i = 0; i < n; ++i) {
+        obj_paths(obj_dir, srcs[i], objs[i], (isize)sizeof(objs[i]), deps[i], (isize)sizeof(deps[i]));
+        if (!nob_needs_rebuild_dep(objs[i], srcs[i], deps[i], stamp)) continue;
+        NobCmd cmd = {0};
+        nob_cmd_push(&cmd, cc);
+        append_common_cc_flags(&cmd, TARGET_LINUX, cfg, is_ft[i]);
+        nob_cmd_add(&cmd, "-DBASE_UI_VERIFY=1", "-MMD", "-MF", deps[i], "-c", srcs[i], "-o", objs[i]);
+        char lbl[256];
+        cstr_fmt(lbl, (isize)sizeof(lbl), "[CC verify] %s", srcs[i]);
+        nob_pool_submit(&pool, &cmd, lbl);
+        nob_cmd_free(&cmd);
+    }
+    if (!nob_pool_finish(&pool)) return 0;
+
+    const char *link_in[24];
+    isize ni = 0;
+    for (isize i = 0; i < n; ++i) link_in[ni++] = objs[i];
+    link_in[ni++] = stamp;
+    link_in[ni++] = stamp;
+    if (!link_binary(cc, TARGET_LINUX, cfg, out_bin, link_in, ni, 1)) return 0;
+
+    NobCmd run = {0};
+    nob_cmd_push(&run, out_bin);
+    for (i32 i = 0; i < extra_argc; ++i) nob_cmd_push(&run, extra_argv[i]);
+    b32 ok = nob_run_sync(&run, (cfg == CFG_DEBUG) ? "[VERIFY-UI] bin/ui_verify_asan" : "[VERIFY-UI] bin/ui_verify");
+    nob_cmd_free(&run);
+    return ok;
+#endif
 }
 
 static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test, i32 jobs) {
@@ -834,110 +864,89 @@ static b32 run_kit_check(b32 also_win) {
     return 1;
 }
 
+static b32 run_test_suite(BuildCfg cfg, i32 jobs, char **extra_argv, i32 extra_argc) {
+    NobCmd run = {0};
+    nob_cmd_add(&run, "./bin/test_core");
+    const char *lbl = (cfg == CFG_DEBUG) ? "[TEST] ./bin/test_core (debug/asan)" : "[TEST] ./bin/test_core";
+    b32 ok = nob_run_sync(&run, lbl);
+    nob_cmd_free(&run);
+    if (!ok) return 0;
+    if (!run_clint_tests(cfg)) return 0;
+    if (!run_verify_ui(cfg, jobs, extra_argv, extra_argc)) return 0;
+    return 1;
+}
+
 int main(int argc, char **argv) {
     NOB_SELF_REBUILD(argc, argv, "base/nob.h", "base/base.h", "base/base_str.h",
                      "base/base_updater.h", "app/chan_version.h");
 
-    b32 do_clean = 0;
-    b32 do_gen = 0;
-    b32 do_lint = 0;
-    b32 do_no_lint = 0;
-    b32 do_debug = 0;
-    b32 do_release = 0;
-    b32 do_bench = 0;
-    b32 do_test = 0;
-    b32 do_win = 0;
-    b32 do_win_test = 0;
-    b32 do_dist = 0;
-    b32 do_kit_check = 0;
-    b32 do_all = 0;
-    i32 jobs = 0;
+    b32 do_clean = 0, do_gen = 0, do_lint = 0, do_no_lint = 0;
+    b32 do_debug = 0, do_release = 0, do_bench = 0, do_test = 0, do_verify_ui = 0;
+    b32 do_win = 0, do_win_test = 0, do_dist = 0, do_kit_check = 0, do_all = 0;
+    i32 jobs = 0, extra_argc = 0;
+    char **extra_argv = 0;
 
     for (i32 i = 1; i < argc; ++i) {
         const char *a = argv[i];
-        if (cstr_eq(a, "-v") || cstr_eq(a, "--verbose")) {
+        if (cstr_eq(a, "--")) {
+            extra_argv = argv + i + 1;
+            extra_argc = argc - (i + 1);
+            break;
+        } else if (cstr_eq(a, "-v") || cstr_eq(a, "--verbose")) {
             g_nob_verbose = 1;
         } else if (cstr_starts_with(a, "-j") && a[2]) {
             i64 jv = 0;
             if (str_parse_i64(str_from_cstr(a + 2), &jv)) jobs = (i32)jv;
-        } else if (cstr_eq(a, "clean")) {
-            do_clean = 1;
-        } else if (cstr_eq(a, "gen")) {
-            do_gen = 1;
-        } else if (cstr_eq(a, "lint")) {
-            do_lint = 1;
-        } else if (cstr_eq(a, "--no-lint")) {
-            do_no_lint = 1;
-        } else if (cstr_eq(a, "debug")) {
-            do_debug = 1;
-        } else if (cstr_eq(a, "release")) {
-            do_release = 1;
-        } else if (cstr_eq(a, "bench")) {
-            do_bench = 1;
-        } else if (cstr_eq(a, "test")) {
-            do_test = 1;
-        } else if (cstr_eq(a, "win") || cstr_eq(a, "windows")) {
-            do_win = 1;
-        } else if (cstr_eq(a, "win-test")) {
-            do_win_test = 1;
-        } else if (cstr_eq(a, "dist")) {
-            do_dist = 1;
-        } else if (cstr_eq(a, "kit-check")) {
-            do_kit_check = 1;
-        } else if (cstr_eq(a, "all")) {
-            do_all = 1;
-        } else if (cstr_eq(a, "-h") || cstr_eq(a, "--help")) {
-            nob_print("Usage: %s [release|debug|test|gen|lint|win|win-test|dist|kit-check|bench|all|clean] [-v] [-jN] [--no-lint]\n", argv[0]);
+        } else if (cstr_eq(a, "clean")) do_clean = 1;
+        else if (cstr_eq(a, "gen")) do_gen = 1;
+        else if (cstr_eq(a, "lint")) do_lint = 1;
+        else if (cstr_eq(a, "--no-lint")) do_no_lint = 1;
+        else if (cstr_eq(a, "debug")) do_debug = 1;
+        else if (cstr_eq(a, "release")) do_release = 1;
+        else if (cstr_eq(a, "bench")) do_bench = 1;
+        else if (cstr_eq(a, "test")) do_test = 1;
+        else if (cstr_eq(a, "verify-ui")) do_verify_ui = 1;
+        else if (cstr_eq(a, "win") || cstr_eq(a, "windows")) do_win = 1;
+        else if (cstr_eq(a, "win-test")) do_win_test = 1;
+        else if (cstr_eq(a, "dist")) do_dist = 1;
+        else if (cstr_eq(a, "kit-check")) do_kit_check = 1;
+        else if (cstr_eq(a, "all")) do_all = 1;
+        else if (cstr_eq(a, "-h") || cstr_eq(a, "--help")) {
+            nob_print("Usage: %s [release|debug|test|verify-ui|gen|lint|win|win-test|dist|kit-check|bench|all|clean] [-v] [-jN] [--no-lint] [-- <tool-args>]\n", argv[0]);
             return 0;
-        } else {
-            nob_die("unknown argument '%s' (try --help)", a);
-        }
+        } else nob_die("unknown argument '%s' (try --help)", a);
     }
 
+    b32 has_build_cmd = do_debug || do_release || do_bench || do_test || do_verify_ui ||
+                        do_win || do_win_test || do_dist || do_kit_check || do_all;
     if (do_clean) {
         nob_print("[CLEAN] build/ bin/\n");
         nob_rm_rf("build");
         nob_rm_rf("bin");
-        if (!do_gen && !do_lint && !do_debug && !do_release && !do_bench &&
-            !do_test && !do_win && !do_win_test && !do_all) {
-            return 0;
-        }
+        if (!do_gen && !do_lint && !has_build_cmd) return 0;
     }
 
     if (!run_codegen()) return 1;
-    if (do_gen && !do_lint && !do_debug && !do_release && !do_bench &&
-        !do_test && !do_win && !do_win_test && !do_all) {
-        return 0;
-    }
+    if (do_gen && !do_lint && !has_build_cmd) return 0;
 
-    if (!do_no_lint) {
-        if (!run_clint(do_lint)) return 1;
-    }
-    if (do_lint && !do_debug && !do_release && !do_bench &&
-        !do_test && !do_win && !do_win_test && !do_dist && !do_kit_check && !do_all) {
-        return 0;
-    }
+    if (!do_no_lint && !run_clint(do_lint)) return 1;
+    if (do_lint && !has_build_cmd) return 0;
 
-    if (do_dist) {
-        return run_dist(jobs) ? 0 : 1;
-    }
-
-    if (do_kit_check) {
-        return run_kit_check(do_win) ? 0 : 1;
-    }
+    if (do_dist) return run_dist(jobs) ? 0 : 1;
+    if (do_kit_check) return run_kit_check(do_win) ? 0 : 1;
 
     if (do_all) {
         if (!build_target(TARGET_LINUX, CFG_RELEASE, 1, 1, jobs)) return 1;
-        NobCmd run = {0};
-        nob_cmd_add(&run, "./bin/test_core");
-        if (!nob_run_sync(&run, "[TEST] ./bin/test_core")) return 1;
-        nob_cmd_free(&run);
-        if (!run_clint_tests(CFG_RELEASE)) return 1;
+        if (!run_test_suite(CFG_RELEASE, jobs, 0, 0)) return 1;
         if (!build_target(TARGET_WIN32, CFG_RELEASE, 1, 1, jobs)) return 1;
         return 0;
     }
 
-    if (!do_debug && !do_release && !do_bench && !do_test && !do_win && !do_win_test) {
+    if (do_verify_ui && !do_release && !do_test && !do_bench && !do_win && !do_win_test) {
+        return run_verify_ui(do_debug ? CFG_DEBUG : CFG_RELEASE, jobs, extra_argv, extra_argc) ? 0 : 1;
+    }
+
+    if (!has_build_cmd) {
 #ifdef _WIN32
         do_win = 1;
 #else
@@ -947,14 +956,8 @@ int main(int argc, char **argv) {
 
     if (do_debug) {
         if (!build_target(TARGET_LINUX, CFG_DEBUG, 1, 1, jobs)) return 1;
-        if (do_test) {
-            NobCmd run = {0};
-            nob_cmd_add(&run, "./bin/test_core");
-            b32 ok = nob_run_sync(&run, "[TEST] ./bin/test_core (debug/asan)");
-            nob_cmd_free(&run);
-            if (!ok) return 1;
-            if (!run_clint_tests(CFG_DEBUG)) return 1;
-        }
+        if (do_test && !run_test_suite(CFG_DEBUG, jobs, extra_argv, extra_argc)) return 1;
+        else if (!do_test && do_verify_ui && !run_verify_ui(CFG_DEBUG, jobs, extra_argv, extra_argc)) return 1;
     } else if (do_bench) {
         if (!build_target(TARGET_LINUX, CFG_BENCH, 1, 0, jobs)) return 1;
         const char *pdeps[] = { "tools/prof_dump.c", "base/nob.h", "base/base_prof.h", "base/base.h", "base/base_str.h" };
@@ -967,16 +970,10 @@ int main(int argc, char **argv) {
             nob_cmd_free(&pcmd);
             if (!ok) return 1;
         }
-    } else if (do_release || do_test) {
-        if (!build_target(TARGET_LINUX, CFG_RELEASE, do_release, do_test, jobs)) return 1;
-        if (do_test) {
-            NobCmd run = {0};
-            nob_cmd_add(&run, "./bin/test_core");
-            b32 ok = nob_run_sync(&run, "[TEST] ./bin/test_core");
-            nob_cmd_free(&run);
-            if (!ok) return 1;
-            if (!run_clint_tests(CFG_RELEASE)) return 1;
-        }
+    } else if (do_release || do_test || do_verify_ui) {
+        if ((do_release || do_test) && !build_target(TARGET_LINUX, CFG_RELEASE, do_release, do_test, jobs)) return 1;
+        if (do_test && !run_test_suite(CFG_RELEASE, jobs, extra_argv, extra_argc)) return 1;
+        else if (!do_test && do_verify_ui && !run_verify_ui(CFG_RELEASE, jobs, extra_argv, extra_argc)) return 1;
     }
 
     if (do_win || do_win_test) {

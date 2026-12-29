@@ -212,19 +212,17 @@ static inline i32 draw_fname_find_hl(SwCanvas *c, const ThemePalette *th, OS_Fon
     return pen_x - x;
 }
 
-static inline void draw_comment_run_find_hl(SwCanvas *c, const ThemePalette *th, OS_FontStyle st,
-                                            i32 px, Rect rr, Str text, i32 char_start, i32 char_end,
-                                            Color fg, TextDeco deco, const ChanFindSpan *spans,
-                                            i32 span_count, i32 active_local_idx) {
+static inline i32 draw_comment_run_find_hl(SwCanvas *c, const ThemePalette *th, OS_FontStyle st,
+                                           i32 px, Rect rr, Str text, i32 char_start, i32 char_end,
+                                           Color fg, TextDeco deco, const ChanFindSpan *spans,
+                                           i32 span_count, i32 active_local_idx) {
     if (span_count <= 0 || !spans || char_end <= char_start) {
-        draw_text_deco(c, st, px, rr.x, rr.y, text, fg, deco);
-        return;
+        return draw_text_deco(c, st, px, rr.x, rr.y, text, fg, deco);
     }
     i32 si = 0;
     while (si < span_count && spans[si].end <= char_start) si++;
     if (si >= span_count || spans[si].start >= char_end) {
-        draw_text_deco(c, st, px, rr.x, rr.y, text, fg, deco);
-        return;
+        return draw_text_deco(c, st, px, rr.x, rr.y, text, fg, deco);
     }
 
     i32 pen_x = rr.x;
@@ -246,8 +244,9 @@ static inline void draw_comment_run_find_hl(SwCanvas *c, const ThemePalette *th,
         cur = o1;
     }
     if (cur < text.len) {
-        draw_text_deco(c, st, px, pen_x, rr.y, str_slice(text, cur, text.len), fg, deco);
+        pen_x += draw_text_deco(c, st, px, pen_x, rr.y, str_slice(text, cur, text.len), fg, deco);
     }
+    return pen_x - rr.x;
 }
 
 static inline void chan_measure_post_find_match(const Post *p, Str q, i32 target_idx,

@@ -7,6 +7,7 @@
 
 #include "base/base_draw.h"
 #include "base/base_ui.h"
+#include "app/chan_syntax.h"
 
 /* ---- Themes ---- */
 
@@ -61,6 +62,16 @@ typedef struct {
     Color find_hl_fg;
     Color find_cur_bg;
     Color find_cur_fg;
+    Color code_hdr_bg;
+    Color code_border;
+    Color code_gutter;
+    Color syn_keyword;
+    Color syn_type;
+    Color syn_string;
+    Color syn_number;
+    Color syn_comment;
+    Color syn_preproc;
+    Color syn_func;
 } ThemePalette;
 
 #define HEX_C(h)  { (u8)(((h) >> 16) & 0xFFu), (u8)(((h) >> 8) & 0xFFu), (u8)((h) & 0xFFu), 255 }
@@ -79,6 +90,9 @@ static const ThemePalette kThemes[THEME_COUNT] = {
         HEX_C(0x222428), HEX_C(0x1D1F21), RGBA_C(255, 255, 255, 12),
         HEX_C(0x181A1C), HEX_C(0x444952), HEX_C(0x6F9EC4), RGBA_C(95, 137, 172, 110),
         HEX_C(0xD4B43C), HEX_C(0x111111), HEX_C(0xFF9632), HEX_C(0x111111),
+        HEX_C(0x23262B), HEX_C(0x373B41), HEX_C(0x6C737A),
+        HEX_C(0xB294BB), HEX_C(0xF0C674), HEX_C(0xB5BD68), HEX_C(0xDE935F),
+        HEX_C(0x969896), HEX_C(0x8ABEB7), HEX_C(0x81A2BE),
     },
     {
         THEME_YOTSUBA_B, "yotsuba_b", "Yotsuba B",
@@ -87,11 +101,14 @@ static const ThemePalette kThemes[THEME_COUNT] = {
         HEX_C(0xB7C5D9), HEX_C(0xB7C5D9), HEX_C(0x000000), HEX_C(0x4A5268),
         HEX_C(0x0F0C5D), HEX_C(0x117743), HEX_C(0x228854), HEX_C(0xFF0000),
         HEX_C(0x789922), HEX_C(0x34345C), HEX_C(0xDD0000), HEX_C(0x555555),
-        HEX_C(0x000000), HEX_C(0xFFFFFF), HEX_C(0xE5E9F8), HEX_C(0x111111),
+        HEX_C(0x000000), HEX_C(0xFFFFFF), HEX_C(0xF2F4FC), HEX_C(0x1C2029),
         HEX_C(0x9988EE), HEX_C(0x000000), HEX_C(0xFFFFFF), HEX_C(0x98A6C0),
         HEX_C(0xC8CEE8), HEX_C(0xEEF2FF), RGBA_C(15, 12, 93, 14),
         HEX_C(0xDCE0F2), HEX_C(0x9AA5C2), HEX_C(0x6C7AA0), RGBA_C(52, 52, 92, 65),
         HEX_C(0xFFF066), HEX_C(0x000000), HEX_C(0xFF9632), HEX_C(0x000000),
+        HEX_C(0xE2E6F6), HEX_C(0xB7C5D9), HEX_C(0x6E7894),
+        HEX_C(0x7B2CBF), HEX_C(0x9A5B00), HEX_C(0x2E7D32), HEX_C(0xC44B00),
+        HEX_C(0x6E7781), HEX_C(0x006E7F), HEX_C(0x1A5296),
     },
     {
         THEME_YOTSUBA, "yotsuba", "Yotsuba",
@@ -100,11 +117,14 @@ static const ThemePalette kThemes[THEME_COUNT] = {
         HEX_C(0xD9BFB7), HEX_C(0xD9BFB7), HEX_C(0x800000), HEX_C(0x704040),
         HEX_C(0xCC1105), HEX_C(0x117743), HEX_C(0x117743), HEX_C(0xFF0000),
         HEX_C(0x789922), HEX_C(0x0000EE), HEX_C(0xDD0000), HEX_C(0x800000),
-        HEX_C(0x000000), HEX_C(0xFFFFFF), HEX_C(0xFFFDF0), HEX_C(0x400000),
+        HEX_C(0x000000), HEX_C(0xFFFFFF), HEX_C(0xFFFBF0), HEX_C(0x3A1A14),
         HEX_C(0xEEAA88), HEX_C(0x800000), HEX_C(0xFFFFFF), HEX_C(0xAAA098),
         HEX_C(0xE8D4C8), HEX_C(0xFFFFEE), RGBA_C(128, 0, 0, 14),
         HEX_C(0xF4E6DC), HEX_C(0xC8A89E), HEX_C(0xA4786A), RGBA_C(204, 17, 5, 55),
         HEX_C(0xFFEE58), HEX_C(0x000000), HEX_C(0xFF8C24), HEX_C(0x000000),
+        HEX_C(0xF5E7DC), HEX_C(0xD9BFB7), HEX_C(0x8A6A60),
+        HEX_C(0x8A1C7C), HEX_C(0x945200), HEX_C(0x3B7A22), HEX_C(0xB83B00),
+        HEX_C(0x84706A), HEX_C(0x1B6B6B), HEX_C(0x1E4E8C),
     },
 };
 
@@ -180,8 +200,30 @@ enum {
 };
 
 typedef struct {
+    Str      text;
+    SynSpan *spans;
+    i32      span_count;
+    SynLang  lang;
+    u8       is_inline;
+    u8       _pad[2];
+    i32      line_count;
+} CodeBlock;
+
+typedef struct {
+    i32 x, y, w, h;
+    i32 hdr_h;
+    i32 gutter_w;
+    i32 pad_x;
+    i32 code_block_id;
+    i32 spoiler_id;
+    i32 line_count;
+} CodeBlockBox;
+
+typedef struct {
     TokenKind kind;
-    u8        _pad[CHAN_POST_TOK_PAD];
+    u8        _pad;
+    i16       code_block_id;
+    i32       code_byte_off;
     i32       spoiler_id;
     Str       text;
     i64       target_no;
@@ -195,6 +237,10 @@ typedef struct {
     isize     tok_idx;
     Str       text;
     TokenKind kind;
+    u8        _pad;
+    i16       code_block_id;
+    i32       code_byte_off;
+    i32       code_line_no;
     i32       spoiler_id;
     i32       char_start;
     i32       char_end;
@@ -245,6 +291,8 @@ typedef struct Post {
 
     CommentToken *tokens;
     isize         token_count;
+    CodeBlock    *code_blocks;
+    isize         code_block_count;
     i64          *backlinks;
     isize         backlink_count;
 

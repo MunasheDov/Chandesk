@@ -93,7 +93,7 @@ static OS_FaceAsciiMetrics g_face_metrics[OS_FONT_COUNT] = {0};
 static u16                 g_face_ascii_gids[OS_FONT_COUNT][OS_ASCII_GLYPH_CAP] = {0};
 static FT_Face             g_ft_fallbacks[FT_FALLBACK_MAX] = {0};
 static i32                 g_ft_fallback_count = 0;
-static b32                 g_ft_fallbacks_loaded = 0;
+static i32                 g_ft_fallback_probed = 0;
 static b32                 g_fc_tried = 0;
 static FontSizeBucket     *g_font_table[OS_FONT_COUNT][FONT_PX_RANGE] = {0};
 static char                g_exe_dir[FONT_PATH_CAP] = {0};
@@ -198,10 +198,7 @@ static b32 ft_open_fc_face(const char *family, i32 weight, FT_Face *out_face) {
     return 0;
 }
 
-static void font_ensure_fallbacks(void) {
-    if (g_ft_fallbacks_loaded) return;
-    g_ft_fallbacks_loaded = 1;
-    if (!g_ft.ok || !g_ft_lib || !fc_ensure_loaded()) return;
+static b32 font_probe_next_fallback(void) {
     static const char *const kFbFamilies[] = {
         "DejaVu Sans",
         "Noto Sans Symbols2",
@@ -211,16 +208,24 @@ static void font_ensure_fallbacks(void) {
         "Liberation Sans",
         "FreeSans",
     };
-    for (isize i = 0; i < countof(kFbFamilies) && g_ft_fallback_count < FT_FALLBACK_MAX; ++i) {
-        char fp[FONT_PATH_CAP];
-        if (fc_find_font(kFbFamilies[i], fp, (isize)sizeof(fp))) {
-            FT_Face face = 0;
-            if (g_ft.new_face(g_ft_lib, fp, 0, &face) == 0) {
-                g_ft_fallbacks[g_ft_fallback_count++] = face;
-            }
+    if (g_ft_fallback_probed >= (i32)countof(kFbFamilies) || g_ft_fallback_count >= FT_FALLBACK_MAX) {
+        return 0;
+    }
+    if (!g_ft.ok || !g_ft_lib || !fc_ensure_loaded()) {
+        g_ft_fallback_probed = (i32)countof(kFbFamilies);
+        return 0;
+    }
+    PROF_BEGIN("ft_load_fallback_one");
+    const char *fam = kFbFamilies[g_ft_fallback_probed++];
+    char fp[FONT_PATH_CAP];
+    if (fc_find_font(fam, fp, (isize)sizeof(fp))) {
+        FT_Face face = 0;
+        if (g_ft.new_face(g_ft_lib, fp, 0, &face) == 0) {
+            g_ft_fallbacks[g_ft_fallback_count++] = face;
         }
     }
     PROF_END();
+    return 1;
 }
 
 static OS_OsSubpxPref fc_query_subpx_pref(void) {
@@ -520,7 +525,7 @@ void os_font_shutdown(void) {
         }
     }
     g_ft_fallback_count = 0;
-    g_ft_fallbacks_loaded = 0;
+    g_ft_fallback_probed = 0;
     if (g_ft.ok && g_ft_lib && g_ft.done_freetype) {
         g_ft.done_freetype(g_ft_lib);
         g_ft_lib = 0;
@@ -611,13 +616,25 @@ static OS_Glyph font_rasterize_into_atlas(FontSizeBucket *b, u32 codepoint, i32 
         ? (FT_UInt)g_face_ascii_gids[b->style][codepoint - ASCII_SPACE]
         : g_ft.get_char_index(face, codepoint);
     if (!gid) {
-        font_ensure_fallbacks();
         for (i32 fi = 0; fi < g_ft_fallback_count; ++fi) {
             FT_UInt fgid = g_ft.get_char_index(g_ft_fallbacks[fi], codepoint);
             if (fgid) {
                 face = g_ft_fallbacks[fi];
                 gid = fgid;
                 break;
+            }
+        }
+        while (!gid) {
+            i32 prev_cnt = g_ft_fallback_count;
+            if (!font_probe_next_fallback()) break;
+            if (g_ft_fallback_count > prev_cnt) {
+                FT_Face nf = g_ft_fallbacks[g_ft_fallback_count - 1];
+                FT_UInt fgid = g_ft.get_char_index(nf, codepoint);
+                if (fgid) {
+                    face = nf;
+                    gid = fgid;
+                    break;
+                }
             }
         }
     }
@@ -748,6 +765,9 @@ const OS_FontPage *os_font_page(OS_FontStyle style, i32 px) {
 }
 
 b32 os_font_prewarm_step(OS_FontStyle style, i32 px, i32 max_glyphs) {
+    if (font_probe_next_fallback()) {
+        return 1;
+    }
     FontSizeBucket *b = font_get_bucket(style, px);
     if (!b) return 0;
     return os_font_atlas_prewarm_step(&b->atlas, style, px, max_glyphs);

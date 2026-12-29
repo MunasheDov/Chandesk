@@ -600,10 +600,17 @@ typedef struct {
     Str href;
 } HtmlTagCtx;
 
-static inline void parse_comment_tokens(Arena *a, Str com_html, Str board_code, i64 op_no,
-                                        CommentToken **out_tokens, isize *out_count) {
+#define CHAN_CODEBLOCK_PARSE_ONLY
+#include "app/chan_codeblock.h"
+#undef CHAN_CODEBLOCK_PARSE_ONLY
+
+static inline void parse_comment_tokens_ex(Arena *a, Str com_html, Str board_code, i64 op_no,
+                                           CommentToken **out_tokens, isize *out_count,
+                                           CodeBlock **out_blocks, isize *out_block_count) {
     *out_tokens = 0;
     *out_count = 0;
+    if (out_blocks) *out_blocks = 0;
+    if (out_block_count) *out_block_count = 0;
     if (com_html.len <= 0) return;
 
     u8 *clean = arena_push_raw(a, u8, com_html.len + 1);
@@ -626,10 +633,19 @@ static inline void parse_comment_tokens(Arena *a, Str com_html, Str board_code, 
     Str src = str_make(clean, clen);
 
     CommentTokenSlice toks = {0};
+    CodeBlockSlice blocks = {0};
+    CodeBlockSlice *blocks_ptr = out_blocks ? &blocks : 0;
     HtmlTagCtx stack[PARSE_TAG_STACK_CAP];
     isize depth = 0;
     i32 spoiler_counter = 0;
     i32 active_spoiler = 0;
+    i32 code_depth = 0;
+    b32 code_is_pre = 0;
+    i32 code_spoiler = 0;
+    ArenaTemp code_scratch = {0};
+    u8 *code_buf = 0;
+    isize code_len = 0;
+    isize code_cap = 0;
 
     for (isize i = 0; i < src.len; ) {
         if (src.data[i] == '<') {
@@ -641,6 +657,16 @@ static inline void parse_comment_tokens(Arena *a, Str com_html, Str board_code, 
 
             if (inner.data[0] == '/') {
                 Str ename = str_trim(str_slice(inner, 1, inner.len));
+                if (code_depth > 0) {
+                    if (str_eq_nocase(ename, STR("pre")) || str_eq_nocase(ename, STR("code"))) {
+                        code_depth--;
+                        if (code_depth == 0) {
+                            parse_flush_code_block(a, &toks, blocks_ptr, str_make(code_buf, code_len), code_is_pre, code_spoiler);
+                            code_len = 0;
+                        }
+                    }
+                    continue;
+                }
                 for (isize k = depth - 1; k >= 0; --k) {
                     if (str_eq_nocase(stack[k].tag, ename)) {
                         if (str_eq_nocase(ename, STR("s"))) active_spoiler = 0;
@@ -654,6 +680,16 @@ static inline void parse_comment_tokens(Arena *a, Str com_html, Str board_code, 
                 while (sp < inner.len && !ascii_is_space(inner.data[sp]) && inner.data[sp] != '/') sp++;
                 Str tname = str_slice(inner, 0, sp);
                 Str attrs = str_slice(inner, sp, inner.len);
+                b32 is_pre_tag = str_eq_nocase(tname, STR("pre"));
+                b32 is_code_tag = str_eq_nocase(tname, STR("code"));
+                if (code_depth > 0) {
+                    if (str_eq_nocase(tname, STR("br"))) {
+                        if (code_buf && code_len < code_cap) code_buf[code_len++] = '\n';
+                    } else if ((is_pre_tag || is_code_tag) && inner.data[inner.len - 1] != '/') {
+                        code_depth++;
+                    }
+                    continue;
+                }
                 if (str_eq_nocase(tname, STR("br"))) {
                     CommentToken *t = ctok_slice_push(a, &toks);
                     t->kind = TOK_NEWLINE;
@@ -661,6 +697,18 @@ static inline void parse_comment_tokens(Arena *a, Str com_html, Str board_code, 
                     continue;
                 }
                 if (inner.data[inner.len - 1] == '/') continue;
+                if (is_pre_tag || is_code_tag) {
+                    if (!code_buf) {
+                        code_scratch = scratch_begin(&a, 1);
+                        code_cap = src.len + 1;
+                        code_buf = arena_push_raw(code_scratch.arena, u8, code_cap);
+                    }
+                    code_depth = 1;
+                    code_is_pre = is_pre_tag;
+                    code_spoiler = active_spoiler;
+                    code_len = 0;
+                    continue;
+                }
                 if (str_eq_nocase(tname, STR("s"))) {
                     spoiler_counter++;
                     active_spoiler = spoiler_counter;
@@ -677,12 +725,15 @@ static inline void parse_comment_tokens(Arena *a, Str com_html, Str board_code, 
         while (i < src.len && src.data[i] != '<') i++;
         Str raw = str_slice(src, start, i);
         if (raw.len == 0) continue;
+        if (code_depth > 0) {
+            code_len = parse_code_append_raw(code_buf, code_len, code_cap, raw);
+            continue;
+        }
         Str text = html_unescape(a, raw);
         if (text.len == 0) continue;
 
         b32 in_quote = 0;
         b32 in_deadlink = 0;
-        b32 in_code = 0;
         b32 in_bold = 0;
         b32 in_link = 0;
         Str link_cls = STR_EMPTY;
@@ -695,8 +746,6 @@ static inline void parse_comment_tokens(Arena *a, Str com_html, Str board_code, 
             } else if (str_eq_nocase(stack[k].tag, STR("span"))) {
                 if (str_contains_nocase(stack[k].cls, STR("quote")))    in_quote = 1;
                 if (str_contains_nocase(stack[k].cls, STR("deadlink"))) in_deadlink = 1;
-            } else if (str_eq_nocase(stack[k].tag, STR("pre")) || str_eq_nocase(stack[k].tag, STR("code"))) {
-                in_code = 1;
             } else if (str_eq_nocase(stack[k].tag, STR("b")) || str_eq_nocase(stack[k].tag, STR("strong"))) {
                 in_bold = 1;
             }
@@ -770,33 +819,24 @@ static inline void parse_comment_tokens(Arena *a, Str com_html, Str board_code, 
             t->text = text;
             continue;
         }
-        if (in_code) {
-            Str rem = text;
-            while (rem.len > 0) {
-                Cut c = str_cut(rem, '\n');
-                if (c.head.len > 0) {
-                    CommentToken *t = ctok_slice_push(a, &toks);
-                    t->kind = TOK_CODE;
-                    t->spoiler_id = active_spoiler;
-                    t->text = c.head;
-                }
-                if (c.ok) {
-                    CommentToken *nl = ctok_slice_push(a, &toks);
-                    nl->kind = TOK_NEWLINE;
-                    nl->text = STR("\n");
-                    rem = c.tail;
-                } else {
-                    break;
-                }
-            }
-            continue;
-        }
         TokenKind base = in_quote ? TOK_QUOTE : (in_bold ? TOK_BOLD : (active_spoiler > 0 ? TOK_SPOILER : TOK_TEXT));
         emit_text_with_urls(a, &toks, text, base, active_spoiler);
     }
 
+    if (code_depth > 0 && code_len > 0) {
+        parse_flush_code_block(a, &toks, blocks_ptr, str_make(code_buf, code_len), code_is_pre, code_spoiler);
+    }
+    if (code_buf) scratch_end(code_scratch);
+
     *out_tokens = toks.data;
     *out_count  = toks.len;
+    if (out_blocks) *out_blocks = blocks.data;
+    if (out_block_count) *out_block_count = blocks.len;
+}
+
+static inline void parse_comment_tokens(Arena *a, Str com_html, Str board_code, i64 op_no,
+                                        CommentToken **out_tokens, isize *out_count) {
+    parse_comment_tokens_ex(a, com_html, board_code, op_no, out_tokens, out_count, 0, 0);
 }
 
 /* ============================================================================
@@ -840,7 +880,9 @@ static inline void post_finalize(Arena *a, Post *p, Str board_code, i64 op_no, b
 
     p->teaser = html_strip_teaser(a, p->com_raw, PARSE_TEASER_MAX);
     if (parse_tokens && p->com_raw.len > 0) {
-        parse_comment_tokens(a, p->com_raw, board_code, op_no, &p->tokens, &p->token_count);
+        parse_comment_tokens_ex(a, p->com_raw, board_code, op_no,
+                                &p->tokens, &p->token_count,
+                                &p->code_blocks, &p->code_block_count);
     }
     if (p->token_count > 0) {
         isize total_len = 0;

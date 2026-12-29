@@ -6,6 +6,7 @@
 #include "base/base_prof.h"
 #include "app/chan_find.h"
 #include "app/chan_ram_treemap.h"
+#include "app/chan_scroll_blit.h"
 
 enum {
     POP_PAD_MIN         = 2,
@@ -97,8 +98,13 @@ static const f32 POP_TIP_PAD_Y_DP   = 4.0f;
 static const f32 POP_TIP_Y_OFF_DP   = 6.0f;
 static const f32 POP_TIP_BELOW_DP   = 22.0f;
 static const f32 POP_DT_MIN         = 0.001f;
-static const f32 POP_DT_MAX         = 0.05f;
-static const f32 POP_DT_DEFAULT     = 0.016667f;
+static const f32 POP_DT_MAX         = 0.034f;
+static const f32 POP_DT_MAX_MULT    = 2.0f;
+static const f32 POP_DT_SNAP_LO     = 0.5f;
+static const f32 POP_DT_SNAP_HI     = 1.5f;
+static const f32 POP_DEFAULT_HZ     = 60.0f;
+static const f32 POP_HZ_MIN         = 24.0f;
+static const f32 POP_HZ_MAX         = 480.0f;
 static const f64 POP_MS_PER_SEC     = 1000.0;
 static const f32 POP_FIND_ANIM_RATE = 18.0f;
 static const f32 POP_FIND_EPS       = 0.005f;
@@ -150,6 +156,7 @@ static const Board *find_top_matching_board(const AppState *app) {
 
 #include "app/chan_settings_pop.h"
 #include "app/chan_updater_pop.h"
+#include "app/chan_hover_yt.h"
 
 void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
     AppState *app = ui->app;
@@ -213,10 +220,10 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
         pop_rect = updater_popover_calc_rect(app, c->w, c->h, ca->status_h, z);
     }
 
-    b32 click_in_popover = rect_contains(pop_rect, inp->mouse_x, inp->mouse_y);
+    b32 click_in_popover = ui_region_contains(pop_rect, inp->mouse_x, inp->mouse_y);
     if (app->popover == POP_SETTINGS && app->settings_sub_open != SETTINGS_SUB_NONE) {
         Rect sub_rect = settings_popover_sub_rect(app, tab, pop_rect, bounds, z, c->w);
-        if (sub_rect.w > 0 && rect_contains(sub_rect, inp->mouse_x, inp->mouse_y)) {
+        if (sub_rect.w > 0 && ui_region_contains(sub_rect, inp->mouse_x, inp->mouse_y)) {
             click_in_popover = 1;
         }
     }
@@ -231,6 +238,7 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
     UiFrame puf = ui->f;
     puf.allow_input = pop_allow_click;
 
+    chan_surface_begin(c, CHAN_WT_POPOVER, STR("popover"), pop_rect, UI_WF_NONE);
     i32 sh_off = ui_sc(z, POP_SHADOW_DP, POP_PAD_MIN);
     draw_rect_fill(c, rect_make(pop_rect.x + sh_off, pop_rect.y + sh_off, pop_rect.w, pop_rect.h), rgba(0, 0, 0, POP_SHADOW_ALPHA));
     draw_rect_fill(c, pop_rect, th->bar_bg);
@@ -309,13 +317,15 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
         }
         f32 tot_h = (f32)(match_cnt * row_h);
         f32 max_s = f32_max(0.0f, tot_h - (f32)list_r.h);
-        if (rect_contains(list_r, inp->mouse_x, inp->mouse_y) && f32_abs(inp->scroll_y) > POP_EPS_TINY) {
+        if (ui_region_contains(list_r, inp->mouse_x, inp->mouse_y) && f32_abs(inp->scroll_y) > POP_EPS_TINY) {
             app->board_pop_scroll.target_y = f32_clamp(0.0f, app->board_pop_scroll.target_y + inp->scroll_y * POP_WHEEL_STEP_DP * z, max_s);
             *ui->f.needs_redraw = 1;
         }
         if (smooth_scroll_step(&app->board_pop_scroll, max_s, ui->f.dt, app->scroll_smooth)) *ui->f.needs_redraw = 1;
 
-        b32 any_row_hot = rect_contains(list_r, inp->mouse_x, inp->mouse_y);
+        b32 any_row_hot = ui_region_contains(list_r, inp->mouse_x, inp->mouse_y);
+        UiFrame list_f = puf;
+        list_f.allow_input = any_row_hot;
         canvas_push_clip(c, list_r);
         if (app->board_count == 0) {
             Str empty_s = (app->boards_req_id != 0 || app->boards_refresh_pending)
@@ -334,26 +344,20 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
                 draw_i++;
                 if (ry + row_h < list_r.y || ry > list_r.y + list_r.h) continue;
                 Rect rr = rect_make(list_r.x, ry, list_r.w, row_h);
-                b32 hot = any_row_hot && rect_contains(rr, inp->mouse_x, inp->mouse_y);
-                if (hot) {
-                    *ui->f.cursor = OS_CURSOR_HAND;
-                    draw_rect_fill(c, rr, th->reply_hl_bg);
-                    if (pop_allow_click && (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE])) {
-                        char bc[POP_BOARD_CAP];
-                        cstr_copy(bc, (isize)sizeof(bc), b->code);
-                        if (inp->btn_pressed[OS_MBTN_MIDDLE]) app_create_tab(app, VIEW_CATALOG, bc, 0, STR_EMPTY, 0, 0, 1);
-                        else tab_navigate_catalog(app, app->active_tab, bc, 0);
-                        app->popover = POP_NONE;
-                        app->focus = FOCUS_NONE;
-                        pop_allow_click = 0;
-                        *ui->f.needs_redraw = 1;
-                    }
-                } else if (is_top && !any_row_hot) {
-                    draw_rect_fill(c, rr, th->reply_hl_bg);
-                }
+                if (is_top && !any_row_hot) draw_rect_fill(c, rr, th->reply_hl_bg);
                 Str lbl = b->ws_board ? str_fmt(&app->frame, "/%.*s/ - %.*s", (i32)b->code.len, b->code.cdata, (i32)b->title.len, b->title.cdata)
                                       : str_fmt(&app->frame, "/%.*s/ - %.*s [NSFW]", (i32)b->code.len, b->code.cdata, (i32)b->title.len, b->title.cdata);
-                draw_text(c, OS_FONT_REGULAR, f12, rr.x + ui_sc(z, POP_ROW_PAD_DP, POP_ROW_PAD_MIN), rr.y + (row_h - fm12.line_height) / 2, lbl, th->link);
+                UiBtnResult rres = ui_list_row(&list_f, rr, lbl, STR_EMPTY, f12, 0, pop_allow_click);
+                if (rres.clicked || rres.middle_clicked) {
+                    char bc[POP_BOARD_CAP];
+                    cstr_copy(bc, (isize)sizeof(bc), b->code);
+                    if (rres.middle_clicked) app_create_tab(app, VIEW_CATALOG, bc, 0, STR_EMPTY, 0, 0, 1);
+                    else tab_navigate_catalog(app, app->active_tab, bc, 0);
+                    app->popover = POP_NONE;
+                    app->focus = FOCUS_NONE;
+                    pop_allow_click = 0;
+                    *ui->f.needs_redraw = 1;
+                }
             }
         }
         canvas_pop_clip(c);
@@ -467,6 +471,7 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
     } else if (app->popover == POP_UPDATER) {
         draw_updater_popover(ui, &puf, ca, pop_rect);
     }
+    chan_surface_end(c);
 }
 
 void draw_hover_tooltip(ChanUi *ui) {
@@ -495,15 +500,28 @@ void draw_hover_tooltip(ChanUi *ui) {
         if (ty < POP_CLAMP_MARGIN) ty = app->hover_tooltip.anchor_y + ui_sc(z, POP_TIP_BELOW_DP, POP_TIP_BELOW_MIN);
     }
     Rect box = rect_clamp_in(rect_make(tx, ty, tw, th_box), rect_make(0, 0, c->w, c->h), POP_CLAMP_MARGIN);
+    chan_surface_begin(c, CHAN_WT_HOVERCARD, STR("tooltip"), box, UI_WF_NONE);
     draw_rect_fill(c, rect_make(box.x + 2, box.y + 2, box.w, box.h), rgba(0, 0, 0, POP_TIP_ALPHA));
     draw_rect_fill(c, box, th->bar_bg);
     draw_rect_outline(c, box, th->preview_border, 1);
     draw_text(c, OS_FONT_REGULAR, f12, box.x + tpad_x, box.y + tpad_y, tip, th->text);
+    chan_surface_end(c);
 }
 
 b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 now_sec) {
     f64 t_start = os_now_sec();
-    f32 dt = (app->last_time_sec > 0.0) ? f32_clamp(POP_DT_MIN, (f32)(now_sec - app->last_time_sec), POP_DT_MAX) : POP_DT_DEFAULT;
+    f32 hz = (inp && inp->refresh_hz > 1.0f) ? inp->refresh_hz : POP_DEFAULT_HZ;
+    f32 nom_dt = 1.0f / f32_clamp(POP_HZ_MIN, hz, POP_HZ_MAX);
+    f32 dt = nom_dt;
+    if (app->last_time_sec > 0.0 && app->prev_frame_animating) {
+        f32 raw_dt = (f32)(now_sec - app->last_time_sec);
+        if (raw_dt >= nom_dt * POP_DT_SNAP_LO && raw_dt <= nom_dt * POP_DT_SNAP_HI) {
+            dt = nom_dt;
+        } else {
+            f32 max_dt = f32_min(POP_DT_MAX, nom_dt * POP_DT_MAX_MULT);
+            dt = f32_clamp(POP_DT_MIN, raw_dt, max_dt);
+        }
+    }
     app->last_time_sec = now_sec;
     arena_reset(&app->frame);
     if (c) c->img_cache = &app->img_scale_cache;
@@ -544,6 +562,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         hover_media_stop(app);
         app_clear_hover_prefetch(app);
         app->hover_quote.active = 0;
+        app->hover_yt.active = 0;
         app->hover_tooltip.active = 0;
     }
 
@@ -556,7 +575,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     if (app->ram_treemap_open && app->popover == POP_NONE && c) {
         i32 st_h = ui_sc(app->zoom, app->tw.status_bar_h, POP_STATUS_MIN_H);
         Rect rtr = ram_treemap_panel_rect(app, c->w, c->h, st_h);
-        over_ram_tm = rect_contains(rtr, inp->mouse_x, inp->mouse_y);
+        over_ram_tm = ui_region_contains(rtr, inp->mouse_x, inp->mouse_y);
     }
     if (!autoscroll_swallow && !over_ram_tm && inp->btn_pressed[OS_MBTN_BACK]) app_go_back(app);
     if (!autoscroll_swallow && !over_ram_tm && inp->btn_pressed[OS_MBTN_FWD])  app_go_forward(app);
@@ -675,6 +694,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
             }
             hover_media_stop(app);
             app->hover_quote.active = 0;
+            app->hover_yt.active = 0;
             app->hover_tooltip.active = 0;
             app->selection.state = SEL_IDLE;
             app->autoscroll.mode = AUTOSCROLL_IDLE;
@@ -795,12 +815,19 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     }
 
     /* 5. Chrome bars (tabs on top + navigation bar below) & active view */
-    PROF_BEGIN("draw_chrome");
-    draw_tab_bar(&ui, cur_entry, &ca);
-    tab = app_cur_tab(app);
-    cur_entry = tab_cur_entry_c(tab);
-    draw_top_bar(&ui, tab, cur_entry, &ca);
-    PROF_END();
+    u64 chrome_sig = 0;
+    if (scroll_blit_can_skip_chrome(app, c, tab, cur_entry, inp, ca.content_y, &chrome_sig)) {
+        app_tick_background_tasks(app, ui.now_sec);
+    } else {
+        PROF_BEGIN("draw_chrome");
+        UI_VERIFY_LAYER(c, UI_LAYER_CHROME);
+        draw_tab_bar(&ui, cur_entry, &ca);
+        tab = app_cur_tab(app);
+        cur_entry = tab_cur_entry_c(tab);
+        draw_top_bar(&ui, tab, cur_entry, &ca);
+        scroll_blit_record_chrome(app, c, inp, ca.content_y, chrome_sig);
+        PROF_END();
+    }
 
     i32 scroll_bar_w = ui_sc(ui.f.scale, app->tw.sbar_w, POP_SBAR_MIN_W);
     Rect content_area = rect_make(0, ca.content_y, c->w, ca.content_h);
@@ -819,15 +846,16 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         i32 fx = viewport.x + viewport.w - fw - fpad;
         i32 fy = viewport.y - fh + (i32)((f32)fh * app->find_anim + 0.5f);
         ca.find_rect = rect_make(fx, fy, fw, fh);
-        ca.hit_find_overlay = rect_contains(ca.find_rect, inp->mouse_x, inp->mouse_y);
+        ca.hit_find_overlay = ui_region_contains(ca.find_rect, inp->mouse_x, inp->mouse_y);
     }
 
     if (app->ram_treemap_open) {
         ca.ram_tm_rect = ram_treemap_panel_rect(app, c->w, c->h, ca.status_h);
-        ca.hit_ram_treemap = rect_contains(ca.ram_tm_rect, inp->mouse_x, inp->mouse_y);
+        ca.hit_ram_treemap = ui_region_contains(ca.ram_tm_rect, inp->mouse_x, inp->mouse_y);
         if (ca.hit_ram_treemap) ca.scroll_consumed = 1;
     }
 
+    UI_VERIFY_LAYER(c, UI_LAYER_BG);
     b32 view_self_clears = (tab && cur_entry &&
                             ((cur_entry->kind == VIEW_THREAD && tab->has_thread && tab->thread.post_count > 0) ||
                              (cur_entry->kind == VIEW_CATALOG && app_find_catalog(app, cur_entry->board) != 0)));
@@ -839,6 +867,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         draw_rect_fill(c, sbar_rect, ui.th->page_bg);
     }
 
+    UI_VERIFY_LAYER(c, UI_LAYER_CONTENT);
     ChanUi view_ui = ui;
     if (ca.hit_find_overlay || ca.hit_ram_treemap) view_ui.f.allow_input = 0;
 
@@ -851,6 +880,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         draw_thread_view(&view_ui, tab, cur_entry, &ca, viewport, sbar_rect);
         PROF_END();
     }
+    UI_VERIFY_LAYER(c, UI_LAYER_OVERLAY);
     draw_autoscroll_anchor(&ui, viewport);
     draw_find_overlay(&ui, tab, cur_entry, &ca, viewport);
 
@@ -865,14 +895,18 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         app->hover_quote.active = 0;
     }
     if (!ca.hit_media && app->hover_media.active) hover_media_stop(app);
+    if (!ca.hit_yt) app->hover_yt.active = 0;
     if (!ca.hit_tooltip) {
         app->hover_tooltip.active = 0;
         app->hover_tooltip.place_below = 0;
     }
 
     PROF_BEGIN("draw_status_and_popovers");
+    UI_VERIFY_LAYER(c, UI_LAYER_CHROME);
     draw_status_bar(&ui, &ca);
+    UI_VERIFY_LAYER(c, UI_LAYER_OVERLAY);
     draw_ram_treemap_panel(&ui, &ca);
+    UI_VERIFY_LAYER(c, UI_LAYER_POPOVER);
     draw_popovers(&ui, tab, &ca);
     PROF_END();
 
@@ -900,8 +934,10 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
 
     /* 6. Floating hover overlays */
     if (app->popover == POP_NONE && !ca.hit_ram_treemap) {
+        UI_VERIFY_LAYER(c, UI_LAYER_TOOLTIP);
         if (app->hover_quote.active) draw_quote_hovercard(app, tab, c, viewport, inp, now_sec, &needs_redraw);
         if (app->hover_media.active) draw_hover_media_overlay(app, c, now_sec, &needs_redraw);
+        if (app->hover_yt.active) draw_hover_yt_overlay(app, c, viewport, now_sec, &needs_redraw);
         draw_hover_tooltip(&ui);
     }
 
@@ -913,6 +949,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         app->config_save_at = 0.0;
     }
 
+    app->prev_frame_animating = needs_redraw ? 1 : 0;
     app->last_frame_ms = (os_now_sec() - t_start) * POP_MS_PER_SEC;
     return needs_redraw;
 }

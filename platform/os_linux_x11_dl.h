@@ -83,6 +83,7 @@ enum {
     X11_ATOM_NET_FRAME_EXT    = 23,
     X11_ATOM_MOTIF_WM_HINTS   = 24,
     X11_ATOM_NET_WM_MOVERESIZE = 25,
+    X11_CM_ATOM_CAP           = 32,
 };
 
 static const f32 X11_DEFAULT_REFRESH_HZ    = 60.0f;
@@ -176,6 +177,7 @@ static struct {
     KeySym   (*lookup_keysym)(XKeyEvent *, int);
     int      (*lookup_string)(XKeyEvent *, char *, int, KeySym *, XComposeStatus *);
     int      (*set_selection_owner)(Display *, Atom, Window, Time);
+    Window   (*get_selection_owner)(Display *, Atom);
     int      (*convert_selection)(Display *, Atom, Atom, Atom, Window, Time);
     int      (*change_property)(Display *, Window, Atom, Atom, int, int,
                                 const unsigned char *, int);
@@ -264,6 +266,7 @@ static b32 x11_load_symbols(void) {
         DL_REQ_ENTRY(g_x11.lookup_keysym,             "XLookupKeysym"),
         DL_REQ_ENTRY(g_x11.lookup_string,             "XLookupString"),
         DL_REQ_ENTRY(g_x11.set_selection_owner,       "XSetSelectionOwner"),
+        DL_OPT_ENTRY(g_x11.get_selection_owner,       "XGetSelectionOwner"),
         DL_REQ_ENTRY(g_x11.convert_selection,         "XConvertSelection"),
         DL_REQ_ENTRY(g_x11.change_property,           "XChangeProperty"),
         DL_REQ_ENTRY(g_x11.get_window_property,       "XGetWindowProperty"),
@@ -497,7 +500,7 @@ static inline i32 x11_map_button(unsigned int b) {
 static const f64 X11_NSEC_PER_SEC      = 1000000000.0;
 static const f64 X11_SEC_PER_NSEC      = 1e-9;
 static const f64 X11_VSYNC_MAX_LEAD    = 2.0;
-static const f64 X11_VSYNC_RESYNC_FRAC = 0.25;
+static const f64 X11_VSYNC_RESYNC_FRAC = 0.15;
 
 static inline f64 x11_mono_sec(void) {
     struct timespec ts = {0};
@@ -505,14 +508,35 @@ static inline f64 x11_mono_sec(void) {
     return (f64)ts.tv_sec + (f64)ts.tv_nsec * X11_SEC_PER_NSEC;
 }
 
-static inline b32 x11_wait_vsync_pace(f32 hz, f64 last_present_mono, f64 *io_next_mono) {
+static inline b32 x11_has_compositor(Display *dpy, int screen) {
+    if (!dpy || !g_x11.get_selection_owner) return 0;
+    char cname[X11_CM_ATOM_CAP];
+    cstr_fmt(cname, (isize)sizeof(cname), "_NET_WM_CM_S%d", screen);
+    Atom cm = g_x11.intern_atom(dpy, cname, False);
+    if (cm == None) return 0;
+    return g_x11.get_selection_owner(dpy, cm) != None ? 1 : 0;
+}
+
+static inline b32 x11_alloc_dbe_if_needed(Display *dpy, int screen, Window win, XdbeBackBuffer *out_bb) {
+    if (!dpy || !out_bb || !g_x11.has_dbe || x11_has_compositor(dpy, screen)) return 0;
+    int maj = 0;
+    int minv = 0;
+    if (!g_x11.dbe_query(dpy, &maj, &minv)) return 0;
+    XdbeBackBuffer bb = g_x11.dbe_alloc(dpy, win, XdbeUndefined);
+    if (!bb) return 0;
+    *out_bb = bb;
+    return 1;
+}
+
+static inline b32 x11_wait_vsync_pace(f32 hz, f64 last_frame_mono, f64 *io_next_mono,
+                                      const volatile sig_atomic_t *quit_flag) {
     if (hz <= 1.0f || !io_next_mono) return 0;
     f64 period = 1.0 / (f64)hz;
     f64 now = x11_mono_sec();
     f64 target = *io_next_mono;
     if (target <= 0.0 || now - target > period || target - now > period * X11_VSYNC_MAX_LEAD) {
-        if (last_present_mono > 0.0 && now >= last_present_mono && (now - last_present_mono) < period) {
-            target = last_present_mono + period;
+        if (last_frame_mono > 0.0 && now >= last_frame_mono && (now - last_frame_mono) < period) {
+            target = last_frame_mono + period;
         } else {
             target = now + period;
         }
@@ -527,7 +551,7 @@ static inline b32 x11_wait_vsync_pace(f32 hz, f64 last_present_mono, f64 *io_nex
         }
         struct timespec abs_ts = { .tv_sec = sec, .tv_nsec = nsec };
         while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &abs_ts, 0) == EINTR) {
-            /* resume sleep on signal interrupt */
+            if (quit_flag && *quit_flag) break;
         }
         f64 after = x11_mono_sec();
         if (after - target >= period * X11_VSYNC_RESYNC_FRAC) {

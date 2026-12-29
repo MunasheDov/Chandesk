@@ -204,6 +204,84 @@ static inline void crun_slice_append(Arena *a, CommentRunSlice *s, CommentRun va
     *crun_slice_push(a, s) = val;
 }
 
+/* ---- Slice: CodeBlockSlice (CodeBlock) ---- */
+typedef struct {
+    CodeBlock *data;
+    isize len;
+    isize cap;
+} CodeBlockSlice;
+
+static inline CodeBlockSlice cblock_slice_view(CodeBlock *data, isize len) {
+    CodeBlockSlice s = { data, len, len };
+    return s;
+}
+
+static inline CodeBlock *cblock_slice_at(CodeBlockSlice s, isize i) {
+    BASE_ASSERT(i >= 0 && i < s.len);
+    return &s.data[i];
+}
+
+static inline CodeBlock *cblock_slice_push(Arena *a, CodeBlockSlice *s) {
+    if (s->len >= s->cap) {
+        isize ncap = s->cap > 0 ? s->cap * 2 : 16;
+        if (s->data && (u8 *)(s->data + s->cap) == a->beg) {
+            arena_push(a, CodeBlock, ncap - s->cap);
+            s->cap = ncap;
+        } else {
+            CodeBlock *nd = arena_push(a, CodeBlock, ncap);
+            if (s->len > 0) mem_copy(nd, s->data, (usize)(s->len * (isize)sizeof(CodeBlock)));
+            s->data = nd;
+            s->cap = ncap;
+        }
+    }
+    CodeBlock *slot = &s->data[s->len++];
+    mem_zero(slot, sizeof(CodeBlock));
+    return slot;
+}
+
+static inline void cblock_slice_append(Arena *a, CodeBlockSlice *s, CodeBlock val) {
+    *cblock_slice_push(a, s) = val;
+}
+
+/* ---- Slice: CodeBoxSlice (CodeBlockBox) ---- */
+typedef struct {
+    CodeBlockBox *data;
+    isize len;
+    isize cap;
+} CodeBoxSlice;
+
+static inline CodeBoxSlice cbox_slice_view(CodeBlockBox *data, isize len) {
+    CodeBoxSlice s = { data, len, len };
+    return s;
+}
+
+static inline CodeBlockBox *cbox_slice_at(CodeBoxSlice s, isize i) {
+    BASE_ASSERT(i >= 0 && i < s.len);
+    return &s.data[i];
+}
+
+static inline CodeBlockBox *cbox_slice_push(Arena *a, CodeBoxSlice *s) {
+    if (s->len >= s->cap) {
+        isize ncap = s->cap > 0 ? s->cap * 2 : 16;
+        if (s->data && (u8 *)(s->data + s->cap) == a->beg) {
+            arena_push(a, CodeBlockBox, ncap - s->cap);
+            s->cap = ncap;
+        } else {
+            CodeBlockBox *nd = arena_push(a, CodeBlockBox, ncap);
+            if (s->len > 0) mem_copy(nd, s->data, (usize)(s->len * (isize)sizeof(CodeBlockBox)));
+            s->data = nd;
+            s->cap = ncap;
+        }
+    }
+    CodeBlockBox *slot = &s->data[s->len++];
+    mem_zero(slot, sizeof(CodeBlockBox));
+    return slot;
+}
+
+static inline void cbox_slice_append(Arena *a, CodeBoxSlice *s, CodeBlockBox val) {
+    *cbox_slice_push(a, s) = val;
+}
+
 /* ---- Hash Map: PostIdxMap (i64 -> i32) ---- */
 typedef struct {
     i64   *keys;

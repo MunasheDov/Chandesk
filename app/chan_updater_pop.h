@@ -239,7 +239,7 @@ static void draw_updater_popover(ChanUi *ui, UiFrame *puf, ChromeAnchors *ca, Re
             content_h = updater_changelog_layout(c, th, cl, CHAN_VERSION_STR, f12, f11, z, inner, 0, 0);
         }
         f32 max_s = f32_max(0.0f, (f32)(content_h - inner.h));
-        if (puf->allow_input && inp->scroll_y != 0.0f && rect_contains(box_r, inp->mouse_x, inp->mouse_y)) {
+        if (puf->allow_input && inp->scroll_y != 0.0f && ui_region_contains(box_r, inp->mouse_x, inp->mouse_y)) {
             app->updater_pop_scroll.target_y = f32_clamp(0.0f,
                 app->updater_pop_scroll.target_y + inp->scroll_y * UPOP_WHEEL_STEP * app_effective_scroll_mult(app),
                 max_s);
@@ -268,19 +268,14 @@ static void draw_updater_popover(ChanUi *ui, UiFrame *puf, ChromeAnchors *ca, Re
         canvas_pop_clip(c);
     }
 
-    b32 src_hot = puf->allow_input && rect_contains(src_toggle_r, inp->mouse_x, inp->mouse_y);
-    if (src_hot) {
-        *ui->f.cursor = OS_CURSOR_HAND;
-        if (inp->btn_pressed[OS_MBTN_LEFT]) {
-            app->updater_source_open = !app->updater_source_open;
-            if (!app->updater_source_open && app->focus == FOCUS_UPDATER_URL) app->focus = FOCUS_NONE;
-            *ui->f.needs_redraw = 1;
-        }
-    }
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
     Str src_lbl = show_src ? STR("▾ Update source") : STR("▸ Update source");
-    draw_text(c, OS_FONT_REGULAR, f12, src_toggle_r.x, src_toggle_r.y + (src_toggle_r.h - fm12.line_height) / 2,
-              src_lbl, src_hot ? th->text : th->muted_text);
+    if (ui_link_text(puf, src_toggle_r.x, src_toggle_r.y + (src_toggle_r.h - fm12.line_height) / 2,
+                     f12, src_lbl, th->muted_text, th->text, 0, 0)) {
+        app->updater_source_open = !app->updater_source_open;
+        if (!app->updater_source_open && app->focus == FOCUS_UPDATER_URL) app->focus = FOCUS_NONE;
+        *ui->f.needs_redraw = 1;
+    }
 
     if (show_src) {
         if (ui_textbox(puf, url_r, &app->updater_url_box,

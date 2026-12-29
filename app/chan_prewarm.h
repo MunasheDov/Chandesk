@@ -38,6 +38,7 @@ static inline b32 app_prewarm_zoom_level(const AppState *app, f32 z) {
 
     if (os_font_prewarm_step(OS_FONT_REGULAR, text_px, PREWARM_BUDGET_PER_STEP)) return 1;
     if (os_font_prewarm_step(OS_FONT_BOLD,    text_px, PREWARM_BUDGET_PER_STEP)) return 1;
+    if (os_font_prewarm_step(OS_FONT_MONO,    i32_max(PREWARM_MIN_PX, text_px - 1), PREWARM_BUDGET_PER_STEP)) return 1;
     if (os_font_prewarm_step(OS_FONT_REGULAR, f12,     PREWARM_BUDGET_PER_STEP)) return 1;
     if (os_font_prewarm_step(OS_FONT_BOLD,    f12,     PREWARM_BUDGET_PER_STEP)) return 1;
     if (os_font_prewarm_step(OS_FONT_REGULAR, f13,     PREWARM_BUDGET_PER_STEP)) return 1;

@@ -140,6 +140,7 @@ static i32 g_tests_failed = 0;
 #include "app/test_board_ui.h"
 #include "app/test_ram_treemap.h"
 #include "app/test_updater.h"
+#include "app/test_codeblock.h"
 
 static void test_comment_html_parser(void) {
     Arena a = arena_create(KB(128));
@@ -716,15 +717,36 @@ static void test_media_context_menu_and_embeds(void) {
     CHECK(app->embeds[0].used == 0);
     CHECK(app->tabs[0].post_heights[0] == h_before);
 
-    /* 6. Clicking an external link opens it in the user's browser */
+    /* 6. Hovering a YouTube link shows hovercard with cached oEmbed title/author; clicking opens browser */
     g_last_opened_url[0] = 0;
     inp.mouse_x = op_com_x0 + os_text_width(OS_FONT_REGULAR, 13, STR("Watch ")) + 20;
     inp.mouse_y = content_y + 6 + 6 + 20 + 8 + 8;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.42);
+    CHECK(app->hover_yt.active == 1 && cstr_eq(app->hover_yt.video_id, "dQw4w9WgXcQ"));
+    CHECK(cstr_eq(app->hover_yt.thumb_url, "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"));
+    CHECK(app->yt_meta_cache[0].used && app->yt_meta_cache[0].state == EMBED_META_LOADING && app->yt_meta_cache[0].req_id != 0);
+    ChanHttpResult yt_res = {0};
+    yt_res.kind = CHAN_HTTP_EMBED_YOUTUBE;
+    yt_res.req_id = app->yt_meta_cache[0].req_id;
+    yt_res.status_code = HTTP_OK;
+    yt_res.parsed_ok = 1;
+    cstr_copy_cstr(yt_res.embed_meta.title, (isize)sizeof(yt_res.embed_meta.title), "Never Gonna Give You Up");
+    cstr_copy_cstr(yt_res.embed_meta.author, (isize)sizeof(yt_res.embed_meta.author), "Rick Astley");
+    CHECK(chan_yt_meta_on_http_result(app, &yt_res) == 1);
+    CHECK(app->yt_meta_cache[0].state == EMBED_META_READY && cstr_eq(app->yt_meta_cache[0].author, "Rick Astley"));
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 1.45);
     CHECK(str_eq(str_from_cstr(g_last_opened_url), STR("https://youtu.be/dQw4w9WgXcQ")));
+    inp.mouse_x = 1;
+    inp.mouse_y = 1;
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.46);
+    CHECK(app->hover_yt.active == 0 && app->yt_meta_cache[0].state == EMBED_META_READY);
 
     /* 7. Time delta formatting & post datetime hover tooltip */
     Arena ta = arena_create(KB(16));
@@ -955,6 +977,9 @@ static i32 run_all_tests(void) {
     test_hovercard_mouse_tracking_and_offsets();
     test_rect_cut_primitives();
     test_main_bar_home_sort_and_classic_view();
+    test_syntax_lang_detection_and_tokens();
+    test_syntax_power_of_ten_adversarial();
+    test_codeblock_parse_render_select_copy();
     os_scratch_release();
     test_log(0, "Core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

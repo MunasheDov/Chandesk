@@ -110,7 +110,7 @@ static struct {
     OS_WindowPlacement normal_geom;
     f32                refresh_hz;
     f64             last_hz_query_t;
-    f64             last_present_mono;
+    f64             last_frame_mono;
     f64             vsync_next_mono;
 
     X11ClipMode     clip_mode;
@@ -300,7 +300,10 @@ u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
     if (out_h) *out_h = g_win.fb_h;
     if (!g_win.dpy) return 0;
 
-    if (g_win.fb[0].ximg && g_win.fb[0].in_flight && !g_win.fb[1].ximg && !g_win.fb1_tried) {
+    i32 last = g_win.fb_last_presented;
+    if (g_win.fb[last].ximg && (!g_win.fb[last].using_shm || !g_win.fb[last].in_flight)) {
+        g_win.fb_cur = last;
+    } else if (g_win.fb[0].ximg && g_win.fb[0].in_flight && !g_win.fb[1].ximg && !g_win.fb1_tried) {
         g_win.fb1_tried = 1;
         Visual *vis = DefaultVisual(g_win.dpy, g_win.screen);
         unsigned int depth = (unsigned int)DefaultDepth(g_win.dpy, g_win.screen);
@@ -318,6 +321,7 @@ u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
         g_win.fb[1].in_flight = 0;
         PROF_END();
     }
+    g_win.last_frame_mono = x11_mono_sec();
     g_win.fb_pixels = b->pixels;
     return b->pixels;
 }
@@ -360,7 +364,6 @@ void os_window_present(void) {
         g_x11.flush(g_win.dpy);
     }
     g_win.fb_last_presented = idx;
-    g_win.last_present_mono = x11_mono_sec();
     if (g_win.fb[1].ximg) g_win.fb_cur = 1 - idx;
     PROF_END();
 }
@@ -575,19 +578,8 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
         int ev_base = g_x11.shm_get_event_base(g_win.dpy);
         if (ev_base > 0) g_win.shm_completion_type = ev_base + ShmCompletion;
     }
-    g_win.use_dbe = 0;
     g_win.dbe_back = 0;
-    if (g_x11.has_dbe) {
-        int maj = 0;
-        int minv = 0;
-        if (g_x11.dbe_query(g_win.dpy, &maj, &minv)) {
-            XdbeBackBuffer bb = g_x11.dbe_alloc(g_win.dpy, g_win.win, XdbeUndefined);
-            if (bb) {
-                g_win.dbe_back = bb;
-                g_win.use_dbe = 1;
-            }
-        }
-    }
+    g_win.use_dbe = x11_alloc_dbe_if_needed(g_win.dpy, g_win.screen, g_win.win, &g_win.dbe_back);
     g_win.cur_cursor = OS_CURSOR_ARROW;
     PROF_END();
     if (pipe(g_win.wake_pipe) == 0) {
@@ -790,11 +782,16 @@ f32 os_window_refresh_hz(void) {
 
 b32 os_window_wait_vsync(void) {
     if (!g_win.dpy) return 0;
-    return x11_wait_vsync_pace(os_window_refresh_hz(), g_win.last_present_mono, &g_win.vsync_next_mono);
+    PROF_BEGIN("x11_wait_vsync");
+    b32 ok = x11_wait_vsync_pace(os_window_refresh_hz(), g_win.last_frame_mono,
+                                 &g_win.vsync_next_mono, &g_sig_quit);
+    PROF_END();
+    return ok;
 }
 
 void os_window_poll(OS_Input *inp) {
     if (!inp) return;
+    PROF_BEGIN("x11_poll");
     mem_zero(inp->btn_pressed, sizeof(inp->btn_pressed));
     mem_zero(inp->btn_released, sizeof(inp->btn_released));
     inp->scroll_x = 0.0f;
@@ -809,7 +806,10 @@ void os_window_poll(OS_Input *inp) {
         while (read(g_win.wake_pipe[0], drain, sizeof(drain)) > 0) {
         }
     }
-    if (!g_win.dpy) return;
+    if (!g_win.dpy) {
+        PROF_END();
+        return;
+    }
 
     x11_clipboard_apply_pending();
 
@@ -988,4 +988,5 @@ void os_window_poll(OS_Input *inp) {
     inp->exposed = g_win.exposed;
     inp->refresh_hz = os_window_refresh_hz();
     g_win.exposed = 0;
+    PROF_END();
 }

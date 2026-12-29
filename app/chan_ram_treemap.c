@@ -363,7 +363,6 @@ static void ram_tm_draw_header(ChanUi *ui, RamTreemapState *st, Rect hdr_r, b32 
                                b32 *out_closed, b32 *out_relayout) {
     SwCanvas *c = ui->f.c;
     const ThemePalette *th = ui->th;
-    const OS_Input *inp = ui->f.inp;
     f32 z = ui->f.scale;
     i32 f11 = ui_font_px(z, ui->app->tw.font_ui_xs);
     i32 f12 = ui_font_px(z, ui->app->tw.font_ui_sm);
@@ -445,20 +444,20 @@ static void ram_tm_draw_header(ChanUi *ui, RamTreemapState *st, Rect hdr_r, b32 
         }
         b32 is_last = (ci == st->zoom_chain_len - 1);
         Str cname = str_from_cstr(st->meta[ni].name);
-        OS_FontStyle fst = is_last ? OS_FONT_BOLD : OS_FONT_REGULAR;
-        i32 cw = os_text_width(fst, f12, cname);
-        Rect cr = rect_cut_left(&crumb_r, cw);
-        b32 hot = allow_input && !is_last && rect_contains(cr, inp->mouse_x, inp->mouse_y);
-        if (hot) {
-            *ui->f.cursor = OS_CURSOR_HAND;
-            if (inp->btn_pressed[OS_MBTN_LEFT]) {
+        if (is_last) {
+            i32 cw = draw_text(c, OS_FONT_BOLD, f12, crumb_r.x, ty, cname, th->text);
+            rect_cut_left(&crumb_r, cw);
+        } else {
+            UiFrame cr_f = ui->f;
+            cr_f.allow_input = allow_input;
+            i32 cw = 0;
+            if (ui_link_text(&cr_f, crumb_r.x, ty, f12, cname, th->muted_text, th->quotelink, 0, &cw)) {
                 ram_tm_zoom_to(st, ni);
                 *out_relayout = 1;
                 *ui->f.needs_redraw = 1;
             }
+            rect_cut_left(&crumb_r, cw);
         }
-        Color col = is_last ? th->text : (hot ? th->quotelink : th->muted_text);
-        draw_text_deco(c, fst, f12, cr.x, ty, cname, col, hot ? DECO_UNDERLINE : DECO_NONE);
     }
     canvas_pop_clip(c);
 }
@@ -472,16 +471,17 @@ static void ram_tm_draw_canvas(ChanUi *ui, RamTreemapState *st, Rect cv, b32 is_
     static const f32 kSelLerp          =  0.85f;
 
     SwCanvas *c = ui->f.c;
-    const ThemePalette *th = ui->th;
     const OS_Input *inp = ui->f.inp;
+    const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
     i32 f11 = ui_font_px(z, ui->app->tw.font_ui_xs);
     OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
 
+    b32 cv_hot = chan_treemap_canvas_begin(c, inp, allow_input, cv);
     draw_rect_fill(c, cv, th->input_bg);
 
     i32 hover_tile = IDX_NONE;
-    if (allow_input && rect_contains(cv, inp->mouse_x, inp->mouse_y)) {
+    if (cv_hot) {
         for (i32 i = st->tile_count - 1; i >= 0; --i) {
             const TreemapTile *t = &st->tiles[i];
             if ((f32)inp->mouse_x >= t->x && (f32)inp->mouse_x < t->x + t->w &&
@@ -630,6 +630,7 @@ static void ram_tm_draw_canvas(ChanUi *ui, RamTreemapState *st, Rect cv, b32 is_
     }
     st->ghost_count = live_ghosts;
     canvas_pop_clip(c);
+    chan_treemap_canvas_end(c);
 }
 
 static void ram_tm_build_node_path(const RamTreemapState *st, i32 idx, char *out, isize cap) {
@@ -784,8 +785,8 @@ void draw_ram_treemap_panel(ChanUi *ui, const ChromeAnchors *ca) {
     }
     RamTreemapState *st = app->ram_treemap;
     SwCanvas *c = ui->f.c;
-    const ThemePalette *th = ui->th;
     const OS_Input *inp = ui->f.inp;
+    const ThemePalette *th = ui->th;
     f32 z = ui->f.scale;
     b32 is_light = (app->theme_id != THEME_TOMORROW);
     b32 allow_input = (app->popover == POP_NONE);
@@ -809,7 +810,7 @@ void draw_ram_treemap_panel(ChanUi *ui, const ChromeAnchors *ca) {
     if (need_snap) ram_tm_snapshot(st, app, ui->now_sec);
 
     b32 relayout = 0;
-    if (allow_input && rect_contains(pr, inp->mouse_x, inp->mouse_y)) {
+    if (allow_input && ui_region_contains(pr, inp->mouse_x, inp->mouse_y)) {
         if (inp->btn_pressed[OS_MBTN_BACK]) {
             if (ram_tm_go_back(st)) {
                 relayout = 1;
@@ -837,6 +838,7 @@ void draw_ram_treemap_panel(ChanUi *ui, const ChromeAnchors *ca) {
         ram_tm_rebuild_layout(st, cv_r, z, f11, is_light, ui->now_sec, allow_anim);
     }
 
+    chan_surface_begin(c, CHAN_WT_POPOVER, STR("ram_treemap"), pr, UI_WF_NONE);
     i32 sh = ui_sc(z, kRamTmShadowDp, 2);
     draw_rect_fill(c, rect_make(pr.x + sh, pr.y + sh, pr.w, pr.h), rgba(0, 0, 0, RAM_TM_SHADOW_ALPHA));
     draw_rect_fill(c, pr, th->reply_bg);
@@ -847,6 +849,7 @@ void draw_ram_treemap_panel(ChanUi *ui, const ChromeAnchors *ca) {
     ram_tm_draw_header(ui, st, hdr_r, allow_input, &closed, &hdr_relayout);
     if (closed) {
         app->ram_treemap_open = 0;
+        chan_surface_end(c);
         return;
     }
     if (hdr_relayout) {
@@ -862,6 +865,7 @@ void draw_ram_treemap_panel(ChanUi *ui, const ChromeAnchors *ca) {
         animating = 1;
     }
     ram_tm_draw_readout(ui, st, foot_r);
+    chan_surface_end(c);
 
     if (animating) *ui->f.needs_redraw = 1;
 }

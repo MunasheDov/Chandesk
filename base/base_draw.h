@@ -8,6 +8,7 @@
 
 #include "base_img_cache.h"
 #include "base_os.h"
+#include "base_ui_verify.h"
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
@@ -76,9 +77,27 @@ static inline Rect rect_make(i32 x, i32 y, i32 w, i32 h) {
     return r;
 }
 
-static inline b32 rect_contains(Rect r, i32 px, i32 py) {
+static inline b32 rect_contains_raw(Rect r, i32 px, i32 py) {
     return px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h;
 }
+
+static inline b32 ui_region_contains(Rect r, i32 px, i32 py) {
+    return rect_contains_raw(r, px, py);
+}
+
+#if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
+static inline b32 rect_contains_checked(Rect r, i32 px, i32 py, const char *file, i32 line) {
+    if (g_ui_verify_active) {
+        ui_verify_note_raw_hit(g_ui_verify_active, UIV_RECT(r), px, py, file, line);
+    }
+    return rect_contains_raw(r, px, py);
+}
+#define rect_contains(r, px, py) rect_contains_checked((r), (px), (py), __FILE__, __LINE__)
+#else
+static inline b32 rect_contains(Rect r, i32 px, i32 py) {
+    return rect_contains_raw(r, px, py);
+}
+#endif
 
 static inline Rect rect_intersect(Rect a, Rect b) {
     i64 x0 = (a.x > b.x) ? (i64)a.x : (i64)b.x;
@@ -114,6 +133,9 @@ typedef struct {
     i32            clip_depth;
     Rect           clip;
     ImgScaleCache *img_cache;
+#if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
+    UiVerify      *verify;
+#endif
 } SwCanvas;
 
 static inline void canvas_init(SwCanvas *c, u32 *pixels, i32 w, i32 h) {
@@ -123,6 +145,9 @@ static inline void canvas_init(SwCanvas *c, u32 *pixels, i32 w, i32 h) {
     c->clip_depth = 0;
     c->clip = rect_make(0, 0, c->w, c->h);
     c->img_cache = 0;
+#if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
+    c->verify = 0;
+#endif
 }
 
 static inline void canvas_push_clip(SwCanvas *c, Rect r) {
@@ -130,6 +155,7 @@ static inline void canvas_push_clip(SwCanvas *c, Rect r) {
         c->clip_stack[c->clip_depth++] = c->clip;
     }
     c->clip = rect_intersect(c->clip, r);
+    UI_VERIFY_CLIP_PUSH(c);
 }
 
 static inline void canvas_pop_clip(SwCanvas *c) {
@@ -138,6 +164,7 @@ static inline void canvas_pop_clip(SwCanvas *c) {
     } else {
         c->clip = rect_make(0, 0, c->w, c->h);
     }
+    UI_VERIFY_CLIP_POP(c);
 }
 
 /* Exact zero-division /255 SWAR alpha blend: bit-identical to (x + 127) / 255 for all 0..65025. */
@@ -177,6 +204,7 @@ static inline BASE_DRAW_HOT void fill_u32_span(u32 *dst, usize count, u32 val) {
 
 static inline BASE_DRAW_HOT void canvas_clear(SwCanvas *c, Color col) {
     if (!c->pixels || c->w <= 0 || c->h <= 0) return;
+    UI_VERIFY_STAMP_R(c, rect_make(0, 0, c->w, c->h));
     fill_u32_span(c->pixels, (usize)c->w * (usize)c->h, color_pack_xrgb(col));
 }
 
@@ -184,6 +212,7 @@ static inline BASE_DRAW_HOT void draw_rect_fill(SwCanvas *c, Rect r, Color col) 
     if (!c->pixels || col.a == 0 || r.w <= 0 || r.h <= 0) return;
     Rect cr = rect_intersect(r, c->clip);
     if (cr.w <= 0 || cr.h <= 0) return;
+    UI_VERIFY_STAMP_R(c, cr);
     i32 x0 = cr.x;
     i32 w  = cr.w;
     i32 y0 = cr.y;
@@ -224,6 +253,7 @@ static inline BASE_DRAW_HOT void draw_image_scaled(SwCanvas *c, const u32 *src, 
     if (!c->pixels || !src || sw <= 0 || sh <= 0 || dst.w <= 0 || dst.h <= 0) return;
     Rect cr = rect_intersect(dst, c->clip);
     if (cr.w <= 0 || cr.h <= 0) return;
+    UI_VERIFY_STAMP_R(c, cr);
 
     i32 cw = cr.w;
     i32 ox = cr.x - dst.x;
@@ -458,8 +488,8 @@ enum {
 
 #include "base_text_blend.h"
 
-static inline BASE_DRAW_HOT i32 draw_text_deco(SwCanvas *c, OS_FontStyle style, i32 px, i32 x, i32 y,
-                                               Str text, Color col, TextDeco deco) {
+static inline BASE_DRAW_HOT i32 draw_text_deco_bg(SwCanvas *c, OS_FontStyle style, i32 px, i32 x, i32 y,
+                                                  Str text, Color col, TextDeco deco, b32 has_bg, u32 bg_px) {
     if (text.len <= 0 || col.a == 0) return 0;
     const OS_FontPage *pg = os_font_page(style, px);
     OS_FontMetrics fm = pg ? pg->metrics : os_font_metrics(style, px);
@@ -476,9 +506,13 @@ static inline BASE_DRAW_HOT i32 draw_text_deco(SwCanvas *c, OS_FontStyle style, 
     u32 str_bg = 0;
     const TextBlendPairLut *str_lut = 0;
     if (c->pixels && c->clip.w > 0 && c->clip.h > 0) {
-        i32 sx = i32_clamp(c->clip.x, x, c->clip.x + c->clip.w - 1);
-        i32 sy = i32_clamp(c->clip.y, y, c->clip.y + c->clip.h - 1);
-        str_bg = c->pixels[(usize)sy * (usize)c->w + (usize)sx] | ARGB_ALPHA_MASK;
+        if (has_bg) {
+            str_bg = bg_px | ARGB_ALPHA_MASK;
+        } else {
+            i32 sx = i32_clamp(c->clip.x, x, c->clip.x + c->clip.w - 1);
+            i32 sy = i32_clamp(c->clip.y, y, c->clip.y + c->clip.h - 1);
+            str_bg = c->pixels[(usize)sy * (usize)c->w + (usize)sx] | ARGB_ALPHA_MASK;
+        }
         str_lut = text_blend_lut_get(col, str_bg, clut);
     }
     i32 sp_adv_26_6 = (pg && pg->ascii_adv_26_6[0] > 0)
@@ -556,6 +590,9 @@ static inline BASE_DRAW_HOT i32 draw_text_deco(SwCanvas *c, OS_FontStyle style, 
     }
 
     i32 w = ((pen_x_26_6 - (x << OS_FONT_ADV_SHIFT)) + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+    if (c->pixels && w > 0) {
+        UI_VERIFY_STAMP_T(c, rect_make(x, y, w, fm.line_height), text);
+    }
     if (c->pixels && w > 0 && deco != DECO_NONE) {
         if (deco & DECO_UNDERLINE) {
             draw_rect_fill(c, rect_make(x, base_y + DECO_UNDER_OFF, w, 1), col);
@@ -571,8 +608,13 @@ static inline BASE_DRAW_HOT i32 draw_text_deco(SwCanvas *c, OS_FontStyle style, 
     return w;
 }
 
+static inline i32 draw_text_deco(SwCanvas *c, OS_FontStyle style, i32 px, i32 x, i32 y,
+                                 Str text, Color col, TextDeco deco) {
+    return draw_text_deco_bg(c, style, px, x, y, text, col, deco, 0, 0u);
+}
+
 static inline i32 draw_text(SwCanvas *c, OS_FontStyle style, i32 px, i32 x, i32 y, Str text, Color col) {
-    return draw_text_deco(c, style, px, x, y, text, col, DECO_NONE);
+    return draw_text_deco_bg(c, style, px, x, y, text, col, DECO_NONE, 0, 0u);
 }
 
 /* ---- Anti-Aliased Analytical SDF Vector Primitives (Zero libm, Subpixel Accurate) ---- */
@@ -651,6 +693,7 @@ static inline void draw_circle_aa_impl(SwCanvas *c, f32 cx, f32 cy, f32 radius,
     i32 x1 = i32_min(c->clip.x + c->clip.w, (i32)f32_floor(cx + pad) + 1);
     i32 y1 = i32_min(c->clip.y + c->clip.h, (i32)f32_floor(cy + pad) + 1);
     if (x0 >= x1 || y0 >= y1) return;
+    UI_VERIFY_STAMP_R(c, rect_make(x0, y0, x1 - x0, y1 - y0));
 
     f32 inner_r = f32_max(0.0f, radius - border_w);
     b32 has_border = (border.a > 0 && border_w > 0.0f);
@@ -714,6 +757,7 @@ static inline void draw_tri_aa_impl(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1,
     i32 bx1 = i32_min(c->clip.x + c->clip.w, (i32)f32_floor(max_x) + 1);
     i32 by1 = i32_min(c->clip.y + c->clip.h, (i32)f32_floor(max_y) + 1);
     if (bx0 >= bx1 || by0 >= by1) return;
+    UI_VERIFY_STAMP_R(c, rect_make(bx0, by0, bx1 - bx0, by1 - by0));
 
     for (i32 y = by0; y < by1; ++y) {
         f32 py = (f32)y + DRAW_AA_HALF;
@@ -747,6 +791,7 @@ static inline void draw_line_aa(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1, f32
     i32 bx1 = i32_min(c->clip.x + c->clip.w, (i32)f32_floor(f32_max(x0, x1) + pad) + 1);
     i32 by1 = i32_min(c->clip.y + c->clip.h, (i32)f32_floor(f32_max(y0, y1) + pad) + 1);
     if (bx0 >= bx1 || by0 >= by1) return;
+    UI_VERIFY_STAMP_R(c, rect_make(bx0, by0, bx1 - bx0, by1 - by0));
 
     f32 bax = x1 - x0;
     f32 bay = y1 - y0;
@@ -768,207 +813,4 @@ static inline void draw_line_aa(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1, f32
     }
 }
 
-/* ---- Analytical SDF Vector UI Icons (Zero libm, Subpixel Accurate) ---- */
-
-typedef enum {
-    DRAW_ICON_NONE = 0,
-    DRAW_ICON_ARROW_LEFT,
-    DRAW_ICON_ARROW_RIGHT,
-    DRAW_ICON_ARROW_UP,
-    DRAW_ICON_ARROW_DOWN,
-    DRAW_ICON_REFRESH,
-    DRAW_ICON_GEAR,
-    DRAW_ICON_CLOSE,
-    DRAW_ICON_EXPAND,
-    DRAW_ICON_BOLT,
-    DRAW_ICON_HOME,
-} DrawIconId;
-
-enum {
-    DRAW_ICON_MAX_PX = 64,
-    DRAW_GEAR_TEETH  = 8,
-};
-
-static const f32 DRAW_ICON_SW_BASE  = 0.115f;
-static const f32 DRAW_ICON_SW_MINPX = 0.80f;
-static const f32 DRAW_ICON_SW_MAX   = 0.175f;
-static const f32 DRAW_ARR_TIP_X     = -0.58f;
-static const f32 DRAW_ARR_TAIL_X    =  0.58f;
-static const f32 DRAW_ARR_WING_X    = -0.06f;
-static const f32 DRAW_ARR_WING_Y    =  0.48f;
-static const f32 DRAW_REF_ARC_R     =  0.56f;
-static const f32 DRAW_REF_HD_TIP_X  =  0.38f;
-static const f32 DRAW_REF_HD_BASE_X = -0.02f;
-static const f32 DRAW_REF_HD_TOP_Y  = -0.84f;
-static const f32 DRAW_REF_HD_BOT_Y  = -0.28f;
-static const f32 DRAW_GEAR_BODY_R   =  0.590f;
-static const f32 DRAW_GEAR_TOOTH_IN =  0.487f;
-static const f32 DRAW_GEAR_TOOTH_OUT = 0.731f;
-static const f32 DRAW_GEAR_TOOTH_R  =  0.135f;
-static const f32 DRAW_GEAR_HOLE_R   =  0.276f;
-static const f32 DRAW_GEAR_COS[DRAW_GEAR_TEETH] = {
-    1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f, 0.70710678f
-};
-static const f32 DRAW_GEAR_SIN[DRAW_GEAR_TEETH] = {
-    0.0f, 0.70710678f, 1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f
-};
-static const f32 DRAW_CLOSE_EXTENT  =  0.48f;
-static const f32 DRAW_EXP_IN        =  0.14f;
-static const f32 DRAW_EXP_OUT       =  0.62f;
-static const f32 DRAW_EXP_WING      =  0.20f;
-static const f32 DRAW_BOLT_TIP_X    =  0.20f;
-static const f32 DRAW_BOLT_TIP_Y    =  0.82f;
-static const f32 DRAW_BOLT_OUT_X    =  0.54f;
-static const f32 DRAW_BOLT_IN_X     =  0.14f;
-static const f32 DRAW_BOLT_WAIST_Y  =  0.12f;
-static const f32 DRAW_HOME_ROOF_TOP = -0.68f;
-static const f32 DRAW_HOME_ROOF_W   =  0.72f;
-static const f32 DRAW_HOME_WALL_W   =  0.46f;
-static const f32 DRAW_HOME_WALL_TOP = -0.04f;
-static const f32 DRAW_HOME_WALL_BOT =  0.62f;
-static const f32 DRAW_HOME_DOOR_W   =  0.16f;
-static const f32 DRAW_HOME_DOOR_TOP =  0.22f;
-static const f32 DRAW_HOME_DOOR_BOT =  0.66f;
-
-static inline f32 draw_sdf_seg(f32 px, f32 py, f32 ax, f32 ay, f32 bx, f32 by) {
-    f32 pax = px - ax;
-    f32 pay = py - ay;
-    f32 bax = bx - ax;
-    f32 bay = by - ay;
-    f32 den = bax * bax + bay * bay;
-    f32 h = (den > DRAW_AA_MIN_LEN) ? f32_clamp(0.0f, (pax * bax + pay * bay) / den, 1.0f) : 0.0f;
-    f32 dx = pax - bax * h;
-    f32 dy = pay - bay * h;
-    return draw_f32_sqrt(dx * dx + dy * dy);
-}
-
-static inline f32 draw_sdf_tri(f32 px, f32 py, f32 ax, f32 ay, f32 bx, f32 by, f32 cx, f32 cy) {
-    f32 d0 = draw_sdf_seg(px, py, ax, ay, bx, by);
-    f32 d1 = draw_sdf_seg(px, py, bx, by, cx, cy);
-    f32 d2 = draw_sdf_seg(px, py, cx, cy, ax, ay);
-    f32 d = f32_min(d0, f32_min(d1, d2));
-    f32 c0 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
-    f32 c1 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
-    f32 c2 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
-    if ((c0 >= 0.0f && c1 >= 0.0f && c2 >= 0.0f) || (c0 <= 0.0f && c1 <= 0.0f && c2 <= 0.0f)) {
-        return -d;
-    }
-    return d;
-}
-
-static inline f32 draw_sdf_arrow_left(f32 u, f32 v, f32 sw) {
-    f32 d0 = draw_sdf_seg(u, v, DRAW_ARR_TIP_X, 0.0f, DRAW_ARR_TAIL_X, 0.0f);
-    f32 d1 = draw_sdf_seg(u, v, DRAW_ARR_WING_X, -DRAW_ARR_WING_Y, DRAW_ARR_TIP_X, 0.0f);
-    f32 d2 = draw_sdf_seg(u, v, DRAW_ARR_TIP_X, 0.0f, DRAW_ARR_WING_X, DRAW_ARR_WING_Y);
-    return f32_min(d0, f32_min(d1, d2)) - sw;
-}
-
-static inline f32 draw_sdf_icon(f32 u, f32 v, DrawIconId icon, f32 sw) {
-    switch (icon) {
-        case DRAW_ICON_ARROW_LEFT:  return draw_sdf_arrow_left(u, v, sw);
-        case DRAW_ICON_ARROW_RIGHT: return draw_sdf_arrow_left(-u, v, sw);
-        case DRAW_ICON_ARROW_UP:    return draw_sdf_arrow_left(v, u, sw);
-        case DRAW_ICON_ARROW_DOWN:  return draw_sdf_arrow_left(-v, u, sw);
-        case DRAW_ICON_REFRESH: {
-            f32 d_arc = 0.0f;
-            if (u > 0.0f && v < 0.0f) {
-                f32 dy1 = v + DRAW_REF_ARC_R;
-                f32 dx2 = u - DRAW_REF_ARC_R;
-                f32 de1 = draw_f32_sqrt(u * u + dy1 * dy1);
-                f32 de2 = draw_f32_sqrt(dx2 * dx2 + v * v);
-                d_arc = f32_min(de1, de2) - sw;
-            } else {
-                f32 r = draw_f32_sqrt(u * u + v * v);
-                d_arc = f32_abs(r - DRAW_REF_ARC_R) - sw;
-            }
-            f32 d_head = draw_sdf_tri(u, v, DRAW_REF_HD_TIP_X, -DRAW_REF_ARC_R,
-                                      DRAW_REF_HD_BASE_X, DRAW_REF_HD_TOP_Y,
-                                      DRAW_REF_HD_BASE_X, DRAW_REF_HD_BOT_Y);
-            return f32_min(d_arc, d_head);
-        }
-        case DRAW_ICON_GEAR: {
-            f32 r = draw_f32_sqrt(u * u + v * v);
-            f32 body = r - DRAW_GEAR_BODY_R;
-            for (i32 k = 0; k < DRAW_GEAR_TEETH; ++k) {
-                f32 cx = DRAW_GEAR_COS[k];
-                f32 cy = DRAW_GEAR_SIN[k];
-                f32 tooth = draw_sdf_seg(u, v,
-                                         cx * DRAW_GEAR_TOOTH_IN, cy * DRAW_GEAR_TOOTH_IN,
-                                         cx * DRAW_GEAR_TOOTH_OUT, cy * DRAW_GEAR_TOOTH_OUT) - DRAW_GEAR_TOOTH_R;
-                body = f32_min(body, tooth);
-            }
-            f32 hole = r - DRAW_GEAR_HOLE_R;
-            return f32_max(body, -hole);
-        }
-        case DRAW_ICON_CLOSE: {
-            f32 d0 = draw_sdf_seg(u, v, -DRAW_CLOSE_EXTENT, -DRAW_CLOSE_EXTENT,
-                                  DRAW_CLOSE_EXTENT, DRAW_CLOSE_EXTENT);
-            f32 d1 = draw_sdf_seg(u, v, DRAW_CLOSE_EXTENT, -DRAW_CLOSE_EXTENT,
-                                  -DRAW_CLOSE_EXTENT, DRAW_CLOSE_EXTENT);
-            return f32_min(d0, d1) - sw;
-        }
-        case DRAW_ICON_EXPAND: {
-            f32 da0 = draw_sdf_seg(u, v, DRAW_EXP_IN, -DRAW_EXP_IN, DRAW_EXP_OUT, -DRAW_EXP_OUT);
-            f32 da1 = draw_sdf_seg(u, v, DRAW_EXP_WING, -DRAW_EXP_OUT, DRAW_EXP_OUT, -DRAW_EXP_OUT);
-            f32 da2 = draw_sdf_seg(u, v, DRAW_EXP_OUT, -DRAW_EXP_OUT, DRAW_EXP_OUT, -DRAW_EXP_WING);
-            f32 db0 = draw_sdf_seg(-u, -v, DRAW_EXP_IN, -DRAW_EXP_IN, DRAW_EXP_OUT, -DRAW_EXP_OUT);
-            f32 db1 = draw_sdf_seg(-u, -v, DRAW_EXP_WING, -DRAW_EXP_OUT, DRAW_EXP_OUT, -DRAW_EXP_OUT);
-            f32 db2 = draw_sdf_seg(-u, -v, DRAW_EXP_OUT, -DRAW_EXP_OUT, DRAW_EXP_OUT, -DRAW_EXP_WING);
-            f32 da = f32_min(da0, f32_min(da1, da2));
-            f32 db = f32_min(db0, f32_min(db1, db2));
-            return f32_min(da, db) - sw;
-        }
-        case DRAW_ICON_BOLT: {
-            f32 t0 = draw_sdf_tri(u, v, DRAW_BOLT_TIP_X, -DRAW_BOLT_TIP_Y,
-                                  -DRAW_BOLT_OUT_X, DRAW_BOLT_WAIST_Y,
-                                  DRAW_BOLT_IN_X, DRAW_BOLT_WAIST_Y);
-            f32 t1 = draw_sdf_tri(u, v, -DRAW_BOLT_TIP_X, DRAW_BOLT_TIP_Y,
-                                  DRAW_BOLT_OUT_X, -DRAW_BOLT_WAIST_Y,
-                                  -DRAW_BOLT_IN_X, -DRAW_BOLT_WAIST_Y);
-            return f32_min(t0, t1);
-        }
-        case DRAW_ICON_HOME: {
-            f32 roof = draw_sdf_tri(u, v, 0.0f, DRAW_HOME_ROOF_TOP,
-                                    -DRAW_HOME_ROOF_W, 0.0f, DRAW_HOME_ROOF_W, 0.0f);
-            f32 wx = f32_abs(u) - DRAW_HOME_WALL_W;
-            f32 wy = f32_max(DRAW_HOME_WALL_TOP - v, v - DRAW_HOME_WALL_BOT);
-            f32 walls = f32_max(wx, wy);
-            f32 dx = f32_abs(u) - DRAW_HOME_DOOR_W;
-            f32 dy = f32_max(DRAW_HOME_DOOR_TOP - v, v - DRAW_HOME_DOOR_BOT);
-            f32 door = f32_max(dx, dy);
-            return f32_max(f32_min(roof, walls), -door);
-        }
-        default: return 1.0f;
-    }
-}
-
-static inline void draw_icon_aa(SwCanvas *c, Rect r, DrawIconId icon, Color col) {
-    if (!c || !c->pixels || icon == DRAW_ICON_NONE || col.a == 0 || r.w <= 2 || r.h <= 2) return;
-    i32 rw = i32_min(r.w, DRAW_ICON_MAX_PX);
-    i32 rh = i32_min(r.h, DRAW_ICON_MAX_PX);
-    i32 ms = i32_min(rw, rh);
-    f32 half_s = (f32)ms * DRAW_AA_HALF;
-    if (half_s < 1.0f) return;
-
-    i32 x0 = i32_max(c->clip.x, r.x);
-    i32 y0 = i32_max(c->clip.y, r.y);
-    i32 x1 = i32_min(c->clip.x + c->clip.w, r.x + rw);
-    i32 y1 = i32_min(c->clip.y + c->clip.h, r.y + rh);
-    if (x0 >= x1 || y0 >= y1) return;
-
-    f32 inv_hs = 1.0f / half_s;
-    f32 ccx = (f32)r.x + (f32)rw * DRAW_AA_HALF;
-    f32 ccy = (f32)r.y + (f32)rh * DRAW_AA_HALF;
-    f32 sw = f32_clamp(DRAW_ICON_SW_BASE, DRAW_ICON_SW_MINPX * inv_hs, DRAW_ICON_SW_MAX);
-
-    for (i32 y = y0; y < y1; ++y) {
-        f32 v = ((f32)y + DRAW_AA_HALF - ccy) * inv_hs;
-        u32 *row = c->pixels + (usize)y * (usize)c->w;
-        for (i32 x = x0; x < x1; ++x) {
-            f32 u = ((f32)x + DRAW_AA_HALF - ccx) * inv_hs;
-            f32 d = draw_sdf_icon(u, v, icon, sw);
-            f32 cov = f32_clamp(0.0f, DRAW_AA_HALF - d * half_s, 1.0f);
-            if (cov > 0.0f) draw_blend_aa_px(&row[x], col, cov);
-        }
-    }
-}
+#include "base_draw_icons.h"

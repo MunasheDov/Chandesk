@@ -9,7 +9,6 @@ enum {
     SPOP_ROW_MIN_H      = 18,
     SPOP_DD_MIN_W       = 96,
     SPOP_ZOOM_BTN_MIN   = 22,
-    SPOP_ZOOM_RST_MIN   = 44,
     SPOP_GAP_MIN        = 3,
     SPOP_PCT_ROUND      = 100,
     SPOP_THEME_MIN_W    = 84,
@@ -20,7 +19,6 @@ enum {
     SPOP_TH_ROW_MIN     = 15,
     SPOP_SORT_ROW_MIN   = 15,
     SPOP_APPEAR_ROWS    = 5,
-    SPOP_RENDER_ROW_IDX = 3,
     SPOP_CLAMP_MARGIN   = 6,
     SPOP_SHADOW_ALPHA   = 55,
     SPOP_EDGE_PAD       = 12,
@@ -32,9 +30,67 @@ static const f32 SPOP_DD_W_DP       = 136.0f;
 static const f32 SPOP_FONT_W_DP     = 224.0f;
 static const f32 SPOP_FONT_H_DP     = 260.0f;
 static const f32 SPOP_ZOOM_BTN_DP   = 26.0f;
-static const f32 SPOP_ZOOM_RST_DP   = 54.0f;
 static const f32 SPOP_GAP_DP        = 4.0f;
 static const f32 SPOP_HALF_PCT      = 0.5f;
+
+typedef struct SettingsAppearLayout {
+    Rect hdr;
+    Rect th_lbl;
+    Rect th_dd;
+    Rect fn_lbl;
+    Rect fn_dd;
+    Rect fsz_lbl;
+    Rect fsz_minus;
+    Rect fsz_mid;
+    Rect fsz_plus;
+    Rect fr_lbl;
+    Rect fr_dd;
+    Rect zm_lbl;
+    Rect zm_minus;
+    Rect zm_mid;
+    Rect zm_plus;
+} SettingsAppearLayout;
+
+static void settings_cut_stepper(Rect *row, i32 ctrl_w, i32 btn_w, i32 gap_s,
+                                 Rect *out_minus, Rect *out_mid, Rect *out_plus) {
+    Rect ctrl = rect_cut_right(row, ctrl_w);
+    *out_minus = rect_cut_left(&ctrl, btn_w);
+    (void)rect_cut_left(&ctrl, gap_s);
+    *out_plus = rect_cut_right(&ctrl, btn_w);
+    (void)rect_cut_right(&ctrl, gap_s);
+    *out_mid = ctrl;
+}
+
+static SettingsAppearLayout settings_cut_appear(Rect *body, f32 z) {
+    i32 set_hdr_s = ui_sc(z, POP_SET_HDR_DP, POP_SET_HDR_MIN);
+    i32 set_row_h = ui_sc(z, SPOP_ROW_H_DP, SPOP_ROW_MIN_H);
+    i32 set_row_s = ui_sc(z, SPOP_ROW_STEP_DP, SPOP_ROW_MIN_H);
+    i32 dd_w      = ui_sc(z, SPOP_DD_W_DP, SPOP_DD_MIN_W);
+    i32 zbtn_w    = ui_sc(z, SPOP_ZOOM_BTN_DP, SPOP_ZOOM_BTN_MIN);
+    i32 gap_s     = ui_sc(z, SPOP_GAP_DP, SPOP_GAP_MIN);
+
+    SettingsAppearLayout lay = {0};
+    lay.hdr = rect_cut_top(body, set_hdr_s);
+
+    lay.th_lbl = rect_get_top(rect_cut_top(body, set_row_s), set_row_h);
+    lay.th_dd = rect_cut_right(&lay.th_lbl, dd_w);
+
+    lay.fn_lbl = rect_get_top(rect_cut_top(body, set_row_s), set_row_h);
+    lay.fn_dd = rect_cut_right(&lay.fn_lbl, dd_w);
+
+    lay.fsz_lbl = rect_get_top(rect_cut_top(body, set_row_s), set_row_h);
+    settings_cut_stepper(&lay.fsz_lbl, dd_w, zbtn_w, gap_s,
+                         &lay.fsz_minus, &lay.fsz_mid, &lay.fsz_plus);
+
+    lay.fr_lbl = rect_get_top(rect_cut_top(body, set_row_s), set_row_h);
+    lay.fr_dd = rect_cut_right(&lay.fr_lbl, dd_w);
+
+    lay.zm_lbl = rect_get_top(rect_cut_top(body, set_row_s), set_row_h);
+    settings_cut_stepper(&lay.zm_lbl, dd_w, zbtn_w, gap_s,
+                         &lay.zm_minus, &lay.zm_mid, &lay.zm_plus);
+
+    return lay;
+}
 
 static void settings_revert_preview(AppState *app, BrowserTab *tab, const ThemePalette **io_th) {
     if (app->preview_kind == PREVIEW_THEME) {
@@ -119,7 +175,7 @@ static i32 settings_popover_calc_h(const AppState *app, const BrowserTab *tab,
     i32 set_row_s  = ui_sc(z, SPOP_ROW_STEP_DP, SPOP_ROW_MIN_H);
 
     i32 h = set_pad_y;
-    /* Appearance: header + theme + font + font size + zoom */
+    /* Appearance: header + theme + font + font size + rendering + zoom */
     h += set_hdr_s + set_row_s * SPOP_APPEAR_ROWS;
     /* Divider + Boards & Display */
     h += set_div_s + set_hdr_s + set_chk1_s + set_chk1_s + set_chk2_s + set_spd_s + set_btn_s;
@@ -138,44 +194,37 @@ static Rect settings_popover_sub_rect(const AppState *app, const BrowserTab *tab
 
     i32 set_pad_x  = ui_sc(z, POP_SET_PAD_X_DP, POP_SET_PAD_X_MIN);
     i32 set_pad_y  = ui_sc(z, POP_SET_PAD_Y_DP, POP_SET_PAD_Y_MIN);
-    i32 set_hdr_s  = ui_sc(z, POP_SET_HDR_DP, POP_SET_HDR_MIN);
-    i32 set_row_h  = ui_sc(z, SPOP_ROW_H_DP, SPOP_ROW_MIN_H);
-    i32 set_row_s  = ui_sc(z, SPOP_ROW_STEP_DP, SPOP_ROW_MIN_H);
-    i32 dd_w       = ui_sc(z, SPOP_DD_W_DP, SPOP_DD_MIN_W);
     i32 pop_pad_s  = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
 
-    i32 px = pop_rect.x + set_pad_x;
-    i32 pw = pop_rect.w - set_pad_x * 2;
-    i32 dd_x = px + pw - dd_w;
+    Rect body = rect_pad_xy(pop_rect, set_pad_x, set_pad_y);
+    SettingsAppearLayout lay = settings_cut_appear(&body, z);
 
+    Rect anchor = {0};
+    i32 sw = 0;
+    i32 sh = 0;
     if (app->settings_sub_open == SETTINGS_SUB_THEME) {
         i32 th_row_h = ui_sc(z, POP_TH_ROW_DP, SPOP_TH_ROW_MIN);
-        i32 ay = pop_rect.y + set_pad_y + set_hdr_s + set_row_h + 2;
-        i32 sw = i32_min(i32_max(dd_w, ui_sc(z, POP_THEME_W_DP, SPOP_THEME_MIN_W)),
-                         i32_max(SPOP_THEME_MIN_W, c_w - SPOP_EDGE_PAD));
-        i32 sh = THEME_COUNT * th_row_h + pop_pad_s * 2;
-        return rect_clamp_in(rect_make(dd_x + dd_w - sw, ay, sw, sh), bounds, SPOP_CLAMP_MARGIN);
-    }
-
-    if (app->settings_sub_open == SETTINGS_SUB_FONT) {
-        i32 fy = pop_rect.y + set_pad_y + set_hdr_s + set_row_s + set_row_h + 2;
-        i32 sw = i32_min(i32_max(dd_w, ui_sc(z, SPOP_FONT_W_DP, SPOP_FONT_MIN_W)),
-                         i32_max(SPOP_FONT_MIN_W, c_w - SPOP_EDGE_PAD));
-        i32 sh = i32_min(ui_sc(z, SPOP_FONT_H_DP, SPOP_FONT_MIN_H),
-                         i32_max(SPOP_FONT_MIN_CL, bounds.h - SPOP_EDGE_PAD));
-        return rect_clamp_in(rect_make(dd_x + dd_w - sw, fy, sw, sh), bounds, SPOP_CLAMP_MARGIN);
-    }
-
-    if (app->settings_sub_open == SETTINGS_SUB_FONT_RENDER) {
+        anchor = lay.th_dd;
+        sw = i32_min(i32_max(anchor.w, ui_sc(z, POP_THEME_W_DP, SPOP_THEME_MIN_W)),
+                     i32_max(SPOP_THEME_MIN_W, c_w - SPOP_EDGE_PAD));
+        sh = THEME_COUNT * th_row_h + pop_pad_s * 2;
+    } else if (app->settings_sub_open == SETTINGS_SUB_FONT) {
+        anchor = lay.fn_dd;
+        sw = i32_min(i32_max(anchor.w, ui_sc(z, SPOP_FONT_W_DP, SPOP_FONT_MIN_W)),
+                     i32_max(SPOP_FONT_MIN_W, c_w - SPOP_EDGE_PAD));
+        sh = i32_min(ui_sc(z, SPOP_FONT_H_DP, SPOP_FONT_MIN_H),
+                     i32_max(SPOP_FONT_MIN_CL, bounds.h - SPOP_EDGE_PAD));
+    } else if (app->settings_sub_open == SETTINGS_SUB_FONT_RENDER) {
         i32 th_row_h = ui_sc(z, POP_TH_ROW_DP, SPOP_TH_ROW_MIN);
-        i32 ry = pop_rect.y + set_pad_y + set_hdr_s + set_row_s * SPOP_RENDER_ROW_IDX + set_row_h + 2;
-        i32 sw = i32_min(i32_max(dd_w, ui_sc(z, POP_THEME_W_DP, SPOP_THEME_MIN_W)),
-                         i32_max(SPOP_THEME_MIN_W, c_w - SPOP_EDGE_PAD));
-        i32 sh = OS_FONT_RENDER_COUNT * th_row_h + pop_pad_s * 2;
-        return rect_clamp_in(rect_make(dd_x + dd_w - sw, ry, sw, sh), bounds, SPOP_CLAMP_MARGIN);
+        anchor = lay.fr_dd;
+        sw = i32_min(i32_max(anchor.w, ui_sc(z, POP_THEME_W_DP, SPOP_THEME_MIN_W)),
+                     i32_max(SPOP_THEME_MIN_W, c_w - SPOP_EDGE_PAD));
+        sh = OS_FONT_RENDER_COUNT * th_row_h + pop_pad_s * 2;
+    } else {
+        return empty;
     }
-
-    return empty;
+    return rect_clamp_in(rect_make(anchor.x + anchor.w - sw, anchor.y + anchor.h + 2, sw, sh),
+                         bounds, SPOP_CLAMP_MARGIN);
 }
 
 static void draw_settings_font_submenu(ChanUi *ui, ChromeAnchors *ca, Rect sub_r, UiFrame *puf,
@@ -207,9 +256,8 @@ static void draw_settings_font_submenu(ChanUi *ui, ChromeAnchors *ca, Rect sub_r
     (void)rect_cut_top(&inner, list_gap);
     Rect list_sb = rect_cut_right(&inner, sb_w);
     (void)rect_cut_right(&inner, 2);
-    Rect list_r = rect_make(inner.x, inner.y, i32_max(POP_LIST_MIN_SZ, inner.w),
-                            i32_max(POP_LIST_MIN_SZ, inner.h));
-    list_sb = rect_make(list_r.x + list_r.w + 2, list_r.y, sb_w, list_r.h);
+    Rect list_r = inner;
+    if (list_r.w < 1 || list_r.h < 1) return;
 
     Str q = str_trim(textbox_str(&app->font_search_box));
     i32 max_tier = q.len > 0 ? 2 : 0;
@@ -219,7 +267,7 @@ static void draw_settings_font_submenu(ChanUi *ui, ChromeAnchors *ca, Rect sub_r
     }
     f32 tot_h = (f32)(match_cnt * row_h);
     f32 max_s = f32_max(0.0f, tot_h - (f32)list_r.h);
-    if (rect_contains(list_r, inp->mouse_x, inp->mouse_y) && f32_abs(inp->scroll_y) > POP_EPS_TINY) {
+    if (ui_region_contains(list_r, inp->mouse_x, inp->mouse_y) && f32_abs(inp->scroll_y) > POP_EPS_TINY) {
         app->font_pop_scroll.target_y = f32_clamp(0.0f, app->font_pop_scroll.target_y + inp->scroll_y * POP_WHEEL_STEP_DP * z, max_s);
         *ui->f.needs_redraw = 1;
     }
@@ -227,11 +275,13 @@ static void draw_settings_font_submenu(ChanUi *ui, ChromeAnchors *ca, Rect sub_r
         *ui->f.needs_redraw = 1;
     }
 
-    b32 any_row_hot = rect_contains(list_r, inp->mouse_x, inp->mouse_y);
+    b32 any_row_hot = ui_region_contains(list_r, inp->mouse_x, inp->mouse_y);
     const char *orig_name = (app->preview_kind == PREVIEW_FONT && app->preview_orig_font[0])
                                 ? app->preview_orig_font : app->font_family;
     const char *hovered_name = 0;
     const char *clicked_name = 0;
+    UiFrame list_f = *puf;
+    list_f.allow_input = any_row_hot;
 
     canvas_push_clip(c, list_r);
     if (match_cnt == 0) {
@@ -239,33 +289,22 @@ static void draw_settings_font_submenu(ChanUi *ui, ChromeAnchors *ca, Rect sub_r
                   list_r.y + (row_h - fm12.line_height) / 2, STR("No matching fonts"), th->muted_text);
     }
     i32 draw_i = 0;
+    Rect row_rem = rect_make(list_r.x, list_r.y - (i32)app->font_pop_scroll.cur_y, list_r.w, (i32)tot_h);
     for (i32 tier = 0; tier <= max_tier; ++tier) {
         for (isize i = 0; i < app->font_family_count; ++i) {
             const char *fname = app->font_families[i].name;
             if (font_filter_tier(fname, q) != tier) continue;
-            i32 ry = list_r.y + draw_i * row_h - (i32)app->font_pop_scroll.cur_y;
+            Rect rr = rect_cut_top(&row_rem, row_h);
             b32 is_top = (draw_i == 0);
             draw_i++;
-            if (ry + row_h < list_r.y || ry > list_r.y + list_r.h) continue;
-            Rect rr = rect_make(list_r.x, ry, list_r.w, row_h);
-            b32 hot = any_row_hot && rect_contains(rr, inp->mouse_x, inp->mouse_y);
+            if (rr.y + rr.h < list_r.y || rr.y > list_r.y + list_r.h) continue;
             b32 is_sel = str_eq_nocase(str_from_cstr(fname), str_from_cstr(orig_name));
-            if (hot) {
-                hovered_name = fname;
-                *ui->f.cursor = OS_CURSOR_HAND;
-                draw_rect_fill(c, rr, th->reply_hl_bg);
-                if (pop_allow_click && inp->btn_pressed[OS_MBTN_LEFT]) {
-                    clicked_name = fname;
-                }
-            } else if (is_sel) {
-                draw_rect_fill(c, rr, th->accent_bg);
-            } else if (q.len > 0 && is_top && !any_row_hot) {
+            if (q.len > 0 && is_top && !any_row_hot && !is_sel) {
                 draw_rect_fill(c, rr, th->reply_hl_bg);
             }
-            Color fg = (is_sel && !hot) ? th->accent_fg : th->text;
-            draw_text(c, is_sel ? OS_FONT_BOLD : OS_FONT_REGULAR, f12,
-                      rr.x + text_pad, rr.y + (row_h - fm12.line_height) / 2,
-                      str_from_cstr(fname), fg);
+            UiBtnResult rres = ui_list_row(&list_f, rr, str_from_cstr(fname), STR_EMPTY, f12, is_sel, pop_allow_click);
+            if (rres.hovered) hovered_name = fname;
+            if (rres.clicked) clicked_name = fname;
         }
     }
     canvas_pop_clip(c);
@@ -314,15 +353,12 @@ static void draw_settings_popover(ChanUi *ui, BrowserTab *tab, const HistoryEntr
     i32 set_btn_s  = ui_sc(z, POP_SET_BTN_S_DP, POP_SET_BTN_MIN_S);
     i32 set_div_s  = ui_sc(z, POP_SET_DIV_DP, POP_SET_DIV_MIN);
     i32 set_row_h  = ui_sc(z, SPOP_ROW_H_DP, SPOP_ROW_MIN_H);
-    i32 set_row_s  = ui_sc(z, SPOP_ROW_STEP_DP, SPOP_ROW_MIN_H);
-    i32 dd_w       = ui_sc(z, SPOP_DD_W_DP, SPOP_DD_MIN_W);
-    i32 gap_s      = ui_sc(z, SPOP_GAP_DP, SPOP_GAP_MIN);
     i32 pop_pad_s  = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
 
     Rect bounds = rect_make(0, 0, c->w, c->h);
     Rect sub_r = settings_popover_sub_rect(app, tab, pop_rect, bounds, z, c->w);
     b32 sub_open = (app->settings_sub_open != SETTINGS_SUB_NONE && sub_r.w > 0);
-    b32 in_sub = sub_open && rect_contains(sub_r, inp->mouse_x, inp->mouse_y);
+    b32 in_sub = sub_open && ui_region_contains(sub_r, inp->mouse_x, inp->mouse_y);
 
     UiFrame base_puf = *puf;
     if (in_sub) base_puf.allow_input = 0;
@@ -332,15 +368,13 @@ static void draw_settings_popover(ChanUi *ui, BrowserTab *tab, const HistoryEntr
     i32 lbl_dy = (set_row_h - fm12.line_height) / 2;
 
     /* ---- Appearance ---- */
-    Rect app_hdr_r = rect_cut_top(&body, set_hdr_s);
-    draw_text(c, OS_FONT_BOLD, f14, app_hdr_r.x, app_hdr_r.y, STR("Appearance"), th->subject);
+    SettingsAppearLayout lay = settings_cut_appear(&body, z);
+    draw_text(c, OS_FONT_BOLD, f14, lay.hdr.x, lay.hdr.y, STR("Appearance"), th->subject);
 
-    Rect th_row = rect_get_top(rect_cut_top(&body, set_row_s), set_row_h);
-    Rect th_dd = rect_cut_right(&th_row, dd_w);
-    draw_text(c, OS_FONT_REGULAR, f12, th_row.x, th_row.y + lbl_dy, STR("Theme:"), th->muted_text);
+    draw_text(c, OS_FONT_REGULAR, f12, lay.th_lbl.x, lay.th_lbl.y + lbl_dy, STR("Theme:"), th->muted_text);
     Str th_lbl = str_from_cstr(th->label);
     b32 sub_toggled = 0;
-    if (ui_button(&base_puf, th_dd, th_lbl, f12, 1,
+    if (ui_button(&base_puf, lay.th_dd, th_lbl, f12, 1,
                   app->settings_sub_open == SETTINGS_SUB_THEME, 0, 0).clicked) {
         if (app->settings_sub_open == SETTINGS_SUB_THEME) {
             settings_revert_preview(app, tab, &ui->th);
@@ -357,11 +391,9 @@ static void draw_settings_popover(ChanUi *ui, BrowserTab *tab, const HistoryEntr
         *ui->f.needs_redraw = 1;
     }
 
-    Rect fn_row = rect_get_top(rect_cut_top(&body, set_row_s), set_row_h);
-    Rect fn_dd = rect_cut_right(&fn_row, dd_w);
-    draw_text(c, OS_FONT_REGULAR, f12, fn_row.x, fn_row.y + lbl_dy, STR("Font:"), th->muted_text);
+    draw_text(c, OS_FONT_REGULAR, f12, lay.fn_lbl.x, lay.fn_lbl.y + lbl_dy, STR("Font:"), th->muted_text);
     Str font_lbl = str_from_cstr(app->font_family[0] ? app->font_family : CHAN_DEFAULT_FONT_FAMILY);
-    if (ui_button(&base_puf, fn_dd, font_lbl, f12, 1,
+    if (ui_button(&base_puf, lay.fn_dd, font_lbl, f12, 1,
                   app->settings_sub_open == SETTINGS_SUB_FONT, 0, 0).clicked) {
         if (app->settings_sub_open == SETTINGS_SUB_FONT) {
             settings_revert_preview(app, tab, &ui->th);
@@ -383,38 +415,27 @@ static void draw_settings_popover(ChanUi *ui, BrowserTab *tab, const HistoryEntr
         *ui->f.needs_redraw = 1;
     }
 
-    i32 zbtn_w = ui_sc(z, SPOP_ZOOM_BTN_DP, SPOP_ZOOM_BTN_MIN);
-    i32 zrst_w = ui_sc(z, SPOP_ZOOM_RST_DP, SPOP_ZOOM_RST_MIN);
-
-    Rect fsz_row = rect_get_top(rect_cut_top(&body, set_row_s), set_row_h);
-    Rect fsz_plus = rect_cut_right(&fsz_row, zbtn_w);
-    (void)rect_cut_right(&fsz_row, gap_s);
-    Rect fsz_mid = rect_cut_right(&fsz_row, zrst_w);
-    (void)rect_cut_right(&fsz_row, gap_s);
-    Rect fsz_minus = rect_cut_right(&fsz_row, zbtn_w);
-    draw_text(c, OS_FONT_REGULAR, f12, fsz_row.x, fsz_row.y + lbl_dy, STR("Font size:"), th->muted_text);
+    draw_text(c, OS_FONT_REGULAR, f12, lay.fsz_lbl.x, lay.fsz_lbl.y + lbl_dy, STR("Font size:"), th->muted_text);
     i32 cur_fsz = app->font_size > 0 ? app->font_size : CHAN_DEFAULT_FONT_SIZE;
-    if (ui_button(&base_puf, fsz_minus, STR("-"), f12,
+    if (ui_button(&base_puf, lay.fsz_minus, STR("-"), f12,
                   cur_fsz > CHAN_FONT_SIZE_MIN, 0, 0, 0).clicked) {
         app_set_font_size(app, cur_fsz - 1);
         *ui->f.needs_redraw = 1;
     }
     Str fsz_str = str_fmt(&app->frame, "%dpx", cur_fsz);
-    if (ui_button(&base_puf, fsz_mid, fsz_str, f12, 1, 0, 0, 0).clicked) {
+    if (ui_button(&base_puf, lay.fsz_mid, fsz_str, f12, 1, 0, 0, 0).clicked) {
         app_set_font_size(app, CHAN_DEFAULT_FONT_SIZE);
         *ui->f.needs_redraw = 1;
     }
-    if (ui_button(&base_puf, fsz_plus, STR("+"), f12,
+    if (ui_button(&base_puf, lay.fsz_plus, STR("+"), f12,
                   cur_fsz < CHAN_FONT_SIZE_MAX, 0, 0, 0).clicked) {
         app_set_font_size(app, cur_fsz + 1);
         *ui->f.needs_redraw = 1;
     }
 
-    Rect fr_row = rect_get_top(rect_cut_top(&body, set_row_s), set_row_h);
-    Rect fr_dd = rect_cut_right(&fr_row, dd_w);
-    draw_text(c, OS_FONT_REGULAR, f12, fr_row.x, fr_row.y + lbl_dy, STR("Rendering:"), th->muted_text);
+    draw_text(c, OS_FONT_REGULAR, f12, lay.fr_lbl.x, lay.fr_lbl.y + lbl_dy, STR("Rendering:"), th->muted_text);
     Str fr_lbl = settings_font_render_btn_label(&app->frame, app->font_render_mode);
-    if (ui_button(&base_puf, fr_dd, fr_lbl, f12, 1,
+    if (ui_button(&base_puf, lay.fr_dd, fr_lbl, f12, 1,
                   app->settings_sub_open == SETTINGS_SUB_FONT_RENDER, 0, 0).clicked) {
         if (app->settings_sub_open == SETTINGS_SUB_FONT_RENDER) {
             settings_revert_preview(app, tab, &ui->th);
@@ -431,24 +452,18 @@ static void draw_settings_popover(ChanUi *ui, BrowserTab *tab, const HistoryEntr
         *ui->f.needs_redraw = 1;
     }
 
-    Rect zm_row = rect_get_top(rect_cut_top(&body, set_row_s), set_row_h);
-    Rect zm_plus = rect_cut_right(&zm_row, zbtn_w);
-    (void)rect_cut_right(&zm_row, gap_s);
-    Rect zm_mid = rect_cut_right(&zm_row, zrst_w);
-    (void)rect_cut_right(&zm_row, gap_s);
-    Rect zm_minus = rect_cut_right(&zm_row, zbtn_w);
-    draw_text(c, OS_FONT_REGULAR, f12, zm_row.x, zm_row.y + lbl_dy, STR("Zoom:"), th->muted_text);
+    draw_text(c, OS_FONT_REGULAR, f12, lay.zm_lbl.x, lay.zm_lbl.y + lbl_dy, STR("Zoom:"), th->muted_text);
     i32 zoom_pct = (i32)(app->zoom * (f32)SPOP_PCT_ROUND + SPOP_HALF_PCT);
-    if (ui_button(&base_puf, zm_minus, STR("-"), f12, 1, 0, 0, 0).clicked) {
+    if (ui_button(&base_puf, lay.zm_minus, STR("-"), f12, 1, 0, 0, 0).clicked) {
         app_set_zoom(app, app->zoom - app->tw.zoom_step);
         *ui->f.needs_redraw = 1;
     }
     Str z_str = str_fmt(&app->frame, "%d%%", zoom_pct);
-    if (ui_button(&base_puf, zm_mid, z_str, f12, 1, 0, 0, 0).clicked) {
+    if (ui_button(&base_puf, lay.zm_mid, z_str, f12, 1, 0, 0, 0).clicked) {
         app_set_zoom(app, 1.0f);
         *ui->f.needs_redraw = 1;
     }
-    if (ui_button(&base_puf, zm_plus, STR("+"), f12, 1, 0, 0, 0).clicked) {
+    if (ui_button(&base_puf, lay.zm_plus, STR("+"), f12, 1, 0, 0, 0).clicked) {
         app_set_zoom(app, app->zoom + app->tw.zoom_step);
         *ui->f.needs_redraw = 1;
     }
@@ -522,8 +537,9 @@ static void draw_settings_popover(ChanUi *ui, BrowserTab *tab, const HistoryEntr
     Str vstr = app->scroll_override
                    ? str_fmt(&app->frame, "%.2fx (Custom)", (f64)app->scroll_speed)
                    : str_fmt(&app->frame, "%.2fx (OS)", (f64)app->os_scroll_mult);
+    Rect spd_val_r = rect_cut_right(&spd_r, os_text_width(OS_FONT_BOLD, f12, vstr));
     draw_text(c, OS_FONT_REGULAR, f12, spd_r.x, spd_r.y, STR("Speed:"), th->muted_text);
-    draw_text(c, OS_FONT_BOLD, f12, spd_r.x + spd_r.w - os_text_width(OS_FONT_BOLD, f12, vstr), spd_r.y, vstr, th->text);
+    draw_text(c, OS_FONT_BOLD, f12, spd_val_r.x, spd_val_r.y, vstr, th->text);
 
     f32 cur_spd = app->scroll_override ? app->scroll_speed : app->os_scroll_mult;
     f32 new_spd = cur_spd;

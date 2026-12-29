@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.9 (2026-12-29)
+- Added hover previews with thumbnail, title, and channel name for YouTube links.
+- Added syntax highlighting, line numbers, and a Copy button to code blocks.
+- Made scrolling smoother across catalog, classic, and thread views, including scrollbar dragging and expanded images.
+- Aligned the font size and zoom controls in the settings menu with the other controls.
+
 ## v0.1.8 (2026-12-29)
 - Gave quote hover cards a solid 1px black outline and removed their drop shadow.
 

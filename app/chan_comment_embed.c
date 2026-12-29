@@ -5,7 +5,7 @@
  */
 
 #include "base/base_prof.h"
-#include "app/chan_internal.h"
+#include "app/chan_codeblock.h"
 
 i32 comment_token_font(TokenKind kind, i32 text_px, OS_FontStyle *out_style) {
     if (out_style) {
@@ -26,6 +26,68 @@ OS_FontStyle comment_token_font_style(const CommentToken *tok, const BrowserTab 
     return OS_FONT_REGULAR;
 }
 
+static i32 code_block_gutter_width(i32 line_count, i32 code_px, i32 max_w) {
+    if (line_count < 2) return 0;
+    i32 digs = 1;
+    i32 n = line_count;
+    while (n >= PARSE_DEC_BASE) {
+        n /= PARSE_DEC_BASE;
+        digs++;
+    }
+    if (digs < CODE_GUTTER_MIN_DIGS) digs = CODE_GUTTER_MIN_DIGS;
+    i32 dw = os_text_width(OS_FONT_MONO, code_px, STR("0"));
+    i32 gw = digs * dw + CODE_GUTTER_PAD_X * 2;
+    if (max_w - gw - CODE_BOX_PAD_X * 2 < CODE_INNER_MIN_W) return 0;
+    return gw;
+}
+
+typedef struct {
+    i32   cb_id;
+    isize box_idx;
+    i32   line_no;
+    i32   max_w;
+    i32   x0;
+    b32   line_started;
+} ActiveCodeBox;
+
+static void close_active_code_box(Arena *a, const Post *p, CommentRunSlice *runs, CodeBoxSlice *boxes,
+                                  ActiveCodeBox *acb, i32 max_w, i32 hdr_px, i32 code_line_h,
+                                  i32 char_cursor, i32 *pen_x, i32 *pen_y, i32 *max_line_w) {
+    if (acb->cb_id <= 0 || acb->box_idx < 0 || acb->box_idx >= boxes->len) return;
+    CodeBlockBox *box = &boxes->data[acb->box_idx];
+    const CodeBlock *cb = post_get_code_block(p, acb->cb_id);
+    if (!acb->line_started) {
+        CommentRun *er = crun_slice_push(a, runs);
+        er->x = acb->x0;
+        er->y = *pen_y;
+        er->w = 0;
+        er->h = code_line_h;
+        er->kind = TOK_CODE;
+        er->code_block_id = (i16)acb->cb_id;
+        er->code_line_no = acb->line_no;
+        er->spoiler_id = box->spoiler_id;
+        er->char_start = char_cursor;
+        er->char_end = char_cursor;
+    }
+    i32 cur_w = *pen_x - acb->x0;
+    if (cur_w > acb->max_w) acb->max_w = cur_w;
+    *pen_y += code_line_h + CODE_BOX_PAD_Y;
+
+    Str lbl = cb ? syn_lang_label(cb->lang) : STR("Code");
+    i32 hdr_min_w = os_text_width(OS_FONT_BOLD, hdr_px, lbl) +
+                    os_text_width(OS_FONT_REGULAR, hdr_px, STR("[Copied]")) +
+                    CODE_HDR_GAP_MIN;
+    i32 content_w = box->gutter_w + box->pad_x + acb->max_w + box->pad_x;
+    i32 min_w = i32_min(max_w, i32_max(CODE_BOX_MIN_W, hdr_min_w));
+    box->w = i32_clamp(min_w, content_w, max_w);
+    box->h = *pen_y - box->y;
+    if (box->w > *max_line_w) *max_line_w = box->w;
+    *pen_x = 0;
+    *pen_y += CODE_BOX_MARGIN_Y;
+    mem_zero(acb, sizeof(*acb));
+    acb->box_idx = -1;
+}
+
 CommentLayout layout_comment_tokens(Arena *a, const AppState *app, const Post *p, i32 max_w, i32 font_px,
                                     const BrowserTab *tab, u64 instance_id, b32 is_preview) {
     CommentLayout out = {0};
@@ -33,11 +95,21 @@ CommentLayout layout_comment_tokens(Arena *a, const AppState *app, const Post *p
     PROF_BEGIN("layout_comment_tokens");
 
     max_w = i32_max(COMMENT_MIN_WRAP_W, max_w);
+    i32 code_px = i32_max(COMMENT_MIN_FONT_PX, font_px - 1);
+    i32 hdr_px  = i32_max(COMMENT_MIN_FONT_PX, font_px - 2);
     OS_FontMetrics fm_reg  = os_font_metrics(OS_FONT_REGULAR, font_px);
-    OS_FontMetrics fm_mono = os_font_metrics(OS_FONT_MONO, i32_max(COMMENT_MIN_FONT_PX, font_px - 1));
-    i32 line_h = i32_max(fm_reg.line_height, fm_mono.line_height) + 2;
+    OS_FontMetrics fm_mono = os_font_metrics(OS_FONT_MONO, code_px);
+    OS_FontMetrics fm_hdr  = os_font_metrics(OS_FONT_REGULAR, hdr_px);
+    i32 line_h      = i32_max(fm_reg.line_height, fm_mono.line_height) + 2;
+    i32 code_line_h = fm_mono.line_height + 2;
+    i32 cb_hdr_h    = fm_hdr.line_height + CODE_HDR_PAD_V * 2;
 
     CommentRunSlice runs = {0};
+    CodeBoxSlice boxes = {0};
+    ActiveCodeBox acb = {0};
+    acb.box_idx = -1;
+    b32 just_closed_box = 0;
+
     i32 pen_x = 0;
     i32 pen_y = 0;
     i32 max_line_w = 0;
@@ -45,7 +117,76 @@ CommentLayout layout_comment_tokens(Arena *a, const AppState *app, const Post *p
 
     for (isize ti = 0; ti < p->token_count; ++ti) {
         const CommentToken *tok = &p->tokens[ti];
+        const CodeBlock *tok_cb = post_get_code_block(p, tok->code_block_id);
+        b32 tok_is_box = (tok_cb != 0 && !tok_cb->is_inline);
+
+        if (acb.cb_id > 0 && (!tok_is_box || tok->code_block_id != acb.cb_id)) {
+            close_active_code_box(a, p, &runs, &boxes, &acb, max_w, hdr_px, code_line_h,
+                                  char_cursor, &pen_x, &pen_y, &max_line_w);
+            just_closed_box = 1;
+        }
+
+        if (tok_is_box && acb.cb_id == 0) {
+            if (pen_x > 0) {
+                if (pen_x > max_line_w) max_line_w = pen_x;
+                pen_x = 0;
+                pen_y += line_h;
+            } else if (pen_y > 0 && !just_closed_box) {
+                pen_y += CODE_BOX_MARGIN_Y;
+            }
+            just_closed_box = 0;
+            CodeBlockBox *box = cbox_slice_push(a, &boxes);
+            i32 gw = code_block_gutter_width(tok_cb->line_count, code_px, max_w);
+            box->x = 0;
+            box->y = pen_y;
+            box->hdr_h = cb_hdr_h;
+            box->gutter_w = gw;
+            box->pad_x = CODE_BOX_PAD_X;
+            box->code_block_id = tok->code_block_id;
+            box->spoiler_id = tok->spoiler_id;
+            box->line_count = tok_cb->line_count;
+
+            pen_y += cb_hdr_h + CODE_BOX_PAD_Y;
+            acb.cb_id = tok->code_block_id;
+            acb.box_idx = boxes.len - 1;
+            acb.line_no = 1;
+            acb.max_w = 0;
+            acb.x0 = gw + CODE_BOX_PAD_X;
+            acb.line_started = 0;
+            pen_x = acb.x0;
+        }
+
         if (tok->kind == TOK_NEWLINE) {
+            if (acb.cb_id > 0) {
+                if (!acb.line_started) {
+                    CommentRun *er = crun_slice_push(a, &runs);
+                    er->x = acb.x0;
+                    er->y = pen_y;
+                    er->w = 0;
+                    er->h = code_line_h;
+                    er->tok_idx = ti;
+                    er->kind = TOK_CODE;
+                    er->code_block_id = (i16)acb.cb_id;
+                    er->code_byte_off = tok->code_byte_off;
+                    er->code_line_no = acb.line_no;
+                    er->spoiler_id = tok->spoiler_id;
+                    er->char_start = char_cursor;
+                    er->char_end = char_cursor;
+                }
+                i32 used_w = pen_x - acb.x0;
+                if (used_w > acb.max_w) acb.max_w = used_w;
+                pen_x = acb.x0;
+                pen_y += code_line_h;
+                acb.line_no++;
+                acb.line_started = 0;
+                char_cursor++;
+                continue;
+            }
+            if (just_closed_box) {
+                just_closed_box = 0;
+                char_cursor++;
+                continue;
+            }
             if (pen_x > max_line_w) max_line_w = pen_x;
             pen_x = 0;
             pen_y += line_h;
@@ -53,8 +194,13 @@ CommentLayout layout_comment_tokens(Arena *a, const AppState *app, const Post *p
             continue;
         }
 
+        just_closed_box = 0;
         OS_FontStyle st = comment_token_font_style(tok, tab, instance_id, is_preview);
-        i32 px = (tok->kind == TOK_CODE) ? i32_max(COMMENT_MIN_FONT_PX, font_px - 1) : font_px;
+        i32 px = (tok->kind == TOK_CODE) ? code_px : font_px;
+        i32 row_start_x = (acb.cb_id > 0) ? acb.x0 : 0;
+        i32 row_max_x   = (acb.cb_id > 0) ? i32_max(acb.x0 + CODE_INNER_MIN_W, max_w - CODE_BOX_PAD_X) : max_w;
+        i32 row_h       = (acb.cb_id > 0) ? code_line_h : line_h;
+
         const OS_FontPage *pg = os_font_page(st, px);
         i32 tab_w = pg ? (i32_max(COMMENT_TAB_SPACES, (i32)pg->ascii_adv[0]) * COMMENT_TAB_SPACES)
                        : (i32_max(COMMENT_TAB_SPACES, os_font_glyph(st, px, ' ').advance) * COMMENT_TAB_SPACES);
@@ -98,12 +244,12 @@ CommentLayout layout_comment_tokens(Arena *a, const AppState *app, const Post *p
                 }
                 i32 next_w_26_6 = seg_w_26_6 + kern_26_6 + adv_26_6;
                 i32 next_w = (next_w_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
-                if (pen_x + next_w > max_w && (pen_x > 0 || seg_end > seg_start)) {
+                if (pen_x + next_w > row_max_x && (pen_x > row_start_x || seg_end > seg_start)) {
                     if (last_space_end > seg_start) {
                         seg_end = last_space_end;
                         seg_w   = last_space_w;
                         seg_w_26_6 = last_space_w_26_6;
-                    } else if (pen_x > 0) {
+                    } else if (pen_x > row_start_x) {
                         seg_end = seg_start;
                         seg_w   = 0;
                         seg_w_26_6 = 0;
@@ -122,10 +268,15 @@ CommentLayout layout_comment_tokens(Arena *a, const AppState *app, const Post *p
             }
 
             if (seg_end == seg_start) {
-                if (pen_x > 0) {
-                    if (pen_x > max_line_w) max_line_w = pen_x;
-                    pen_x = 0;
-                    pen_y += line_h;
+                if (pen_x > row_start_x) {
+                    if (acb.cb_id > 0) {
+                        i32 used_w = pen_x - acb.x0;
+                        if (used_w > acb.max_w) acb.max_w = used_w;
+                    } else if (pen_x > max_line_w) {
+                        max_line_w = pen_x;
+                    }
+                    pen_x = row_start_x;
+                    pen_y += row_h;
                     if (tok->text.data[pos] == ' ' && tok->kind != TOK_CODE) {
                         pos++;
                         char_cursor++;
@@ -143,21 +294,32 @@ CommentLayout layout_comment_tokens(Arena *a, const AppState *app, const Post *p
             r->x = pen_x;
             r->y = pen_y;
             r->w = seg_w;
-            r->h = line_h;
+            r->h = row_h;
             r->tok_idx = ti;
             r->text = chunk;
             r->kind = tok->kind;
+            r->code_block_id = tok->code_block_id;
+            r->code_byte_off = tok->code_byte_off + (i32)seg_start;
+            if (acb.cb_id > 0) {
+                r->code_line_no = acb.line_started ? 0 : acb.line_no;
+                acb.line_started = 1;
+            }
             r->spoiler_id = tok->spoiler_id;
             r->char_start = char_cursor;
             char_cursor += (i32)chunk.len;
             r->char_end = char_cursor;
 
             pen_x += seg_w;
-            if (pen_x > max_line_w) max_line_w = pen_x;
+            if (acb.cb_id > 0) {
+                i32 used_w = pen_x - acb.x0;
+                if (used_w > acb.max_w) acb.max_w = used_w;
+            } else if (pen_x > max_line_w) {
+                max_line_w = pen_x;
+            }
             pos = seg_end;
             if (pos < tok->text.len) {
-                pen_x = 0;
-                pen_y += line_h;
+                pen_x = row_start_x;
+                pen_y += row_h;
                 if (tok->text.data[pos] == ' ' && tok->kind != TOK_CODE) {
                     pos++;
                     char_cursor++;
@@ -196,10 +358,18 @@ CommentLayout layout_comment_tokens(Arena *a, const AppState *app, const Post *p
         }
     }
 
+    if (acb.cb_id > 0) {
+        close_active_code_box(a, p, &runs, &boxes, &acb, max_w, hdr_px, code_line_h,
+                              char_cursor, &pen_x, &pen_y, &max_line_w);
+        just_closed_box = 1;
+    }
+
     out.runs = runs.data;
     out.run_count = runs.len;
+    out.code_boxes = boxes.data;
+    out.code_box_count = boxes.len;
     out.natural_w = max_line_w;
-    out.total_h = (runs.len > 0 || p->token_count > 0) ? (pen_y + line_h) : 0;
+    out.total_h = just_closed_box ? pen_y : ((runs.len > 0 || p->token_count > 0) ? (pen_y + line_h) : 0);
     PROF_END();
     return out;
 }
@@ -336,6 +506,7 @@ void tab_expand_instance_media(AppState *app, BrowserTab *tab, u64 instance_id, 
     em->instance_id = instance_id;
     em->post_no = p->no;
     em->is_video = post_is_video(p);
+    em->is_gif = post_is_gif(p);
     em->vp.playing = 1;
     em->vp.loop = 1;
     em->vp.muted = (app->volume <= kMuteEps);
@@ -515,6 +686,7 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
                 Rect mr = rect_make(x0, cur_y, dw, dh);
                 ChanImageView iv = chan_image_request(el->media_hash, el->meta.media_url, max_mw, max_mh, 0,
                                                       ctx->now_sec, ctx->out_needs_redraw);
+                b32 emb_hot = chan_media_slot_begin(c, inp, ctx->allow_input, STR("embed_img"), mr);
                 if (iv.ready && iv.pixels) {
                     if (iv.w > 0 && iv.h > 0 && (el->meta.media_w != iv.w || el->meta.media_h != iv.h)) {
                         el->meta.media_w = iv.w;
@@ -531,7 +703,7 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
                 }
                 draw_rect_outline(c, mr, th->inline_border, 1);
 
-                if (ctx->allow_input && rect_contains(mr, inp->mouse_x, inp->mouse_y)) {
+                if (emb_hot) {
                     if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
                     Str eu = str_from_cstr(el->url);
                     if (chan_ctx_menu_if_rclick(app, inp, eu, eu, eu, STR_EMPTY, 1, el->meta.media_is_gif,
@@ -539,9 +711,11 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
                     } else if (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE]) {
                         app_close_embed(app, tab, el);
                         if (ctx->out_needs_redraw) *ctx->out_needs_redraw = 1;
+                        chan_media_slot_end(c);
                         continue;
                     }
                 }
+                chan_media_slot_end(c);
             }
             if (dw > widest) widest = dw;
             cur_y += dh + gap_v;
@@ -597,7 +771,7 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
                 }
 
                 /* Centered YouTube play badge */
-                b32 th_hot = ctx->allow_input && rect_contains(tr, inp->mouse_x, inp->mouse_y);
+                b32 th_hot = chan_media_slot_begin(c, inp, ctx->allow_input, STR("yt_thumb"), tr);
                 i32 pw = ui_sc(z, kEmbedYtPw, EMBED_YT_PW_MIN);
                 i32 ph = ui_sc(z, kEmbedYtPh, EMBED_YT_PH_MIN);
                 Rect play_r = rect_make(tr.x + (tr.w - pw) / 2, tr.y + (tr.h - ph) / 2, pw, ph);
@@ -624,6 +798,7 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
                         os_open_url(el->url);
                     }
                 }
+                chan_media_slot_end(c);
 
                 i32 iy = cur_y + thumb_h + pad;
                 for (isize li = 0; li < tlines.count; ++li) {
@@ -740,7 +915,7 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
                                       STR("PLAY"), rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, RGBA_MAX));
                         }
 
-                        if (ctx->allow_input && rect_contains(mr, inp->mouse_x, inp->mouse_y)) {
+                        if (chan_media_slot_begin(c, inp, ctx->allow_input, STR("x_media"), mr)) {
                             if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
                             Str mu = str_from_cstr(el->meta.media_url);
                             if (chan_ctx_menu_if_rclick(app, inp, el->meta.media_is_video ? STR_EMPTY : mu,
@@ -760,6 +935,7 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
                                 }
                             }
                         }
+                        chan_media_slot_end(c);
                     }
                     iy += xm_h + xm_ctrl_h + ui_sc(z, kEmbedXMediaGap, EMBED_XS_GAP_MIN);
                 }

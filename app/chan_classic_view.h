@@ -41,7 +41,9 @@ static inline u64 classic_fnv_cstr(u64 h, const char *s) {
 
 static inline void classic_ensure_post_tokens(Arena *a, Post *p, i64 op_no) {
     if (!p || p->com_raw.len <= 0 || p->token_count > 0) return;
-    parse_comment_tokens(a, p->com_raw, p->board, op_no, &p->tokens, &p->token_count);
+    parse_comment_tokens_ex(a, p->com_raw, p->board, op_no,
+                            &p->tokens, &p->token_count,
+                            &p->code_blocks, &p->code_block_count);
     isize total_len = 0;
     for (isize i = 0; i < p->token_count; ++i) total_len += p->tokens[i].text.len;
     if (total_len <= 0) return;
@@ -85,7 +87,9 @@ static inline void draw_classic_board_view(ChanUi *ui, BrowserTab *tab, const Hi
 
     if (tab->post_heights_cap < shown) {
         os_mem_free(tab->post_heights);
+        os_mem_free(tab->post_widths);
         tab->post_heights = (i32 *)os_mem_calloc((usize)shown, sizeof(i32));
+        tab->post_widths = 0;
         tab->post_heights_cap = shown;
         tab->cached_layout_w = -1;
     }
@@ -145,19 +149,40 @@ static inline void draw_classic_board_view(ChanUi *ui, BrowserTab *tab, const Hi
     f32 max_scroll = f32_max(0.0f, total_h - (f32)viewport.h);
     f32 prev_scroll_target = tab->scroll.target_y;
     chan_handle_scroll(ui, &tab->scroll, viewport, max_scroll, ca->key_scroll_dir, ca->scroll_consumed, 1);
+    (void)ui_scrollbar_update(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
+
+    b32 cl_any_btn = inp->btn_down[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_LEFT] ||
+                     inp->btn_pressed[OS_MBTN_MIDDLE] || inp->btn_pressed[OS_MBTN_RIGHT];
+    b32 cl_gliding = (!cl_any_btn && smooth_scroll_is_gliding(&tab->scroll));
+    if (cl_gliding || tab->scroll.dragging_bar) {
+        app->hover_quote.active = 0;
+        app->hover_yt.active = 0;
+        app->hover_tooltip.active = 0;
+        hover_media_stop(app);
+    }
+    app->scroll_blit.had_pending_media = 0;
 
     i32 view_top = (i32)(tab->scroll.cur_y + 0.5f);
     i32 view_bot = view_top + viewport.h;
-    draw_rect_fill(c, viewport, th->page_bg);
-    canvas_push_clip(c, viewport);
+    Rect dirty_strip = {0};
+    b32 blit_ok = scroll_blit_try_shift(app, c, tab, cur_entry, inp, viewport, view_top,
+                                        th->page_bg, &dirty_strip);
+    ui->has_dirty_strip = blit_ok;
+    ui->dirty_strip = dirty_strip;
+    chan_surface_begin(c, CHAN_WT_VIEWPORT, STR("classic"), viewport, UI_WF_NONE);
+    if (!blit_ok) {
+        draw_rect_fill(c, viewport, th->page_bg);
+    }
+    canvas_push_clip(c, blit_ok ? dirty_strip : viewport);
 
-    b32 under_find = (ca->find_rect.w > 0 && rect_contains(ca->find_rect, inp->mouse_x, inp->mouse_y));
-    b32 allow_in = ui->f.allow_input && !under_find && rect_contains(viewport, inp->mouse_x, inp->mouse_y);
+    b32 under_find = (ca->find_rect.w > 0 && ui_region_contains(ca->find_rect, inp->mouse_x, inp->mouse_y));
+    b32 allow_in = !cl_gliding && !tab->scroll.dragging_bar && ui->f.allow_input && !under_find &&
+                   ui_region_contains(viewport, inp->mouse_x, inp->mouse_y);
     PostRenderCtx dctx = {
         .app = app, .tab = tab, .tab_idx = app->active_tab, .canvas = c, .inp = inp, .now_sec = ui->now_sec,
         .allow_input = allow_in,
         .out_cursor = ui->f.cursor, .out_needs_redraw = ui->f.needs_redraw,
-        .out_hit_quote = &ca->hit_quote, .out_hit_media = &ca->hit_media,
+        .out_hit_quote = &ca->hit_quote, .out_hit_media = &ca->hit_media, .out_hit_yt = &ca->hit_yt,
         .out_hit_tooltip = &ca->hit_tooltip, .out_scroll_consumed = &ca->scroll_consumed,
         .out_opened_ctx = &ca->opened_ctx, .out_selection_touched = &ca->selection_touched,
         .find_local_active = IDX_NONE, .find_local_target = IDX_NONE,
@@ -175,6 +200,7 @@ static inline void draw_classic_board_view(ChanUi *ui, BrowserTab *tab, const Hi
 
         Post *op = &cat->threads[idxs[ti]];
         i32 cy = viewport.y + ty - view_top;
+        if (blit_ok && (cy + th_h <= dirty_strip.y || cy >= dirty_strip.y + dirty_strip.h)) continue;
         dctx.instance_id = (u64)op->no * (u64)CL_INST_STRIDE + (u64)CL_INST_OP_TAG;
         dctx.is_inline = 0;
         dctx.inline_depth = 0;
@@ -183,7 +209,7 @@ static inline void draw_classic_board_view(ChanUi *ui, BrowserTab *tab, const Hi
         PostGeom opg = render_or_measure_post(&dctx, op, VW_TH_OP_X, cy, op_max_w, 1);
 
         Rect op_area = rect_make(viewport.x, cy, viewport.w, opg.h);
-        if (allow_in && rect_contains(op_area, inp->mouse_x, inp->mouse_y)) {
+        if (allow_in && ui_region_contains(op_area, inp->mouse_x, inp->mouse_y)) {
             app_note_hover_prefetch(app, cur_entry->board, op->no, ui->now_sec);
             if (!ca->opened_ctx && inp->btn_pressed[OS_MBTN_RIGHT]) {
                 app_open_thread_context_menu(app, inp->mouse_x, inp->mouse_y, cat->board, op->no,
@@ -209,7 +235,7 @@ static inline void draw_classic_board_view(ChanUi *ui, BrowserTab *tab, const Hi
         i32 lw = os_text_width(OS_FONT_BOLD, f12, open_lbl);
         i32 lx = reply_indent + sw + CL_LINK_GAP_X;
         Rect lrect = rect_make(lx, cy, lw, omit_row_h);
-        b32 lhot = allow_in && rect_contains(lrect, inp->mouse_x, inp->mouse_y);
+        b32 lhot = chan_span_begin(c, inp, allow_in, open_lbl, lrect);
         if (lhot) {
             *ui->f.cursor = OS_CURSOR_HAND;
             if (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE]) {
@@ -219,6 +245,7 @@ static inline void draw_classic_board_view(ChanUi *ui, BrowserTab *tab, const Hi
             }
         }
         draw_text(c, OS_FONT_BOLD, f12, lx, row_y, open_lbl, lhot ? th->quotelink : th->link);
+        chan_span_end(c);
         cy += omit_row_h;
 
         for (i32 ri = 0; ri < op->last_reply_count; ++ri) {
@@ -234,8 +261,10 @@ static inline void draw_classic_board_view(ChanUi *ui, BrowserTab *tab, const Hi
     }
 
     canvas_pop_clip(c);
-    ui_scrollbar(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
-    scroll_blit_record(app, c, tab, cur_entry, viewport, view_top, 0, *ui->f.cursor);
+    chan_surface_end(c);
+    ui_scrollbar_draw(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
+    scroll_blit_record(app, c, tab, cur_entry, viewport, view_top,
+                       scroll_blit_can_use(app, tab, cur_entry, inp, viewport), *ui->f.cursor);
     if (open_th_no == 0) chan_maybe_start_autoscroll(ui, tab, viewport, max_scroll);
     if (f32_abs(tab->scroll.target_y - prev_scroll_target) > 0.5f) {
         app_mark_session_dirty(app, VW_SESSION_DIRTY_SEC);

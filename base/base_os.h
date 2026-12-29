@@ -449,8 +449,9 @@ static inline OS_StepAction os_loop_step(OS_Loop *lp, const OS_LoopConfig *cfg, 
     b32 want_anim = !paused && (cfg->mode != OS_LOOP_REACTIVE || lp->animating);
     b32 waited_vsync = 0;
 
-    if (lp->initialized && !external_wakeup && cfg->mode != OS_LOOP_UNCAPPED) {
-        if (want_anim || (lp->dirty && !paused)) {
+    if (lp->initialized && (!external_wakeup || want_anim) && cfg->mode != OS_LOOP_UNCAPPED) {
+        b32 timer_ready = (next_timer_sec > 0.0 && os_now_sec() >= next_timer_sec);
+        if (want_anim || ((lp->dirty || timer_ready) && !paused)) {
             if (want_anim && !cfg->no_vsync && cfg->target_hz <= 0.0f && os_window_wait_vsync()) {
                 waited_vsync = 1;
             } else {

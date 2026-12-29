@@ -371,7 +371,9 @@ void tab_clear_thread_state(AppState *app, BrowserTab *tab) {
 void tab_destroy(AppState *app, BrowserTab *tab) {
     tab_clear_thread_state(app, tab);
     os_mem_free(tab->post_heights);
+    os_mem_free(tab->post_widths);
     tab->post_heights = 0;
+    tab->post_widths = 0;
     tab->post_heights_cap = 0;
     mem_zero(tab, sizeof(*tab));
 }
@@ -861,6 +863,7 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                 }
             }
         } else if (res->kind == CHAN_HTTP_EMBED_YOUTUBE || res->kind == CHAN_HTTP_EMBED_X) {
+            (void)chan_yt_meta_on_http_result(app, res);
             for (i32 ei = 0; ei < MAX_EMBEDDED_LINKS; ++ei) {
                 EmbeddedLink *el = &app->embeds[ei];
                 if (!el->used || el->meta_req_id != res->req_id) continue;
@@ -894,6 +897,9 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                         el->media_hash = hash64_str(str_from_cstr(el->meta.media_url));
                     }
                     el->meta_state = EMBED_META_READY;
+                    if (el->kind == EMBED_YOUTUBE) {
+                        chan_yt_meta_cache_store(app, el->item_id, el->meta.title, el->meta.author);
+                    }
                 } else {
                     el->meta_state = EMBED_META_FAILED;
                     cstr_fmt(el->meta_err, (isize)sizeof(el->meta_err), "%.95s",

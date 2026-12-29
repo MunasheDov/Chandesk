@@ -31,6 +31,7 @@ typedef struct {
     b32  hit_ram_treemap;
     b32  hit_quote;
     b32  hit_media;
+    b32  hit_yt;
     b32  hit_tooltip;
     b32  opened_ctx;
     b32  selection_touched;
@@ -46,10 +47,12 @@ typedef struct {
 } ChromeAnchors;
 
 typedef struct {
-    CommentRun *runs;
-    isize       run_count;
-    i32         natural_w;
-    i32         total_h;
+    CommentRun   *runs;
+    isize         run_count;
+    CodeBlockBox *code_boxes;
+    isize         code_box_count;
+    i32           natural_w;
+    i32           total_h;
 } CommentLayout;
 
 typedef struct {
@@ -77,6 +80,7 @@ typedef struct {
     b32            *out_needs_redraw;
     b32            *out_hit_quote;
     b32            *out_hit_media;
+    b32            *out_hit_yt;
     b32            *out_hit_tooltip;
     b32            *out_scroll_consumed;
     b32            *out_opened_ctx;
@@ -227,6 +231,10 @@ Str                 extract_selected_comment_text(Arena *a, const Post *p, i32 s
 PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x, i32 origin_y,
                                 i32 max_card_w, b32 draw);
 void     draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_needs_redraw);
+void     chan_hover_yt_maybe_set(AppState *app, Str url, const OS_Input *inp, b32 *out_hit_yt);
+void     chan_yt_meta_cache_store(AppState *app, const char *video_id, const char *title, const char *author);
+b32      chan_yt_meta_on_http_result(AppState *app, const ChanHttpResult *res);
+void     draw_hover_yt_overlay(AppState *app, SwCanvas *c, Rect viewport, f64 now_sec, b32 *out_needs_redraw);
 
 /* ---- app/chan_views.c ---- */
 void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, ChromeAnchors *ca);
@@ -316,8 +324,8 @@ enum {
     POST_VID_MIN_W           = 260,
     POST_VID_MIN_H           = 160,
     POST_IMG_MIN_DIM         = 64,
-    POST_HIT_INF_DIST        = 1000000,
-    POST_HIT_DY_WEIGHT       = 8,
+    POST_HIT_INF_DIST        = 100000000,
+    POST_HIT_DY_WEIGHT       = 1024,
     POST_URL_SHORT_CAP       = 384,
     POST_FNAME_CAP           = 160,
     POST_FILE_GAP            = 6,

@@ -28,7 +28,10 @@ Verify the kit stays 100% decoupled from `app/` at any time with:
 | `base/base_str.h` | `Str`, `Cut`, `StrBuf`, `cstr_*`, `str_*`, number parsing, `sb_fmt`/`cstr_fmt`/`str_fmt` |
 | `base/base_os.h` | Cross-platform OS contract: threads, files/dirs, HTTP, window/input, `OS_LoopConfig`, fonts, codecs, video |
 | `base/base_draw.h` | Pure-CPU XRGB 2D software canvas (`SwCanvas`, `Color`, `Rect`, clip stack, fills, blits, text) |
-| `base/base_ui.h` | Immediate-mode UI primitives (`UiStyle`, `UiFrame`, `TextBox`, `ScrollState`, `ui_button`, etc.) |
+| `base/base_draw_icons.h` | SDF vector icon primitives (`draw_icon_aa`, `draw_icon_label`) included by `base/base_draw.h` |
+| `base/base_png.h` | Freestanding 24-bit uncompressed RGB PNG encoder (stored DEFLATE + CRC32 + Adler32, zero libc) |
+| `base/base_ui.h` | Immediate-mode UI primitives (`UiStyle`, `UiFrame`, `TextBox`, `ScrollState`, `ui_button`, `ui_list_row`, etc.) |
+| `base/base_ui_verify.h` | Widget-tree + per-pixel G-buffer UI verifier, anti-handrolling checker, and debug PNG/tree exporter (`base/base_ui_verify_out.h`; zero overhead unless `-DBASE_UI_VERIFY=1`) |
 | `base/base_gif.h` | Animated GIF87a/89a LZW decoder, downscaler, and 24-bit BMP encoder |
 | `base/base_json.h` | Pull-style zero-alloc arena JSON scanner |
 | `base/base_prof.h` | Spall v3 binary trace profiler (no-op unless `-DBASE_PROFILE=1`) |
@@ -101,7 +104,20 @@ win_size = <bytes>
 
 Point any app using `base/base_updater.h` at either an HTTP(S) URL or a local filesystem path to verify, download, stage, and atomically self-replace via `os_self_replace_and_restart()`.
 
-## 8. Spall v3 Profiling
+## 8. Widget-Tree & G-Buffer UI Verification (`base_ui_verify.h` + `./nob verify-ui`)
+
+Compile with `-DBASE_UI_VERIFY=1` to instrument `SwCanvas` and `base/base_ui.h` widgets with a hierarchical widget tree, per-pixel ownership/overdraw G-buffer, and strict anti-handrolling checks (no-op in normal release builds):
+
+```bash
+./nob verify-ui                                           # Full headless suite + deterministic fuzzer
+./nob verify-ui -- --scenario settings --dump-tree        # Print widget tree with source file:line
+./nob verify-ui -- --dump-on-fail /tmp/ui_dbg             # Dump frame/widgets/overdraw PNGs + tree.txt on fail
+./nob debug verify-ui                                     # Run verifier under ASan + UBSan
+```
+
+Register app-specific reusable widgets via `ui_verify_register_origin()` and `ui_verify_register_type()` (see `app/chan_widget_reg.h`). Raw `rect_contains` mouse hit-tests or unowned pixels outside registered widgets fail with `UNOFFICIAL_WIDGET`.
+
+## 9. Spall v3 Profiling
 
 Compile with `-DBASE_PROFILE=1` (e.g. `./nob bench`) to emit a Spall v3 trace, then inspect it offline:
 
@@ -109,7 +125,7 @@ Compile with `-DBASE_PROFILE=1` (e.g. `./nob bench`) to emit a Spall v3 trace, t
 ./bin/prof_dump trace.spall
 ```
 
-## 9. Minimal `nob.c` Recipe
+## 10. Minimal `nob.c` Recipe
 
 See [`examples/hello_kit.c`](examples/hello_kit.c) for a complete single-file starter app with both Linux `main()` and CRT-free Win32 `WinMainCRTStartup()` entrypoints. Compile it directly against only `base/` + `platform/`:
 

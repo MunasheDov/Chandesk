@@ -78,10 +78,12 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
 
     CatalogData *cat = app_find_catalog(app, cur_entry->board);
     if (!cat || cat->thread_count == 0) {
+        chan_surface_begin(c, CHAN_WT_VIEWPORT, STR("catalog_empty"), viewport, UI_WF_NONE);
         draw_rect_fill(c, viewport, th->page_bg);
         Str msg = tab->error_msg[0] ? str_from_cstr(tab->error_msg)
                                     : ((tab->fetch_state == TAB_FETCH_LOADING) ? STR("Loading catalog…") : STR("No threads loaded"));
         draw_text(c, OS_FONT_REGULAR, f14, ui_sc(z, VW_EMPTY_PAD_DP, VW_MIN_EMPTY_PAD), ca->content_y + ui_sc(z, VW_EMPTY_PAD_DP, VW_MIN_EMPTY_PAD), msg, th->muted_text);
+        chan_surface_end(c);
         ui_scrollbar(&ui->f, sbar_rect, (f32)viewport.h, (f32)viewport.h, &tab->scroll);
         scroll_blit_record(app, c, tab, cur_entry, viewport, 0, 0, *ui->f.cursor);
         return;
@@ -147,11 +149,24 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
 
     f32 prev_scroll_target = tab->scroll.target_y;
     chan_handle_scroll(ui, &tab->scroll, viewport, max_scroll, ca->key_scroll_dir, ca->scroll_consumed, 1);
+    (void)ui_scrollbar_update(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
+
+    b32 cat_any_btn = inp->btn_down[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_LEFT] ||
+                      inp->btn_pressed[OS_MBTN_MIDDLE] || inp->btn_pressed[OS_MBTN_RIGHT];
+    b32 cat_gliding = (!cat_any_btn && smooth_scroll_is_gliding(&tab->scroll));
+    if (cat_gliding || tab->scroll.dragging_bar) {
+        hover_media_stop(app);
+        app->hover_quote.active = 0;
+        app->hover_yt.active = 0;
+        app->hover_tooltip.active = 0;
+    }
+    app->scroll_blit.had_pending_media = 0;
 
     i32 cur_scroll_px = (i32)(tab->scroll.cur_y + 0.5f);
     Rect dirty_strip = {0};
     b32 blit_ok = scroll_blit_try_shift(app, c, tab, cur_entry, inp, viewport, cur_scroll_px,
                                         th->page_bg, &dirty_strip);
+    chan_surface_begin(c, CHAN_WT_VIEWPORT, STR("catalog"), viewport, UI_WF_NONE);
     if (!blit_ok) {
         draw_rect_fill(c, viewport, th->page_bg);
     }
@@ -178,8 +193,8 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
             i32 row_top = viewport.y + margin_x + r * row_stride - cur_scroll_px;
             i32 row_bot = row_top + card_h;
             if (row_bot <= dirty_strip.y || row_top >= dirty_strip.y + dirty_strip.h) {
-                b32 under_find = (ca->find_rect.w > 0 && rect_contains(ca->find_rect, inp->mouse_x, inp->mouse_y));
-                if (ui->f.allow_input && !under_find && rect_contains(viewport, inp->mouse_x, inp->mouse_y) &&
+                b32 under_find = (ca->find_rect.w > 0 && ui_region_contains(ca->find_rect, inp->mouse_x, inp->mouse_y));
+                if (ui->f.allow_input && !under_find && ui_region_contains(viewport, inp->mouse_x, inp->mouse_y) &&
                     inp->mouse_y >= row_top && inp->mouse_y < row_bot) {
                     for (i32 col = 0; col < cols; ++col) {
                         isize item_i = (isize)r * cols + col;
@@ -202,9 +217,10 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
             i32 x = grid_x0 + col * (card_w + col_gap);
             i32 y = viewport.y + margin_x + r * row_stride - (i32)(tab->scroll.cur_y + 0.5f);
             Rect cr = rect_make(x, y, card_w, card_h);
-            b32 under_find = (ca->find_rect.w > 0 && rect_contains(ca->find_rect, inp->mouse_x, inp->mouse_y));
-            b32 card_hot = ui->f.allow_input && !under_find && rect_contains(viewport, inp->mouse_x, inp->mouse_y) &&
-                           rect_contains(cr, inp->mouse_x, inp->mouse_y);
+            b32 under_find = (ca->find_rect.w > 0 && ui_region_contains(ca->find_rect, inp->mouse_x, inp->mouse_y));
+            b32 card_in = !cat_gliding && !tab->scroll.dragging_bar && ui->f.allow_input && !under_find && ui_region_contains(viewport, inp->mouse_x, inp->mouse_y);
+            Str card_lbl = str_fmt(&app->frame, "%lld", (i64)p->no);
+            b32 card_hot = chan_catalog_card_begin(c, inp, card_in, card_lbl, cr);
             if (card_hot) {
                 *ui->f.cursor = OS_CURSOR_HAND;
                 app_note_hover_prefetch(app, cur_entry->board, p->no, ui->now_sec);
@@ -232,6 +248,7 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
                     draw_image_scaled(c, iv.pixels, iv.w, iv.h, tr);
                     PROF_END();
                 } else {
+                    app->scroll_blit.had_pending_media = 1;
                     draw_rect_fill(c, tr, th->reply_bg);
                 }
 
@@ -255,7 +272,7 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
                               str_from_cstr(fl), rgb_hex(VW_CAT_FLAG_COLOR));
                 }
 
-                if (card_hot && rect_contains(tr, inp->mouse_x, inp->mouse_y)) {
+                if (chan_media_slot_begin(c, inp, card_hot, STR("thumb"), tr)) {
                     ca->hit_media = 1;
                     if (!chan_ctx_menu_if_rclick(app, inp, p->media_url, p->media_url, p->media_url,
                                                  p->display_fname, !post_is_video(p), post_is_gif(p),
@@ -263,6 +280,7 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
                         hover_media_trigger(app, p, inp);
                     }
                 }
+                chan_media_slot_end(c);
                 cy_card += th_img + VW_CAT_THUMB_GAP;
             }
 
@@ -304,9 +322,11 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
                     open_th_new_tab = inp->btn_pressed[OS_MBTN_MIDDLE];
                 }
             }
+            chan_catalog_card_end(c);
         }
     }
     canvas_pop_clip(c);
+    chan_surface_end(c);
 
     /* Prefetch 2 rows below the viewport so scrolling reveals already-decoded thumbnails */
     for (i32 pre_row = last_row + 1; pre_row <= last_row + 2 && pre_row < rows; ++pre_row) {
@@ -322,9 +342,10 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
         }
     }
 
-    ui_scrollbar(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
-    scroll_blit_record(app, c, tab, cur_entry, viewport, cur_scroll_px,
-                       scroll_blit_can_use(app, tab, cur_entry, inp, viewport), *ui->f.cursor);
+    ui_scrollbar_draw(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
+    scroll_blit_record_span(app, c, tab, cur_entry, viewport, cur_scroll_px,
+                            scroll_blit_can_use(app, tab, cur_entry, inp, viewport), *ui->f.cursor,
+                            grid_x0, grid_x0 + grid_w + 2);
     if (open_th_no == 0) chan_maybe_start_autoscroll(ui, tab, viewport, max_scroll);
     if (f32_abs(tab->scroll.target_y - prev_scroll_target) > 0.5f) {
         app_mark_session_dirty(app, VW_SESSION_DIRTY_SEC);
@@ -354,8 +375,11 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
     if (app->popover == POP_SORT) app->popover = POP_NONE;
 
     if (!tab->has_thread || tab->thread.post_count == 0) {
+        chan_surface_begin(c, CHAN_WT_VIEWPORT, STR("thread_empty"), viewport, UI_WF_NONE);
+        draw_rect_fill(c, viewport, th->page_bg);
         Str msg = tab->error_msg[0] ? str_from_cstr(tab->error_msg) : STR("Loading thread…");
         draw_text(c, OS_FONT_REGULAR, f14, ui_sc(z, VW_EMPTY_PAD_DP, VW_MIN_EMPTY_PAD), ca->content_y + ui_sc(z, VW_EMPTY_PAD_DP, VW_MIN_EMPTY_PAD), msg, th->muted_text);
+        chan_surface_end(c);
         return;
     }
 
@@ -367,9 +391,11 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
     Str q = textbox_str(&tab->filter_box);
     isize n = tab->thread.post_count;
 
-    if (tab->post_heights_cap < n) {
+    if (tab->post_heights_cap < n || !tab->post_widths) {
         os_mem_free(tab->post_heights);
+        os_mem_free(tab->post_widths);
         tab->post_heights = (i32 *)os_mem_calloc((usize)n, sizeof(i32));
+        tab->post_widths = (i32 *)os_mem_calloc((usize)n, sizeof(i32));
         tab->post_heights_cap = n;
         tab->cached_layout_w = -1;
     }
@@ -395,6 +421,7 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
             i32 mw = (i == 0 && post_is_op(p)) ? op_max_w : reply_max_w;
             PostGeom pg = render_or_measure_post(&mctx, p, 0, 0, mw, 0);
             tab->post_heights[i] = pg.h;
+            tab->post_widths[i] = (i == 0 && post_is_op(p)) ? viewport.w : (reply_indent + pg.w + 2);
             if (!was_found && media_found) media_post_idx = i;
             arena_temp_end(mt);
         }
@@ -537,21 +564,34 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
     }
     tab->pending_find_action = FIND_ACT_NONE;
 
-    b32 under_find = (ca->find_rect.w > 0 && rect_contains(ca->find_rect, inp->mouse_x, inp->mouse_y));
+    b32 under_find = (ca->find_rect.w > 0 && ui_region_contains(ca->find_rect, inp->mouse_x, inp->mouse_y));
     PostRenderCtx dctx = {
         .app = app, .tab = tab, .tab_idx = app->active_tab, .canvas = c, .inp = inp, .now_sec = ui->now_sec,
-        .allow_input = ui->f.allow_input && !under_find && rect_contains(viewport, inp->mouse_x, inp->mouse_y),
+        .allow_input = ui->f.allow_input && !under_find && ui_region_contains(viewport, inp->mouse_x, inp->mouse_y),
         .out_cursor = ui->f.cursor, .out_needs_redraw = ui->f.needs_redraw,
-        .out_hit_quote = &ca->hit_quote, .out_hit_media = &ca->hit_media,
+        .out_hit_quote = &ca->hit_quote, .out_hit_media = &ca->hit_media, .out_hit_yt = &ca->hit_yt,
         .out_hit_tooltip = &ca->hit_tooltip, .out_scroll_consumed = &ca->scroll_consumed,
         .out_opened_ctx = &ca->opened_ctx, .out_selection_touched = &ca->selection_touched,
         .find_query = q, .find_local_active = IDX_NONE, .find_local_target = IDX_NONE,
     };
 
-    b32 defer_scroll = (tab->expanded_count > 0);
+    b32 defer_scroll = scroll_blit_has_expanded_video(tab);
     if (!defer_scroll) {
         chan_handle_scroll(ui, &tab->scroll, viewport, max_scroll, ca->key_scroll_dir, ca->scroll_consumed, 1);
     }
+    (void)ui_scrollbar_update(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
+
+    b32 th_any_btn = inp->btn_down[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_LEFT] ||
+                     inp->btn_pressed[OS_MBTN_MIDDLE] || inp->btn_pressed[OS_MBTN_RIGHT];
+    b32 th_gliding = (!th_any_btn && smooth_scroll_is_gliding(&tab->scroll));
+    if (th_gliding || tab->scroll.dragging_bar) {
+        dctx.allow_input = 0;
+        app->hover_quote.active = 0;
+        app->hover_yt.active = 0;
+        app->hover_tooltip.active = 0;
+        hover_media_stop(app);
+    }
+    app->scroll_blit.had_pending_media = 0;
 
     i32 view_top = (i32)(tab->scroll.cur_y + 0.5f);
     i32 view_bot = view_top + viewport.h;
@@ -560,9 +600,11 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
                                         th->page_bg, &dirty_strip);
     ui->has_dirty_strip = blit_ok;
     ui->dirty_strip = dirty_strip;
+    chan_surface_begin(c, CHAN_WT_VIEWPORT, STR("thread"), viewport, UI_WF_NONE);
     canvas_push_clip(c, blit_ok ? dirty_strip : viewport);
     i32 last_cleared_y = viewport.y;
     i32 vp_bot_y = viewport.y + viewport.h;
+    i32 max_paint_x1 = viewport.x;
 
     for (isize i = 0; i < n; ++i) {
         i32 ph = tab->post_heights[i];
@@ -580,6 +622,11 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
         }
 
         i32 scr_y = viewport.y + py - view_top;
+        if (tab->post_widths && tab->post_widths[i] > max_paint_x1) max_paint_x1 = tab->post_widths[i];
+        if (tab->thread.unread_from_idx > 0 && i == tab->thread.unread_from_idx) {
+            i32 u_rx = viewport.x + viewport.w;
+            if (u_rx > max_paint_x1) max_paint_x1 = u_rx;
+        }
         if (blit_ok) {
             i32 py_top = scr_y - ((tab->thread.unread_from_idx > 0 && i == tab->thread.unread_from_idx) ? unread_gap : 0);
             i32 py_bot = scr_y + ph;
@@ -624,6 +671,8 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
         PROF_BEGIN("thread_render_post");
         PostGeom pg = render_or_measure_post(&dctx, p, px, scr_y, mw, 1);
         PROF_END();
+        i32 p_rx = is_op_card ? (viewport.x + viewport.w) : (px + pg.w + 2);
+        if (p_rx > max_paint_x1) max_paint_x1 = p_rx;
         if (!blit_ok && !is_op_card) {
             i32 card_bot = i32_min(vp_bot_y, scr_y + pg.h);
             i32 band_y = i32_max(viewport.y, scr_y);
@@ -644,6 +693,7 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
         draw_rect_fill(c, rect_make(viewport.x, last_cleared_y, viewport.w, vp_bot_y - last_cleared_y), th->page_bg);
     }
     canvas_pop_clip(c);
+    chan_surface_end(c);
 
     /* Deferred scroll only when expanded media/videos may intercept wheel for audio volume */
     if (defer_scroll) {
@@ -651,10 +701,11 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
         if ((i32)(tab->scroll.cur_y + 0.5f) != view_top) *ui->f.needs_redraw = 1;
     }
     chan_maybe_start_autoscroll(ui, tab, viewport, max_scroll);
-    ui_scrollbar(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
-    if ((i32)(tab->scroll.cur_y + 0.5f) != view_top) *ui->f.needs_redraw = 1;
-    scroll_blit_record(app, c, tab, cur_entry, viewport, view_top,
-                       scroll_blit_can_use(app, tab, cur_entry, inp, viewport), *ui->f.cursor);
+    ui_scrollbar_draw(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
+    if (defer_scroll && (i32)(tab->scroll.cur_y + 0.5f) != view_top) *ui->f.needs_redraw = 1;
+    scroll_blit_record_span(app, c, tab, cur_entry, viewport, view_top,
+                            scroll_blit_can_use(app, tab, cur_entry, inp, viewport), *ui->f.cursor,
+                            viewport.x, max_paint_x1);
     if (f32_abs(tab->scroll.target_y - prev_scroll_target) > 0.5f) {
         app_mark_session_dirty(app, VW_SESSION_DIRTY_SEC);
     }
@@ -711,9 +762,10 @@ void draw_find_overlay(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
         ca->find_rect = rect_make(bar_x, bar_y, bar_w, bar_h);
     }
 
-    b32 in_bar = rect_contains(ca->find_rect, inp->mouse_x, inp->mouse_y);
+    b32 in_bar = ui_region_contains(ca->find_rect, inp->mouse_x, inp->mouse_y);
     if (in_bar) ca->hit_find_overlay = 1;
 
+    chan_surface_begin(c, CHAN_WT_POPOVER, STR("find_bar"), ca->find_rect, UI_WF_ALLOW_OVERFLOW);
     canvas_push_clip(c, viewport);
     i32 sh_top = i32_max(viewport.y, bar_y);
     i32 sh_h = i32_max(0, bar_y + bar_h - sh_top);
@@ -806,6 +858,7 @@ void draw_find_overlay(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
     if (bar_y + bar_h > viewport.y && bar_w > 2) {
         draw_rect_fill(c, rect_make(bar_x + 1, viewport.y - 1, bar_w - 2, 1), th->bar_bg);
     }
+    chan_surface_end(c);
 
     if ((click_up || click_down) && cur_entry) {
         if (is_thread && tab->has_thread && match_cnt > 0) {
@@ -833,6 +886,7 @@ void draw_status_bar(ChanUi *ui, ChromeAnchors *ca) {
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
 
     Rect bar = rect_make(0, c->h - status_h, c->w, status_h);
+    chan_surface_begin(c, CHAN_WT_CHROME_BAR, STR("status_bar"), bar, UI_WF_NONE);
     i32 st_ty = bar.y + (bar.h - fm12.line_height) / 2;
     draw_rect_fill(c, bar, th->bar_bg);
     draw_rect_fill(c, rect_get_top(bar, 1), th->bar_border);
@@ -907,4 +961,5 @@ void draw_status_bar(ChanUi *ui, ChromeAnchors *ca) {
         draw_text(c, OS_FONT_REGULAR, f12, row.x, st_ty, st_left, th->muted_text);
         canvas_pop_clip(c);
     }
+    chan_surface_end(c);
 }

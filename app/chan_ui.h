@@ -6,6 +6,7 @@
  */
 
 #include "base/base_ui.h"
+#include "app/chan_widget_reg.h"
 #include "base/base_updater.h"
 #include "app/chan_parse.h"
 #include "app/chan_version.h"
@@ -39,6 +40,7 @@ enum {
     MAX_CATALOG_CACHE   = 6,
     MAX_EXPANDED_MEDIA  = 32,
     MAX_EMBEDDED_LINKS  = 32,
+    MAX_YT_META_CACHE   = 32,
     MAX_INLINED_REPLIES = 128,
     MAX_PINNED_SPOILERS = 128,
     MAX_INLINE_ANCESTORS = 8,
@@ -193,6 +195,7 @@ typedef struct {
     u64              instance_id;
     i64              post_no;
     b32              is_video;
+    b32              is_gif;
     VideoPlayerState vp;
 } ExpandedMedia;
 
@@ -288,6 +291,7 @@ typedef struct {
     char         error_msg[TAB_ERR_CAP];
 
     i32         *post_heights;
+    i32         *post_widths;
     isize        post_heights_cap;
     i32          cached_layout_w;
     i32          cached_zoom_pct;
@@ -370,6 +374,23 @@ typedef struct {
     b32            has_audio;
     f64            hud_until;
 } HoverMediaState;
+
+typedef struct {
+    b32            used;
+    char           video_id[EMBED_ITEM_ID_CAP];
+    EmbedMetaState state;
+    u64            req_id;
+    char           title[CHAN_EMBED_TITLE_CAP];
+    char           author[CHAN_EMBED_AUTHOR_CAP];
+} YtMetaCacheSlot;
+
+typedef struct {
+    b32  active;
+    char video_id[EMBED_ITEM_ID_CAP];
+    u64  thumb_hash;
+    char thumb_url[EMBED_URL_CAP];
+    i32  anchor_x, anchor_y;
+} HoverYtState;
 
 typedef struct {
     TextSelState state;
@@ -466,8 +487,14 @@ typedef struct {
 
     HoverQuoteState   hover_quote;
     HoverMediaState   hover_media;
+    HoverYtState      hover_yt;
+    YtMetaCacheSlot   yt_meta_cache[MAX_YT_META_CACHE];
+    i32               yt_meta_next;
     HoverTooltipState hover_tooltip;
     TextSelection     selection;
+    u64               copied_code_inst;
+    i32               copied_code_block_id;
+    f64               copied_code_until;
     MediaContextMenu  ctx_menu;
     AutoScrollState   autoscroll;
     ImgScaleCache     img_scale_cache;
@@ -476,6 +503,7 @@ typedef struct {
     ConfigSaveState    config_save_state;
     f64                config_save_at;
     f64                last_time_sec;
+    b32                prev_frame_animating;
     ChanTweaks         tw;
     i64                config_mtime_sec;
     f64                last_cfg_poll_t;

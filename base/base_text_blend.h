@@ -272,11 +272,14 @@ static inline u32 text_blend_subpx_linear_px(u32 dst_px, u32 sr_lin, u32 sg_lin,
 
 enum {
     TEXT_LUT_SIZE          = 256,
-    TEXT_BLEND_CACHE_CAP   = 8,
-    TEXT_BLEND_CACHE_MASK  = TEXT_BLEND_CACHE_CAP - 1,
+    TEXT_BLEND_SETS        = 16,
+    TEXT_BLEND_WAYS        = 2,
+    TEXT_BLEND_CACHE_CAP   = TEXT_BLEND_SETS * TEXT_BLEND_WAYS,
+    TEXT_BLEND_SET_MASK    = TEXT_BLEND_SETS - 1,
     TEXT_BLEND_HASH_SHIFT1 = 16,
     TEXT_BLEND_HASH_SHIFT2 = 32,
     TEXT_BLEND_HASH_MULT   = 2654435761u,
+    TEXT_BLEND_HASH_MULT2  = 2246822519u,
     TEXT_COL_A_SHIFT       = 24,
     TEXT_SUBPX_SHIFT_MAX   = 2,
     TEXT_SSE2_ALL_EQ       = 0xFFFF,
@@ -294,15 +297,25 @@ typedef struct {
 
 static inline const TextBlendPairLut *text_blend_lut_get(Color col, u32 bg_px, const u8 *clut) {
     static TextBlendPairLut s_cache[TEXT_BLEND_CACHE_CAP];
+    static u8 s_victim[TEXT_BLEND_SETS];
     u32 col_u32 = ((u32)col.a << TEXT_COL_A_SHIFT) | ((u32)col.r << TEXT_RGB_R_SHIFT) |
                   ((u32)col.g << TEXT_RGB_G_SHIFT) | (u32)col.b;
     u32 bg_rgb = bg_px | ARGB_ALPHA_MASK;
     u64 key = ((u64)col_u32 << TEXT_BLEND_HASH_SHIFT2) | (u64)bg_rgb;
-    u32 h = ((col_u32 ^ bg_rgb) * TEXT_BLEND_HASH_MULT) >> TEXT_BLEND_HASH_SHIFT1;
-    TextBlendPairLut *e = &s_cache[h & TEXT_BLEND_CACHE_MASK];
-    if (e->valid && e->key == key) {
-        return e;
+    u32 h = (col_u32 * TEXT_BLEND_HASH_MULT) ^ (bg_rgb * TEXT_BLEND_HASH_MULT2);
+    u32 set = (h ^ (h >> TEXT_BLEND_HASH_SHIFT1)) & TEXT_BLEND_SET_MASK;
+    u32 base = set * TEXT_BLEND_WAYS;
+    if (s_cache[base].valid && s_cache[base].key == key) {
+        s_victim[set] = 1u;
+        return &s_cache[base];
     }
+    if (s_cache[base + 1u].valid && s_cache[base + 1u].key == key) {
+        s_victim[set] = 0u;
+        return &s_cache[base + 1u];
+    }
+    u32 way = (u32)(s_victim[set] & 1u);
+    s_victim[set] = (u8)(way ^ 1u);
+    TextBlendPairLut *e = &s_cache[base + way];
 
     u32 sr_lin = kTextSrgbToLin12[col.r];
     u32 sg_lin = kTextSrgbToLin12[col.g];

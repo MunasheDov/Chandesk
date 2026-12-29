@@ -4,7 +4,7 @@
  * Zero OS headers, zero JSON, zero libc.
  */
 
-#include "app/chan_find.h"
+#include "app/chan_codeblock.h"
 #include "app/chan_post_cache.h"
 
 /* ---- Header & Media Box Helpers ---- */
@@ -50,8 +50,11 @@ static i32 comment_char_index_at_mouse(const CommentLayout *cl, i32 com_x0, i32 
     i32 best_dist = POST_HIT_INF_DIST;
     for (isize ri = 0; ri < cl->run_count; ++ri) {
         const CommentRun *r = &cl->runs[ri];
-        i32 ry = com_y0 + r->y + r->h / 2;
-        i32 dy = i32_abs(inp->mouse_y - ry);
+        if (r->is_embed_btn) continue;
+        i32 ry0 = com_y0 + r->y;
+        i32 ry1 = ry0 + i32_max(1, r->h);
+        i32 dy = (inp->mouse_y < ry0) ? (ry0 - inp->mouse_y)
+               : (inp->mouse_y >= ry1) ? (inp->mouse_y - (ry1 - 1)) : 0;
         i32 rx = com_x0 + r->x;
         i32 dx = (inp->mouse_x < rx) ? (rx - inp->mouse_x)
                : (inp->mouse_x > rx + r->w) ? (inp->mouse_x - (rx + r->w)) : 0;
@@ -61,6 +64,10 @@ static i32 comment_char_index_at_mouse(const CommentLayout *cl, i32 com_x0, i32 
             OS_FontStyle st;
             i32 px = comment_token_font(r->kind, text_px, &st);
             const OS_FontPage *pg = os_font_page(st, px);
+            i32 sp_adv_26_6 = (pg && pg->ascii_adv_26_6[0] > 0)
+                ? (i32)pg->ascii_adv_26_6[0]
+                : (i32_max(COMMENT_TAB_SPACES, os_font_glyph(st, px, ' ').advance) << OS_FONT_ADV_SHIFT);
+            i32 tab_w_26_6 = i32_max(COMMENT_TAB_SPACES << OS_FONT_ADV_SHIFT, sp_adv_26_6) * COMMENT_TAB_SPACES;
             i32 pen_26_6 = rx << OS_FONT_ADV_SHIFT;
             u32 prev_cp = 0;
             best_idx = r->char_start;
@@ -82,8 +89,14 @@ static i32 comment_char_index_at_mouse(const CommentLayout *cl, i32 com_x0, i32 
                     cp_p++;
                 } else {
                     cp = utf8_next(&cp_p, cp_e);
-                    adv_26_6 = os_font_glyph(st, px, cp).adv_26_6;
-                    if (prev_cp) kern_26_6 = os_font_kerning_26_6(st, px, prev_cp, cp);
+                    if (cp == '\t') {
+                        adv_26_6 = tab_w_26_6;
+                    } else if (cp == '\n' || cp == '\r') {
+                        adv_26_6 = 0;
+                    } else {
+                        adv_26_6 = os_font_glyph(st, px, cp).adv_26_6;
+                        if (prev_cp) kern_26_6 = os_font_kerning_26_6(st, px, prev_cp, cp);
+                    }
                 }
                 i32 next_26_6 = pen_26_6 + kern_26_6 + adv_26_6;
                 i32 mid_x = (pen_26_6 + kern_26_6 + adv_26_6 / 2 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
@@ -92,7 +105,7 @@ static i32 comment_char_index_at_mouse(const CommentLayout *cl, i32 com_x0, i32 
                     break;
                 }
                 pen_26_6 = next_26_6;
-                prev_cp = cp;
+                prev_cp = (cp == '\t') ? 0 : cp;
                 best_idx = r->char_start + (i32)(cp_p - r->text.data);
             }
         }
@@ -105,8 +118,12 @@ static void draw_post_file_row(PostRenderCtx *ctx, const ChanUi *ui, const Post 
                                OS_FontMetrics fm_file, Str short_fname,
                                Str find_q, i32 *find_cursor, i32 active_local) {
     if (!has_file) return;
-    AppState *app = ctx->app;
     SwCanvas *c = ctx->canvas;
+    if (find_q.len == 0 && !ctx->allow_input && (*cur_y + file_h <= c->clip.y || *cur_y >= c->clip.y + c->clip.h)) {
+        *cur_y += file_h;
+        return;
+    }
+    AppState *app = ctx->app;
     const OS_Input *inp = ctx->inp;
     const ThemePalette *th = ui->th;
 
@@ -114,7 +131,7 @@ static void draw_post_file_row(PostRenderCtx *ctx, const ChanUi *ui, const Post 
     fx += draw_text(c, OS_FONT_REGULAR, file_px, fx, *cur_y, STR("File: "), th->muted_text);
     i32 fnw = os_text_width(OS_FONT_REGULAR, file_px, short_fname);
     Rect fnr = rect_make(fx, *cur_y, fnw, fm_file.line_height);
-    b32 fn_hot = !ctx->is_preview && ctx->allow_input && rect_contains(fnr, inp->mouse_x, inp->mouse_y);
+    b32 fn_hot = chan_span_begin(c, inp, !ctx->is_preview && ctx->allow_input, short_fname, fnr);
     if (fn_hot) {
         if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
         if (chan_ctx_menu_if_rclick(app, inp, p->media_url, p->media_url, p->media_url,
@@ -131,6 +148,7 @@ static void draw_post_file_row(PostRenderCtx *ctx, const ChanUi *ui, const Post 
                              fn_hot ? th->quotelink : th->link,
                              fn_hot ? DECO_UNDERLINE : DECO_NONE,
                              find_q, find_cursor, active_local);
+    chan_span_end(c);
     fx += POST_FILE_GAP;
     fx += draw_text(c, OS_FONT_REGULAR, file_px, fx, *cur_y, p->file_meta_str, th->muted_text);
     if (!ctx->is_preview) {
@@ -152,9 +170,13 @@ static void draw_post_header_row(PostRenderCtx *ctx, const ThemePalette *th, con
                                  i32 origin_x, i32 card_w, i32 lx, i32 *cur_y, i32 hdr_h,
                                  i32 text_px, i32 bl_px, OS_FontMetrics fm_txt, OS_FontMetrics fm_bl,
                                  i32 close_pad_w, Str find_q, i32 *find_cursor, i32 active_local) {
+    SwCanvas *c = ctx->canvas;
+    if (find_q.len == 0 && !ctx->allow_input && (*cur_y + hdr_h <= c->clip.y || *cur_y >= c->clip.y + c->clip.h)) {
+        *cur_y += hdr_h;
+        return;
+    }
     AppState *app = ctx->app;
     BrowserTab *tab = ctx->tab;
-    SwCanvas *c = ctx->canvas;
     const OS_Input *inp = ctx->inp;
     f32 z = app->zoom;
 
@@ -202,7 +224,7 @@ static void draw_post_header_row(PostRenderCtx *ctx, const ThemePalette *th, con
                 draw_text(c, hs->style, hs->px, sx, sy, hs->text, th->muted_text);
                 Rect now_r = rect_make(sx, sy, hs->w, fm_txt.line_height);
                 if (!ctx->is_preview && ctx->allow_input && p->time > 0 &&
-                    rect_contains(now_r, inp->mouse_x, inp->mouse_y)) {
+                    ui_region_contains(now_r, inp->mouse_x, inp->mouse_y)) {
                     if (ctx->out_hit_tooltip) *ctx->out_hit_tooltip = 1;
                     app->hover_tooltip.active = 1;
                     app->hover_tooltip.anchor_x = inp->mouse_x;
@@ -215,7 +237,7 @@ static void draw_post_header_row(PostRenderCtx *ctx, const ThemePalette *th, con
             }
             case HDR_NO: {
                 Rect nor = rect_make(sx, sy, hs->w, fm_txt.line_height);
-                b32 no_hot = !ctx->is_preview && ctx->allow_input && rect_contains(nor, inp->mouse_x, inp->mouse_y);
+                b32 no_hot = chan_span_begin(c, inp, !ctx->is_preview && ctx->allow_input, hs->text, nor);
                 if (no_hot) {
                     if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
                     if (!chan_post_link_ctx_if_rclick(app, tab, inp, p->no, 0, ctx->out_opened_ctx, ctx->out_needs_redraw) &&
@@ -226,6 +248,7 @@ static void draw_post_header_row(PostRenderCtx *ctx, const ThemePalette *th, con
                 draw_text_find_hl(c, th, hs->style, hs->px, sx, sy, sy, fm_txt.line_height, hs->text,
                                   (no_hot && ctx->is_inline) ? th->quotelink : th->text,
                                   no_hot ? DECO_UNDERLINE : DECO_NONE, sq, pfx, find_cursor, active_local);
+                chan_span_end(c);
                 break;
             }
         }
@@ -233,7 +256,7 @@ static void draw_post_header_row(PostRenderCtx *ctx, const ThemePalette *th, con
 
     for (isize i = 0; i < p->backlink_count; ++i) {
         Rect br = rect_make(lx + bl_pos[i].x, hy + bl_pos[i].y, bl_pos[i].w, fm_bl.line_height + 2);
-        b32 hot = !ctx->is_preview && ctx->allow_input && rect_contains(br, inp->mouse_x, inp->mouse_y);
+        b32 hot = chan_span_begin(c, inp, !ctx->is_preview && ctx->allow_input, bl_pos[i].label, br);
         b32 inl = !ctx->is_preview && tab_is_inlined(tab, ctx->instance_id, bl_pos[i].no);
         b32 is_origin = ctx->is_preview && (ctx->origin_no > 0) && (bl_pos[i].no == ctx->origin_no);
 
@@ -261,18 +284,15 @@ static void draw_post_header_row(PostRenderCtx *ctx, const ThemePalette *th, con
         TextDeco deco = (hot || inl || is_origin) ? DECO_UNDERLINE : DECO_NONE;
         OS_FontStyle bst = inl ? OS_FONT_BOLD : OS_FONT_REGULAR;
         draw_text_deco(c, bst, bl_px, br.x, br.y + 1, bl_pos[i].label, th->quotelink, deco);
+        chan_span_end(c);
     }
 
     if (ctx->is_inline) {
         i32 xw = ui_sc(z, kPostCloseXw, POST_CLOSE_XW_MIN);
         Rect xr = rect_make(origin_x + card_w - close_pad_w, hy, xw, fm_txt.line_height);
-        b32 xhot = ctx->allow_input && rect_contains(xr, inp->mouse_x, inp->mouse_y);
-        if (xhot) {
-            if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
-            if (inp->btn_pressed[OS_MBTN_LEFT]) ctx->close_this_inline = 1;
-        }
-        draw_text(c, OS_FONT_BOLD, text_px, xr.x + ui_sc(z, kPostCloseXOff, 2), xr.y,
-                  STR("x"), xhot ? th->quotelink : th->muted_text);
+        UiStyle uist = theme_to_ui_style(th);
+        UiFrame xf = { c, inp, &uist, z, 0.0f, ctx->allow_input, ctx->out_cursor, ctx->out_needs_redraw };
+        if (ui_button(&xf, xr, STR("x"), text_px, 1, 0, 0, 1).clicked) ctx->close_this_inline = 1;
     }
 
     *cur_y += hdr_h;
@@ -550,6 +570,9 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
 
     Rect card_rect = rect_make(origin_x, origin_y, card_w, card_h);
     b32 is_hl = (!ctx->is_preview && !ctx->is_inline && tab && tab->highlighted_post_no == p->no);
+    chan_surface_begin(c, ctx->is_preview ? CHAN_WT_HOVERCARD : CHAN_WT_POST_CARD,
+                       str_fmt(&app->frame, "#%lld", (i64)p->no), card_rect,
+                       ctx->is_preview ? UI_WF_NONE : UI_WF_ALLOW_OVERFLOW);
 
     if (ctx->is_preview) {
         draw_rect_fill(c, card_rect, th->reply_bg);
@@ -594,24 +617,27 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
 
         if (!expanded) {
             Rect tr = rect_make(mx, my, media_w, media_h);
-            char turl[POST_URL_SHORT_CAP];
-            cstr_copy(turl, (isize)sizeof(turl), p->thumb_url);
-            ChanImageView iv = chan_image_request(p->thumb_hash, turl, thumb_max, thumb_max, 1,
-                                                  ctx->now_sec, ctx->out_needs_redraw);
-            if (iv.ready && iv.pixels) {
-                draw_image_scaled(c, iv.pixels, iv.w, iv.h, tr);
-            } else {
-                draw_rect_fill(c, tr, th->input_bg);
+            b32 tr_vis = (tr.y + tr.h > c->clip.y && tr.y < c->clip.y + c->clip.h);
+            b32 thumb_hot = chan_media_slot_begin(c, inp, !ctx->is_preview && ctx->allow_input, STR("thumb"), tr);
+            if (tr_vis) {
+                char turl[POST_URL_SHORT_CAP];
+                cstr_copy(turl, (isize)sizeof(turl), p->thumb_url);
+                ChanImageView iv = chan_image_request(p->thumb_hash, turl, thumb_max, thumb_max, 1,
+                                                      ctx->now_sec, ctx->out_needs_redraw);
+                if (iv.ready && iv.pixels) {
+                    draw_image_scaled(c, iv.pixels, iv.w, iv.h, tr);
+                } else {
+                    app->scroll_blit.had_pending_media = 1;
+                    draw_rect_fill(c, tr, th->input_bg);
+                }
+                draw_rect_outline(c, tr, rgba(0, 0, 0, POST_THUMB_OUTLINE_A), 1);
             }
-            draw_rect_outline(c, tr, rgba(0, 0, 0, POST_THUMB_OUTLINE_A), 1);
 
             const char *badge = 0;
-            if (app->show_video_type && post_is_video(p)) {
-                badge = str_eq_nocase(p->ext, STR(".mp4")) ? "MP4" : "WEBM";
-            } else if (app->show_video_type && post_is_gif(p)) {
-                badge = "GIF";
-            } else if (p->spoiler) {
-                badge = "SPOILER";
+            if (tr_vis) {
+                if (app->show_video_type && post_is_video(p)) badge = str_eq_nocase(p->ext, STR(".mp4")) ? "MP4" : "WEBM";
+                else if (app->show_video_type && post_is_gif(p)) badge = "GIF";
+                else if (p->spoiler) badge = "SPOILER";
             }
             if (badge) {
                 i32 bpx = ui_font_px(z, app->tw.font_badge);
@@ -626,7 +652,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                           str_from_cstr(badge), rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, RGBA_MAX));
             }
 
-            if (!ctx->is_preview && ctx->allow_input && rect_contains(tr, inp->mouse_x, inp->mouse_y)) {
+            if (thumb_hot) {
                 if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
                 if (ctx->out_hit_media) *ctx->out_hit_media = 1;
                 hover_media_trigger(app, p, inp);
@@ -646,6 +672,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                     os_open_url(u);
                 }
             }
+            chan_media_slot_end(c);
         } else {
             Rect mr = rect_make(mx, my, media_w, media_h);
             if (em->is_video) {
@@ -655,6 +682,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                     tab_collapse_instance_media(tab, ctx->instance_id);
                 }
             } else {
+                b32 exp_hot = chan_media_slot_begin(c, inp, ctx->allow_input, STR("expanded"), mr);
                 char murl[EMBED_URL_CAP];
                 cstr_copy(murl, (isize)sizeof(murl), p->media_url);
                 ChanImageView iv = chan_image_request(p->media_hash, murl, media_w, media_h, 0,
@@ -667,7 +695,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                               mr.x + ui_sc(z, kPostExpMsgPad, POST_EXP_MSG_PAD_MIN), mr.y + ui_sc(z, kPostExpMsgPad, POST_EXP_MSG_PAD_MIN),
                               iv.failed ? STR("Failed to decode image") : STR("Loading image…"), th->muted_text);
                 }
-                if (ctx->allow_input && rect_contains(mr, inp->mouse_x, inp->mouse_y)) {
+                if (exp_hot) {
                     if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
                     if (chan_ctx_menu_if_rclick(app, inp, p->media_url, p->media_url, p->media_url,
                                                 p->display_fname, 1, post_is_gif(p),
@@ -676,6 +704,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                         tab_collapse_instance_media(tab, ctx->instance_id);
                     }
                 }
+                chan_media_slot_end(c);
             }
         }
     }
@@ -688,22 +717,23 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
         i32 com_span_n = (do_find && p->com_plain.len > 0)
                              ? chan_collect_str_matches(&app->frame, p->com_plain, find_q, find_cursor, &com_spans)
                              : 0;
+        Rect com_bounds = rect_make(com_x0 - POST_COM_BOUNDS_PAD_X, com_y0 - 2,
+                                    i32_max(POST_COM_BOUNDS_MIN_W, card_w - com_rel_x - pad_h), cl.total_h + POST_COM_BOUNDS_PAD_H);
+        b32 over_com = !ctx->is_preview && ctx->allow_input && ui_region_contains(com_bounds, inp->mouse_x, inp->mouse_y);
         i32 hovered_spoiler = 0;
-        if (!ctx->is_preview && ctx->allow_input) {
+        if (over_com) {
             for (isize ri = 0; ri < cl.run_count; ++ri) {
                 const CommentRun *r = &cl.runs[ri];
                 if (r->spoiler_id > 0 &&
-                    rect_contains(rect_make(com_x0 + r->x, com_y0 + r->y, r->w, r->h), inp->mouse_x, inp->mouse_y)) {
+                    ui_region_contains(rect_make(com_x0 + r->x, com_y0 + r->y, r->w, r->h), inp->mouse_x, inp->mouse_y)) {
                     hovered_spoiler = r->spoiler_id;
                     break;
                 }
             }
         }
-
-        Rect com_bounds = rect_make(com_x0 - POST_COM_BOUNDS_PAD_X, com_y0 - 2,
-                                    i32_max(POST_COM_BOUNDS_MIN_W, card_w - com_rel_x - pad_h), cl.total_h + POST_COM_BOUNDS_PAD_H);
-        b32 over_com = !ctx->is_preview && ctx->allow_input && rect_contains(com_bounds, inp->mouse_x, inp->mouse_y);
         b32 link_clicked_this_frame = 0;
+
+        draw_code_block_boxes(ctx, p, &cl, com_x0, com_y0, text_px, &link_clicked_this_frame);
 
         for (isize ri = 0; ri < cl.run_count; ++ri) {
             const CommentRun *r = &cl.runs[ri];
@@ -711,7 +741,13 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
             Rect rr = rect_make(com_x0 + r->x, com_y0 + r->y, r->w, r->h);
 
             b32 is_link = (r->kind == TOK_QUOTELINK || r->kind == TOK_CROSSLINK || r->kind == TOK_URL || r->is_embed_btn);
-            b32 hot = !ctx->is_preview && ctx->allow_input && rect_contains(rr, inp->mouse_x, inp->mouse_y);
+            b32 is_inter_span = is_link || (r->spoiler_id > 0);
+            b32 vis_y = (rr.y + rr.h > c->clip.y && rr.y < c->clip.y + c->clip.h);
+            b32 span_open = (is_inter_span && vis_y);
+            b32 hot = span_open
+                ? chan_span_begin(c, inp, !ctx->is_preview && ctx->allow_input, r->text, rr)
+                : (is_inter_span && !ctx->is_preview && ctx->allow_input && ui_region_contains(rr, inp->mouse_x, inp->mouse_y));
+            if (!vis_y && !hot) continue;
 
             if (r->is_embed_btn) {
                 i32 epx = i32_max(POST_TEXT_PX_MIN, text_px - 1);
@@ -726,6 +762,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                 Color ecol = hot ? th->quotelink : th->link;
                 draw_text_deco(c, OS_FONT_REGULAR, epx, rr.x, rr.y + 1, r->text, ecol,
                                hot ? DECO_UNDERLINE : DECO_NONE);
+                if (span_open) chan_span_end(c);
                 continue;
             }
 
@@ -769,6 +806,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                         link_clicked_this_frame = 1;
                     }
                 } else if (r->kind == TOK_URL && tok->url.len > 0) {
+                    chan_hover_yt_maybe_set(app, tok->url, inp, ctx->out_hit_yt);
                     if (chan_tok_link_ctx_if_rclick(app, inp, tok, ctx->out_opened_ctx, ctx->out_needs_redraw)) {
                         link_clicked_this_frame = 1;
                     } else if (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE]) {
@@ -793,22 +831,33 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                 link_clicked_this_frame = 1;
             }
 
+            if (!vis_y) continue;
+            const CodeBlock *cb = post_get_code_block(p, r->code_block_id);
+            b32 is_box_code = (cb != 0 && !cb->is_inline);
+            if (is_box_code && r->code_line_no > 0) {
+                draw_code_gutter_line_no(c, th, comment_find_code_box(&cl, r->code_block_id),
+                                         com_x0, rr.y, i32_max(POST_TEXT_PX_MIN, text_px - 1), r->code_line_no);
+            }
+            if (r->kind == TOK_CODE && !is_box_code && r->text.len > 0) {
+                draw_rect_fill(c, rect_make(rr.x - 2, rr.y, rr.w + POST_COM_BOUNDS_PAD_X, rr.h), th->code_bg);
+            }
+            i32 sel_o0 = 0, sel_o1 = 0;
             if (!ctx->is_preview && app->selection.state != SEL_IDLE && app->selection.instance_id == ctx->instance_id) {
                 i32 s0 = i32_min(app->selection.start_idx, app->selection.end_idx);
                 i32 s1 = i32_max(app->selection.start_idx, app->selection.end_idx);
                 if (s1 > s0 && r->char_end > s0 && r->char_start < s1) {
-                    i32 o0 = i32_max(s0, r->char_start) - r->char_start;
-                    i32 o1 = i32_min(s1, r->char_end) - r->char_start;
+                    sel_o0 = i32_max(s0, r->char_start) - r->char_start;
+                    sel_o1 = i32_min(s1, r->char_end) - r->char_start;
                     OS_FontStyle st;
                     i32 px = comment_token_font(r->kind, text_px, &st);
-                    i32 sx0 = rr.x + os_text_width(st, px, str_slice(r->text, 0, o0));
-                    i32 sx1 = rr.x + os_text_width(st, px, str_slice(r->text, 0, o1));
+                    i32 sx0 = rr.x + os_text_width(st, px, str_slice(r->text, 0, sel_o0));
+                    i32 sx1 = rr.x + os_text_width(st, px, str_slice(r->text, 0, sel_o1));
                     draw_rect_fill(c, rect_make(sx0, rr.y, i32_max(2, sx1 - sx0), rr.h), th->selection_bg);
                 }
             }
-
-            if (r->kind == TOK_CODE) {
-                draw_rect_fill(c, rect_make(rr.x - 2, rr.y, rr.w + POST_COM_BOUNDS_PAD_X, rr.h), th->code_bg);
+            if (r->text.len <= 0) {
+                if (span_open) chan_span_end(c);
+                continue;
             }
             b32 spoiler_revealed = 1;
             if (r->spoiler_id > 0) {
@@ -816,18 +865,23 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                                    (hovered_spoiler == r->spoiler_id || tab_is_spoiler_pinned(tab, p->no, r->spoiler_id));
                 draw_rect_fill(c, rr, th->spoiler_bg);
             }
-
             OS_FontStyle st = comment_token_font_style(tok, tab, ctx->instance_id, ctx->is_preview);
             i32 px = (r->kind == TOK_CODE) ? i32_max(POST_TEXT_PX_MIN, text_px - 1) : text_px;
+            if (is_box_code && (r->spoiler_id == 0 || spoiler_revealed)) {
+                u32 bg_hint = (r->spoiler_id > 0) ? color_pack_xrgb(th->spoiler_bg) : color_pack_xrgb(th->code_bg);
+                u32 sel_bg_hint = blend_xrgb(bg_hint, th->selection_bg.r, th->selection_bg.g, th->selection_bg.b, th->selection_bg.a);
+                draw_code_run_highlighted(c, th, px, rr, cb, r, com_spans, com_span_n,
+                                          active_local, sel_o0, sel_o1, bg_hint, sel_bg_hint);
+                if (span_open) chan_span_end(c);
+                continue;
+            }
             Color col = th->text;
             TextDeco deco = DECO_NONE;
-
             if (r->kind == TOK_QUOTE) {
                 col = th->greentext;
             } else if (r->kind == TOK_QUOTELINK) {
                 col = th->quotelink;
-                b32 is_orig = (ctx->origin_no > 0 && tok->target_no == ctx->origin_no);
-                deco = is_orig ? DECO_DOUBLE_UNDERLINE : DECO_UNDERLINE;
+                deco = (ctx->origin_no > 0 && tok->target_no == ctx->origin_no) ? DECO_DOUBLE_UNDERLINE : DECO_UNDERLINE;
             } else if (r->kind == TOK_CROSSLINK) {
                 col = th->quotelink;
                 deco = DECO_UNDERLINE;
@@ -840,13 +894,10 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
             } else if (r->kind == TOK_CODE) {
                 col = th->code_fg;
             }
-
-            if (r->spoiler_id > 0) {
-                col = spoiler_revealed ? th->spoiler_fg : th->spoiler_bg;
-            }
-
+            if (r->spoiler_id > 0) col = spoiler_revealed ? th->spoiler_fg : th->spoiler_bg;
             draw_comment_run_find_hl(c, th, st, px, rr, r->text, r->char_start, r->char_end,
                                      col, deco, com_spans, com_span_n, active_local);
+            if (span_open) chan_span_end(c);
         }
 
         if (over_com && !link_clicked_this_frame && inp->btn_pressed[OS_MBTN_LEFT]) {
@@ -878,6 +929,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
     (void)process_inlined_replies(ctx, p, lx + inline_indent, inl_y, child_max_w, inline_indent, 1, 0);
 
     canvas_pop_clip(c);
+    chan_surface_end(c);
     return geom;
 }
 
@@ -892,35 +944,24 @@ void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, Rect view
     const ThemePalette *th = app_theme(app);
 
     Rect vp = (viewport.w > 0 && viewport.h > 0) ? viewport : rect_make(0, 0, c->w, c->h);
-    i32 vx = vp.x;
-    i32 vy = vp.y;
-    i32 vw = vp.w;
-    i32 vh = vp.h;
-    i32 vright = vx + vw;
-    i32 vbot = vy + vh;
-
+    i32 vx = vp.x, vy = vp.y, vw = vp.w, vh = vp.h;
+    i32 vright = vx + vw, vbot = vy + vh;
     f32 z = app->zoom;
     i32 off_x = ui_sc(z, kHoverOffsetX, HOVER_OFFSET_X_MIN);
     i32 off_y = ui_sc(z, kHoverOffsetY, HOVER_OFFSET_Y_MIN);
     i32 flip_margin = ui_sc(z, kHoverFlipMargin, HOVER_FLIP_MARGIN_MIN);
-
-    i32 ax = app->hover_quote.anchor_x;
-    i32 ay = app->hover_quote.anchor_y;
+    i32 ax = app->hover_quote.anchor_x, ay = app->hover_quote.anchor_y;
     i32 threshold = i32_max(vw / 2, vw - flip_margin);
     b32 place_right = ((ax - vx) <= threshold);
     i32 avail_w = place_right ? (vright - (ax + off_x)) : ((ax - off_x) - vx);
-
     i32 min_w = i32_min(HOVER_MIN_W, vw);
-    i32 max_full_w = i32_clamp(min_w, (i32)(kHoverQuoteMaxW * f32_min(z, kHoverQuoteZoomCap)),
-                               i32_max(min_w, vw));
+    i32 max_full_w = i32_clamp(min_w, (i32)(kHoverQuoteMaxW * f32_min(z, kHoverQuoteZoomCap)), i32_max(min_w, vw));
     i32 measure_max_w = i32_clamp(min_w, avail_w, max_full_w);
-
     PostRenderCtx pctx = {
         .app = app, .tab = tab, .canvas = c, .inp = inp, .now_sec = now_sec,
         .is_preview = 1, .origin_no = is_cross ? 0 : app->hover_quote.origin_no,
         .out_needs_redraw = out_needs_redraw,
     };
-
     i32 nf_px = ui_font_px(z, app->tw.font_ui_lg);
     PostGeom g = {0};
     if (target) {
@@ -930,17 +971,11 @@ void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, Rect view
         g.w = i32_min(measure_max_w, os_text_width(OS_FONT_REGULAR, nf_px, fallback_msg) + ui_sc(z, kHoverNfPadW, HOVER_NF_PAD_W_MIN));
         g.h = fm_nf.line_height + ui_sc(z, kHoverNfPadH, HOVER_NF_PAD_H_MIN);
     }
-
-    i32 px = place_right ? (ax + off_x) : (ax - off_x - g.w);
-    px = i32_clamp(vx, px, i32_max(vx, vright - g.w));
-
+    i32 px = i32_clamp(vx, place_right ? (ax + off_x) : (ax - off_x - g.w), i32_max(vx, vright - g.w));
     i32 draw_h = i32_min(g.h, i32_max(HOVER_MIN_H, vh));
     i32 py = ay - off_y;
-    if (vh <= draw_h || py <= vy) {
-        py = vy;
-    } else if (py + draw_h >= vbot) {
-        py = vbot - draw_h;
-    }
+    if (vh <= draw_h || py <= vy) py = vy;
+    else if (py + draw_h >= vbot) py = vbot - draw_h;
 
     canvas_push_clip(c, vp);
 
@@ -953,10 +988,12 @@ void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, Rect view
         }
     } else {
         OS_FontMetrics fm_nf = os_font_metrics(OS_FONT_REGULAR, nf_px);
+        chan_surface_begin(c, CHAN_WT_HOVERCARD, STR("hover_fallback"), rect_make(px, py, g.w, draw_h), UI_WF_NONE);
         draw_rect_fill(c, rect_make(px, py, g.w, draw_h), th->reply_bg);
         draw_rect_outline(c, rect_make(px, py, g.w, draw_h), rgba(0, 0, 0, RGBA_MAX), 1);
         draw_text(c, OS_FONT_REGULAR, nf_px, px + ui_sc(z, kHoverNfTextX, HOVER_NF_TEXT_X_MIN),
                   py + (draw_h - fm_nf.line_height) / 2, fallback_msg, th->muted_text);
+        chan_surface_end(c);
     }
     canvas_pop_clip(c);
 }
