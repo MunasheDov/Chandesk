@@ -381,8 +381,6 @@ enum {
     HOVER_OFFSET_Y_MIN       = 60,
     HOVER_FLIP_MARGIN_MIN    = 200,
     HOVER_MIN_H              = 40,
-    HOVER_SHADOW_OFF         = 2,
-    HOVER_SHADOW_A           = 55,
     HOVER_NF_PAD_W_MIN       = 12,
     HOVER_NF_PAD_H_MIN       = 10,
     HOVER_NF_TEXT_X_MIN      = 6,

@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.1.8 (2026-12-29)
+- Gave quote hover cards a solid 1px black outline and removed their drop shadow.
+
 ## v0.1.7 (2026-12-29)
 - Added a classic board view alongside the catalog grid, with sort and view controls in the top bar.
 - Added font family, font size, and text rendering settings, with Arimo as the default font.

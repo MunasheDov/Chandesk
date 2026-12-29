@@ -497,7 +497,7 @@ static void test_sort_dropdown_and_hovercard(void) {
         draw_quote_hovercard(app, &app->tabs[0], &canvas, rect_make(0, 0, W, H), &inp, 1.1, &rd);
         i32 bpx_cnt = 0;
         for (i32 i = 0; i < W * H; ++i) {
-            if (fb[i] == 0xFF111111u) bpx_cnt++;
+            if (fb[i] == 0xFF000000u) bpx_cnt++;
         }
         CHECK(bpx_cnt > 400);
     }

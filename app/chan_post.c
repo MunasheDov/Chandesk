@@ -553,7 +553,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
 
     if (ctx->is_preview) {
         draw_rect_fill(c, card_rect, th->reply_bg);
-        draw_rect_outline(c, card_rect, th->preview_border, 1);
+        draw_rect_outline(c, card_rect, rgba(0, 0, 0, RGBA_MAX), 1);
     } else if (ctx->is_inline) {
         draw_rect_fill(c, card_rect, th->inline_bg);
         draw_rect_outline(c, card_rect, th->inline_border, 1);
@@ -943,19 +943,18 @@ void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, Rect view
     }
 
     canvas_push_clip(c, vp);
-    draw_rect_fill(c, rect_make(px + HOVER_SHADOW_OFF, py + HOVER_SHADOW_OFF, g.w, draw_h), rgba(0, 0, 0, HOVER_SHADOW_A));
 
     if (target) {
         canvas_push_clip(c, rect_make(px, py, g.w, draw_h));
         render_or_measure_post(&pctx, target, px, py, measure_max_w, 1);
         canvas_pop_clip(c);
         if (draw_h < g.h) {
-            draw_rect_outline(c, rect_make(px, py, g.w, draw_h), th->preview_border, 1);
+            draw_rect_outline(c, rect_make(px, py, g.w, draw_h), rgba(0, 0, 0, RGBA_MAX), 1);
         }
     } else {
         OS_FontMetrics fm_nf = os_font_metrics(OS_FONT_REGULAR, nf_px);
         draw_rect_fill(c, rect_make(px, py, g.w, draw_h), th->reply_bg);
-        draw_rect_outline(c, rect_make(px, py, g.w, draw_h), th->preview_border, 1);
+        draw_rect_outline(c, rect_make(px, py, g.w, draw_h), rgba(0, 0, 0, RGBA_MAX), 1);
         draw_text(c, OS_FONT_REGULAR, nf_px, px + ui_sc(z, kHoverNfTextX, HOVER_NF_TEXT_X_MIN),
                   py + (draw_h - fm_nf.line_height) / 2, fallback_msg, th->muted_text);
     }

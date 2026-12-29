@@ -919,9 +919,14 @@ static void test_hovercard_mouse_tracking_and_offsets(void) {
     canvas_init(&canvas, fb, W, H);
     canvas_clear(&canvas, rgb_hex(0x1D1F21));
     draw_quote_hovercard(app, &app->tabs[0], &canvas, vp, &inp, 1.02, &rd);
-    test_find_border_bbox(fb, W, H, 0xFF111111u, &x0, &y0, &x1, &y1);
+    test_find_border_bbox(fb, W, H, 0xFF000000u, &x0, &y0, &x1, &y1);
     CHECK(x0 == 237 + 45);
     CHECK(y0 == 342 - 120);
+    /* Solid 1px black outline with no drop shadow outside right/bottom edges */
+    CHECK(fb[(y0 + 2) * W + (x1 + 1)] == 0xFF1D1F21u);
+    CHECK(fb[(y0 + 2) * W + (x1 + 2)] == 0xFF1D1F21u);
+    CHECK(fb[(y1 + 1) * W + (x0 + 2)] == 0xFF1D1F21u);
+    CHECK(fb[(y1 + 2) * W + (x0 + 2)] == 0xFF1D1F21u);
 
     /* 3. Exact (+68, -180) offset at 1.5x zoom */
     app->zoom = 1.5f;
@@ -931,7 +936,7 @@ static void test_hovercard_mouse_tracking_and_offsets(void) {
     canvas_init(&canvas, fb, W, H);
     canvas_clear(&canvas, rgb_hex(0x1D1F21));
     draw_quote_hovercard(app, &app->tabs[0], &canvas, vp, &inp, 1.04, &rd);
-    test_find_border_bbox(fb, W, H, 0xFF111111u, &x0, &y0, &x1, &y1);
+    test_find_border_bbox(fb, W, H, 0xFF000000u, &x0, &y0, &x1, &y1);
     CHECK(x0 == 235 + 68);
     CHECK(y0 == 300 - 180);
 
@@ -943,7 +948,7 @@ static void test_hovercard_mouse_tracking_and_offsets(void) {
     canvas_init(&canvas, fb, W, H);
     canvas_clear(&canvas, rgb_hex(0x1D1F21));
     draw_quote_hovercard(app, &app->tabs[0], &canvas, vp, &inp, 1.06, &rd);
-    test_find_border_bbox(fb, W, H, 0xFF111111u, &x0, &y0, &x1, &y1);
+    test_find_border_bbox(fb, W, H, 0xFF000000u, &x0, &y0, &x1, &y1);
     CHECK(x0 == 160 + 45);
     CHECK(y0 == vp.y);
 
@@ -954,7 +959,7 @@ static void test_hovercard_mouse_tracking_and_offsets(void) {
     canvas_init(&canvas, fb, W, H);
     canvas_clear(&canvas, rgb_hex(0x1D1F21));
     draw_quote_hovercard(app, &app->tabs[0], &canvas, vp, &inp, 1.08, &rd);
-    test_find_border_bbox(fb, W, H, 0xFF111111u, &x0, &y0, &x1, &y1);
+    test_find_border_bbox(fb, W, H, 0xFF000000u, &x0, &y0, &x1, &y1);
     CHECK(x0 == 160 + 45);
     CHECK(y1 == vp.y + vp.h - 1);
 
@@ -965,9 +970,18 @@ static void test_hovercard_mouse_tracking_and_offsets(void) {
     canvas_init(&canvas, fb, W, H);
     canvas_clear(&canvas, rgb_hex(0x1D1F21));
     draw_quote_hovercard(app, &app->tabs[0], &canvas, vp, &inp, 1.10, &rd);
-    test_find_border_bbox(fb, W, H, 0xFF111111u, &x0, &y0, &x1, &y1);
+    test_find_border_bbox(fb, W, H, 0xFF000000u, &x0, &y0, &x1, &y1);
     CHECK(x1 == inp.mouse_x - 45 - 1);
     CHECK(y0 == 350 - 120);
+
+    /* 7. Solid 1px black outline and no shadow on light theme too */
+    app->theme_id = THEME_YOTSUBA_B;
+    canvas_init(&canvas, fb, W, H);
+    canvas_clear(&canvas, rgb_hex(0xEEF2FF));
+    draw_quote_hovercard(app, &app->tabs[0], &canvas, vp, &inp, 1.12, &rd);
+    CHECK(fb[y0 * W + x0] == 0xFF000000u && fb[y1 * W + x1] == 0xFF000000u);
+    CHECK(fb[(y0 + 2) * W + (x1 + 1)] == 0xFFEEF2FFu);
+    CHECK(fb[(y1 + 1) * W + (x0 + 2)] == 0xFFEEF2FFu);
 
     os_mem_free(fb);
     app_shutdown(app);
