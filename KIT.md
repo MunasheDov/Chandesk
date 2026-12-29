@@ -24,7 +24,7 @@ Verify the kit stays 100% decoupled from `app/` at any time with:
 
 | Header | Purpose |
 |---|---|
-| `base/base.h` | Scalar types (`i8..u64`, `f32`/`f64`, `b32`, `isize`/`usize`/`uptr`), math, `mem_*`, `Arena`, hashes, UTF-8 |
+| `base/base.h` | Scalar types (`i8..u64`, `f32`/`f64`, `b32`, `isize`/`usize`/`uptr`), math, `mem_*`, `Arena`, TLS scratch arena pair (`scratch_begin`/`scratch_end`), hashes, UTF-8 |
 | `base/base_str.h` | `Str`, `Cut`, `StrBuf`, `cstr_*`, `str_*`, number parsing, `sb_fmt`/`cstr_fmt`/`str_fmt` |
 | `base/base_os.h` | Cross-platform OS contract: threads, files/dirs, HTTP, window/input, `OS_LoopConfig`, fonts, codecs, video |
 | `base/base_draw.h` | Pure-CPU XRGB 2D software canvas (`SwCanvas`, `Color`, `Rect`, clip stack, fills, blits, text) |

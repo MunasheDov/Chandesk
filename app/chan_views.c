@@ -9,8 +9,8 @@
 enum {
     VW_MIN_BTN_H = 14, VW_MIN_NAV_W = 18, VW_MIN_GAP_S = 2, VW_MIN_GAP_M = 2, VW_MIN_GAP_L = 3,
     VW_MIN_THEME_W = 64, VW_MIN_SFW_W = 28, VW_MIN_SET_W = 52, VW_MIN_ZPM_W = 16, VW_MIN_ZPCT_W = 32,
-    VW_MIN_JUMP_W = 48, VW_MIN_JUMP_DEF = 96, VW_MIN_QB_PAD = 8, VW_MIN_QB_ROOM = 24, VW_MIN_QB_CW = 4,
-    VW_MIN_QB_END = 4, VW_MIN_TAB_RES = 10, VW_MIN_TAB_MAX = 56, VW_MIN_TAB_CAP = 110,
+    VW_MIN_JUMP_W = 96, VW_MIN_JUMP_DEF = 180, VW_MIN_COPY_W = 30, VW_MIN_QB_PAD = 8, VW_MIN_QB_ROOM = 24, VW_MIN_QB_CW = 4,
+    VW_MIN_QB_END = 4, VW_MIN_TAB_RES = 10, VW_MIN_TAB_CAP = 110,
     VW_MIN_TAB_XW = 12, VW_MIN_TAB_XOFF = 14, VW_MIN_TAB_TPAD = 4, VW_MIN_TAB_W = 52,
     VW_MIN_CAT_TAB_W = 72, VW_MIN_TAB_TW_PAD = 20, VW_MIN_TAB_X_H = 10, VW_MIN_TAB_CLIP = 18,
     VW_MIN_NEW_TAB_H = 12, VW_MIN_TITLE_X = 5, VW_MIN_TB_SUB = 4, VW_MIN_FILT_W = 110,
@@ -21,21 +21,25 @@ enum {
     VW_CAT_TEASER_PX_MAX = 28, VW_CAT_IMG_MIN = 36, VW_CAT_SHADOW_A = 95, VW_CAT_BADGE_A = 195,
     VW_CAT_FLAG_A = 180, VW_CAT_FLAG_COLOR = 0x8FD3FF, VW_CAT_THUMB_GAP = 5, VW_CAT_STATS_GAP = 3,
     VW_CAT_LINE_MIN_H = 10, VW_CAT_WRAP_PAD = 6, VW_CAT_TITLE_SLICE = 36, VW_CAT_TURL_CAP = 384,
-    VW_TH_AUTO_MIN_W = 46, VW_TH_EXP_MIN_W = 68, VW_TH_COL_MIN_W = 56, VW_TH_FILT_AVAIL = 48,
+    VW_TH_EXP_MIN_W = 68, VW_TH_COL_MIN_W = 56, VW_TH_FILT_AVAIL = 48,
     VW_TH_FILT_CAP = 96, VW_TH_REPLY_IND_MIN = 12, VW_TH_REPLY_GAP_MIN = 3, VW_TH_POST_MAX_MIN = 260,
     VW_TH_OP_EDGE = 16, VW_TH_REPLY_EDGE = 18, VW_TH_UNREAD_MIN = 18, VW_TH_START_Y = 6,
     VW_TH_BOT_PAD = 32, VW_TH_JUMP_PAD = 20, VW_TH_CULL_PAD = 40, VW_TH_OP_X = 8,
     VW_ST_TRIM_MIN_W = 46, VW_ST_TRIM_MIN_H = 12, VW_CAT_THUMB_ASPECT_N = 3, VW_CAT_THUMB_ASPECT_D = 4,
     VW_DRAG_TAB_THRESH = 6, VW_TAB_DEAD_R = 220, VW_TAB_DEAD_G = 75, VW_TAB_DEAD_B = 75,
-    VW_ST_VER_MIN_W = 48, VW_TAB_IND_W = 2,
+    VW_ST_VER_MIN_W = 48, VW_TAB_IND_W = 3, VW_TAB_IND_CAP_W = 7, VW_TAB_IND_CAP_H = 3,
+    VW_TAB_DRAG_SHADOW_A = 110, VW_TAB_DRAG_GHOST_A = 235, VW_TAB_DRAG_DIM_A = 110, VW_TAB_STRIPE_H = 2,
+    VW_MIN_WIN_BTN_W = 30, VW_MIN_WIN_DRAG_W = 24, VW_MIN_WIN_ICON = 8, VW_MIN_TAB_TOP_PAD = 3,
+    VW_WIN_BTN_COUNT = 3, VW_WIN_RESTORE_OFF = 2, VW_WIN_UNFOCUSED_A = 155,
+    VW_WIN_CLOSE_HEX = 0xE81123, VW_WIN_CLOSE_FG_HEX = 0xFFFFFF,
 };
 
 static const f32 VW_PCT_SCALE = 100.0f;
 static const f64 VW_SESSION_DIRTY_SEC = 1.5;
 static const f32 VW_GAP_S_DP = 3.0f, VW_GAP_M_DP = 4.0f, VW_GAP_L_DP = 6.0f, VW_NAV_W_DP = 26.0f;
 static const f32 VW_THEME_W_DP = 104.0f, VW_SFW_W_DP = 42.0f, VW_SET_W_DP = 78.0f, VW_ZPM_W_DP = 24.0f;
-static const f32 VW_ZPCT_W_DP = 46.0f, VW_JUMP_MIN_DP = 72.0f, VW_JUMP_DEF_DP = 175.0f, VW_QB_PAD_DP = 14.0f;
-static const f32 VW_QB_ROOM_DP = 40.0f, VW_QB_END_DP = 8.0f, VW_TAB_RES_DP = 16.0f, VW_TAB_MIN_MAX_DP = 90.0f;
+static const f32 VW_ZPCT_W_DP = 46.0f, VW_JUMP_DEF_DP = 320.0f, VW_COPY_W_DP = 44.0f, VW_QB_PAD_DP = 14.0f;
+static const f32 VW_QB_ROOM_DP = 40.0f, VW_QB_END_DP = 8.0f, VW_TAB_RES_DP = 16.0f;
 static const f32 VW_TAB_CAP_DP = 200.0f, VW_TAB_XW_DP = 16.0f, VW_TAB_XOFF_DP = 20.0f, VW_TAB_TPAD_DP = 7.0f;
 static const f32 VW_TAB_MIN_W_DP = 86.0f, VW_CAT_TAB_W_DP = 118.0f, VW_TAB_TW_PAD_DP = 32.0f, VW_TAB_CLIP_DP = 26.0f;
 static const f32 VW_TITLE_X_DP = 10.0f, VW_TB_SUB_DP = 8.0f, VW_FILT_W_DP = 200.0f, VW_SORT_W_DP = 132.0f;
@@ -43,6 +47,8 @@ static const f32 VW_REF_W_DP = 68.0f, VW_CTRL_X_DP = 250.0f, VW_CTRL_MIN_X_DP = 
 static const f32 VW_TB_END_DP = 10.0f, VW_EMPTY_PAD_DP = 24.0f, VW_CNT_PAD_DP = 12.0f, VW_TH_REF_W_DP = 64.0f;
 static const f32 VW_TH_EXP_W_DP = 102.0f, VW_TH_COL_W_DP = 82.0f, VW_TH_FILT_AVAIL_DP = 70.0f, VW_TH_FILT_CAP_DP = 184.0f;
 static const f32 VW_TH_UNREAD_DP = 28.0f, VW_GAP_XS_DP = 2.0f;
+static const f32 VW_WIN_BTN_W_DP = 42.0f, VW_WIN_DRAG_MIN_DP = 40.0f, VW_WIN_ICON_DP = 10.0f;
+static const f32 VW_TAB_TOP_PAD_DP = 4.0f, VW_WIN_STROKE_BIAS = 0.25f;
 
 #include "app/chan_chrome.h"
 
@@ -89,7 +95,9 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
     i32 cx = ctrl_x;
     if (ui_textbox(&ui->f, rect_make(cx, cy, filt_w, ch), &tab->filter_box,
                    STR("Filter catalog… (Ctrl+F)"), app->focus == FOCUS_FILTER)) {
+        ca->textbox_clicked = 1;
         app->focus = FOCUS_FILTER;
+        *ui->f.needs_redraw = 1;
     }
     cx += filt_w + ui_sc(z, VW_TITLE_X_DP, VW_MIN_TITLE_X);
 
@@ -105,14 +113,14 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
     }
     cx += sort_w + gap_l;
 
-    if (ui_button(&ui->f, rect_make(cx, cy, ref_w, ch), STR("Refresh"), f12, !tab->loading, 0, 0, 0).clicked)
+    if (ui_button(&ui->f, rect_make(cx, cy, ref_w, ch), STR("Refresh"), f12, (tab->fetch_state != TAB_FETCH_LOADING), 0, 0, 0).clicked)
         tab_fetch_current(app, app->active_tab, 1);
     i32 cat_tb_right_end = cx + ref_w + ui_sc(z, VW_TB_END_DP, VW_MIN_TB_END);
 
     CatalogData *cat = app_find_catalog(app, cur_entry->board);
     if (!cat || cat->thread_count == 0) {
         Str msg = tab->error_msg[0] ? str_from_cstr(tab->error_msg)
-                                    : (tab->loading ? STR("Loading catalog…") : STR("No threads loaded"));
+                                    : ((tab->fetch_state == TAB_FETCH_LOADING) ? STR("Loading catalog…") : STR("No threads loaded"));
         draw_text(c, OS_FONT_REGULAR, f14, ui_sc(z, VW_EMPTY_PAD_DP, VW_MIN_EMPTY_PAD), ca->content_y + ui_sc(z, VW_EMPTY_PAD_DP, VW_MIN_EMPTY_PAD), msg, th->muted_text);
         ui_scrollbar(&ui->f, sbar_rect, (f32)viewport.h, (f32)viewport.h, &tab->scroll);
         return;
@@ -414,17 +422,9 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
     cx += draw_text(c, OS_FONT_REGULAR, f12, cx, t_ty12, stats, th->muted_text) + ui_sc(z, VW_CNT_PAD_DP, VW_MIN_GAP_L * 2);
 
     i32 ref_w = ui_sc(z, VW_TH_REF_W_DP, VW_MIN_REF_W);
-    if (ui_button(&ui->f, rect_make(cx, cy, ref_w, ch), STR("Refresh"), f12, !tab->loading, 0, 0, 0).clicked)
+    if (ui_button(&ui->f, rect_make(cx, cy, ref_w, ch), STR("Refresh"), f12, (tab->fetch_state != TAB_FETCH_LOADING), 0, 0, 0).clicked)
         tab_fetch_current(app, app->active_tab, 0);
     cx += ref_w + gap_m;
-    i32 auto_w = ui_sc(z, VW_REF_W_DP, VW_TH_AUTO_MIN_W);
-    if (ui_button(&ui->f, rect_make(cx, cy, auto_w, ch), STR("Auto 30s"), f12,
-                  1, tab->auto_refresh, tab->auto_refresh, 0).clicked) {
-        tab->auto_refresh = !tab->auto_refresh;
-        tab->next_auto_refresh_t = ui->now_sec + app->tw.auto_refresh_sec;
-        *ui->f.needs_redraw = 1;
-    }
-    cx += auto_w + gap_m;
     i32 exp_w = ui_sc(z, VW_TH_EXP_W_DP, VW_TH_EXP_MIN_W);
     if (ui_button(&ui->f, rect_make(cx, cy, exp_w, ch), STR("Expand Images"), f12,
                   tab->has_thread, 0, 0, 0).clicked && tab->has_thread) {
@@ -455,7 +455,9 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
         trx -= (tf_w + gap_l);
         if (ui_textbox(&ui->f, rect_make(trx, cy, tf_w, ch), &tab->filter_box,
                        STR("Filter posts… (Ctrl+F)"), app->focus == FOCUS_FILTER)) {
+            ca->textbox_clicked = 1;
             app->focus = FOCUS_FILTER;
+            *ui->f.needs_redraw = 1;
         }
     }
 
@@ -564,6 +566,14 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
         i32 py = post_y[i];
         if (py + ph < view_top - VW_TH_CULL_PAD) continue;
         if (py > view_bot + VW_TH_CULL_PAD) break;
+
+        if (py < view_bot && py + ph > view_top) {
+            if ((i32)(i + 1) > tab->read_post_count) {
+                tab->read_post_count = (i32)(i + 1);
+                *ui->f.needs_redraw = 1;
+            }
+            app_note_thread_read_post(app, cur_entry->board, cur_entry->thread_no, tab->thread.posts[i].no);
+        }
 
         i32 scr_y = viewport.y + py - view_top;
         i32 top_vis = i32_max(viewport.y, scr_y);

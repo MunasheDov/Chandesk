@@ -93,19 +93,16 @@ static inline b32 base_img_dims_valid(i32 w, i32 h) {
 
 static inline BASE_GIF_HOT void base_downscale_frame_box(const u32 *src_f, i32 sw, i32 sh,
                                                          u32 *dst_f, i32 nw, i32 nh) {
+    ArenaTemp scratch = scratch_begin(0, 0);
     f32 sx = (f32)sw / (f32)nw;
     f32 sy = (f32)sh / (f32)nh;
-    enum { LUT_MAX = 4096 };
-    i32 xs0[LUT_MAX];
-    i32 xs1[LUT_MAX];
-    b32 use_lut = (nw <= LUT_MAX);
-    if (use_lut) {
-        for (i32 x = 0; x < nw; ++x) {
-            i32 x0 = i32_clamp(0, (i32)((f32)x * sx), sw - 1);
-            i32 x1 = i32_clamp(x0 + 1, (i32)((f32)(x + 1) * sx), sw);
-            xs0[x] = x0;
-            xs1[x] = x1;
-        }
+    i32 *xs0 = arena_push_raw(scratch.arena, i32, nw);
+    i32 *xs1 = arena_push_raw(scratch.arena, i32, nw);
+    for (i32 x = 0; x < nw; ++x) {
+        i32 x0 = i32_clamp(0, (i32)((f32)x * sx), sw - 1);
+        i32 x1 = i32_clamp(x0 + 1, (i32)((f32)(x + 1) * sx), sw);
+        xs0[x] = x0;
+        xs1[x] = x1;
     }
     for (i32 y = 0; y < nh; ++y) {
         i32 sy0 = i32_clamp(0, (i32)((f32)y * sy), sh - 1);
@@ -113,8 +110,8 @@ static inline BASE_GIF_HOT void base_downscale_frame_box(const u32 *src_f, i32 s
         u32 row_cnt = (u32)(sy1 - sy0);
         u32 *drow = dst_f + (usize)y * (usize)nw;
         for (i32 x = 0; x < nw; ++x) {
-            i32 sx0 = use_lut ? xs0[x] : i32_clamp(0, (i32)((f32)x * sx), sw - 1);
-            i32 sx1 = use_lut ? xs1[x] : i32_clamp(sx0 + 1, (i32)((f32)(x + 1) * sx), sw);
+            i32 sx0 = xs0[x];
+            i32 sx1 = xs1[x];
             u32 cnt = row_cnt * (u32)(sx1 - sx0);
             u32 ra = 0, rr = 0, rg = 0, rb = 0;
             for (i32 yy = sy0; yy < sy1; ++yy) {
@@ -143,6 +140,7 @@ static inline BASE_GIF_HOT void base_downscale_frame_box(const u32 *src_f, i32 s
             }
         }
     }
+    scratch_end(scratch);
 }
 
 static inline void bmp_put16(u8 *p, u16 v) {
@@ -268,10 +266,13 @@ static inline b32 base_decode_gif(const u8 *data, isize len, i32 max_w, i32 max_
     b32 has_gct = (packed & GIF_FLAG_CT) != 0;
     i32 gct_size = has_gct ? (1 << ((packed & GIF_CT_SIZE_MASK) + 1)) : 0;
     isize pos = GIF_GCT_START;
-    u32 gct[GIF_PAL_MAX];
-    mem_zero(gct, sizeof(gct));
+    ArenaTemp scratch = scratch_begin(0, 0);
+    u32 *gct = arena_push(scratch.arena, u32, GIF_PAL_MAX);
     if (has_gct) {
-        if (pos + gct_size * GIF_RGB_BYTES > len) return 0;
+        if (pos + gct_size * GIF_RGB_BYTES > len) {
+            scratch_end(scratch);
+            return 0;
+        }
         for (i32 i = 0; i < gct_size; ++i) {
             gct[i] = GIF_ARGB_ALPHA_MASK | ((u32)data[pos] << 16) | ((u32)data[pos + 1] << 8) | (u32)data[pos + 2];
             pos += GIF_RGB_BYTES;
@@ -287,15 +288,18 @@ static inline b32 base_decode_gif(const u8 *data, isize len, i32 max_w, i32 max_
     i32 *delays = 0;
     i32 fcount = 0;
     i32 fcap = 0;
-    if (!canvas) return 0;
+    if (!canvas) {
+        scratch_end(scratch);
+        return 0;
+    }
 
     i32 delay_ms = GIF_DEF_DELAY_MS;
     i32 transp_idx = -1;
     i32 disposal = 0;
 
-    u16 prefix[GIF_LZW_TABLE_CAP];
-    u8  suffix[GIF_LZW_TABLE_CAP];
-    u8  stack[GIF_LZW_TABLE_CAP];
+    u16 *prefix = arena_push_raw(scratch.arena, u16, GIF_LZW_TABLE_CAP);
+    u8  *suffix = arena_push_raw(scratch.arena, u8, GIF_LZW_TABLE_CAP);
+    u8  *stack  = arena_push_raw(scratch.arena, u8, GIF_LZW_TABLE_CAP);
 
     while (pos < len) {
         u8 intro = data[pos++];
@@ -501,6 +505,7 @@ static inline b32 base_decode_gif(const u8 *data, isize len, i32 max_w, i32 max_
 
     os_mem_free(canvas);
     os_mem_free(prev_canvas);
+    scratch_end(scratch);
     if (fcount <= 0) {
         os_mem_free(frames);
         os_mem_free(delays);

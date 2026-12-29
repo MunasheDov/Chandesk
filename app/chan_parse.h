@@ -87,7 +87,9 @@ static inline ParsedUrl url_parse(Str raw) {
 static inline b32 is_4chan_host(Str host) {
     return str_eq_nocase(host, STR("boards.4chan.org")) ||
            str_eq_nocase(host, STR("boards.4channel.org")) ||
-           str_eq_nocase(host, STR("4chan.org"));
+           str_eq_nocase(host, STR("4chan.org")) ||
+           str_eq_nocase(host, STR("4channel.org")) ||
+           str_eq_nocase(host, STR("a.4cdn.org"));
 }
 
 static inline b32 parse_4chan_ref(Str raw, b32 allow_shorthand,
@@ -97,16 +99,35 @@ static inline b32 parse_4chan_ref(Str raw, b32 allow_shorthand,
 
     Str path = s;
     Str frag = STR_EMPTY;
+    b32 had_host = 0;
     ParsedUrl u = url_parse(s);
     if (u.has_scheme) {
         if (!is_4chan_host(u.host)) return 0;
+        had_host = 1;
         path = u.path;
         frag = u.fragment;
     } else {
-        if (!allow_shorthand && s.data[0] != '/') return 0;
+        if (allow_shorthand) {
+            while (s.len > 0 && s.data[0] == '>') s = str_slice(s, 1, s.len);
+        }
         Cut fc = str_cut(s, '#');
-        path = fc.head;
+        Str pq = fc.head;
         if (fc.ok) frag = fc.tail;
+        Cut qc = str_cut(pq, '?');
+        path = qc.head;
+
+        /* Accept scheme-less browser URLs like boards.4chan.org/g/thread/12345#p12345 */
+        Cut hc = str_cut(path, '/');
+        Str cand_host = hc.head;
+        if (str_starts_with_nocase(cand_host, STR("www."))) {
+            cand_host = str_slice(cand_host, PARSE_WWW_LEN, cand_host.len);
+        }
+        if (is_4chan_host(cand_host)) {
+            had_host = 1;
+            path = hc.ok ? hc.tail : STR_EMPTY;
+        } else if (!allow_shorthand && s.data[0] != '/') {
+            return 0;
+        }
     }
 
     while (path.len > 0 && path.data[0] == '/') path = str_slice(path, 1, path.len);
@@ -125,18 +146,33 @@ static inline b32 parse_4chan_ref(Str raw, b32 allow_shorthand,
     if (out_post) *out_post = 0;
 
     if (!c1.ok || c1.tail.len == 0) {
-        return allow_shorthand || (s.len > 0 && (u.has_scheme || s.data[s.len - 1] == '/'));
+        return allow_shorthand || (s.len > 0 && (had_host || s.data[s.len - 1] == '/'));
     }
 
     Str rest = c1.tail;
+    if (str_eq_nocase(rest, STR("catalog")) || str_eq_nocase(rest, STR("catalog.json")) ||
+        str_eq_nocase(rest, STR("archive"))) {
+        return 1;
+    }
     b32 had_thread_kw = str_starts_with_nocase(rest, STR("thread/"));
     if (had_thread_kw) rest = str_slice(rest, PARSE_THREAD_KW_LEN, rest.len);
-    else if (!allow_shorthand) return 0;
+    else if (!allow_shorthand) {
+        i64 page_no = 0;
+        if (had_host && str_parse_i64(rest, &page_no) && page_no >= 1 && page_no <= PARSE_DEC_BASE) return 1;
+        return 0;
+    }
 
     Cut c_slug = str_cut(rest, '/');
+    Str id_tok = c_slug.head;
+    if (str_ends_with_nocase(id_tok, STR(".json"))) {
+        id_tok = str_slice(id_tok, 0, id_tok.len - PARSE_URL_SCAN_TAIL);
+    }
     i64 th_no = 0;
-    if (!str_parse_i64(c_slug.head, &th_no) || th_no <= 0) {
+    if (!str_parse_i64(id_tok, &th_no) || th_no <= 0) {
         return allow_shorthand;
+    }
+    if (!had_thread_kw && had_host && th_no <= PARSE_DEC_BASE) {
+        return 1;
     }
     if (out_thread) *out_thread = th_no;
     i64 pno = th_no;

@@ -28,6 +28,7 @@
 #include "app/chan_version.h"
 
 #ifndef _WIN32
+#include <dirent.h>
 #include <sys/stat.h>
 #endif
 
@@ -101,6 +102,171 @@ static const char *pick_cc(TargetOS os) {
 #endif
 }
 
+static const char *pick_windres(void) {
+#ifdef _WIN32
+    const char *env = getenv("WINDRES");
+    return (env && env[0]) ? env : "windres";
+#else
+    const char *env = getenv("WIN_RC");
+    return (env && env[0]) ? env : "x86_64-w64-mingw32-windres";
+#endif
+}
+
+static const char *pick_win_ar(void) {
+#ifdef _WIN32
+    const char *env = getenv("AR");
+    return (env && env[0]) ? env : "ar";
+#else
+    const char *env = getenv("WIN_AR");
+    return (env && env[0]) ? env : "x86_64-w64-mingw32-ar";
+#endif
+}
+
+typedef struct {
+    char  **items;
+    isize   count;
+    isize   cap;
+} PathList;
+
+static void path_list_push(PathList *pl, const char *p) {
+    if (pl->count >= pl->cap) {
+        isize ncap = pl->cap > 0 ? pl->cap * 2 : 64;
+        pl->items = (char **)nob_xrealloc(pl->items, (usize)ncap * sizeof(char *));
+        pl->cap = ncap;
+    }
+    isize len = cstr_len(p);
+    char *cp = (char *)nob_xrealloc(0, (usize)len + 1);
+    mem_copy(cp, p, (usize)len + 1);
+    pl->items[pl->count++] = cp;
+}
+
+static void path_list_free(PathList *pl) {
+    for (isize i = 0; i < pl->count; ++i) free(pl->items[i]);
+    free(pl->items);
+    pl->items = 0;
+    pl->count = 0;
+    pl->cap = 0;
+}
+
+static void collect_c_files_rec(const char *dir, PathList *out) {
+#ifdef _WIN32
+    char pat[512];
+    cstr_fmt(pat, (isize)sizeof(pat), "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (cstr_eq(fd.cFileName, ".") || cstr_eq(fd.cFileName, "..")) continue;
+        char full[512];
+        cstr_fmt(full, (isize)sizeof(full), "%s/%s", dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            collect_c_files_rec(full, out);
+        } else if (str_ends_with_nocase(str_from_cstr(fd.cFileName), STR(".c"))) {
+            path_list_push(out, full);
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *de = 0;
+    while ((de = readdir(d)) != 0) {
+        if (cstr_eq(de->d_name, ".") || cstr_eq(de->d_name, "..")) continue;
+        char full[512];
+        cstr_fmt(full, (isize)sizeof(full), "%s/%s", dir, de->d_name);
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            collect_c_files_rec(full, out);
+        } else if (str_ends_with_nocase(str_from_cstr(de->d_name), STR(".c"))) {
+            path_list_push(out, full);
+        }
+    }
+    closedir(d);
+#endif
+}
+
+static const char *kWinWebmLib = "build/win-webm/libwebm_codecs.a";
+
+static b32 build_win_webm_archive(i32 jobs) {
+    const char *dir = "build/win-webm";
+    if (!nob_mkdir_p(dir)) return 0;
+
+    const char *cc = pick_cc(TARGET_WIN32);
+    const char *stamp = "build/win-webm/.flags";
+    char sig[256];
+    cstr_fmt(sig, (isize)sizeof(sig), "cc=%s webm=v1-o2", cc);
+    nob_sync_flags_stamp(stamp, sig);
+
+    PathList srcs = {0};
+    path_list_push(&srcs, "third_party/win32_crt_shims.c");
+    path_list_push(&srcs, "third_party/nestegg/src/nestegg.c");
+    path_list_push(&srcs, "third_party/stb/stb_vorbis.c");
+    collect_c_files_rec("third_party/opus", &srcs);
+    collect_c_files_rec("third_party/libvpx", &srcs);
+
+    PathList objs = {0};
+    NobPool pool;
+    nob_pool_init(&pool, jobs);
+    b32 any_rebuilt = 0;
+
+    for (isize i = 0; i < srcs.count; ++i) {
+        const char *s = srcs.items[i];
+        char obj[512];
+        cstr_fmt(obj, (isize)sizeof(obj), "%s/w_%03lld.o", dir, (i64)i);
+        path_list_push(&objs, obj);
+        const char *deps[] = { s, stamp };
+        if (!nob_needs_rebuild(obj, deps, countof(deps))) continue;
+        any_rebuilt = 1;
+
+        NobCmd cmd = {0};
+        nob_cmd_push(&cmd, cc);
+        nob_cmd_add(&cmd,
+            "-std=c99", "-O2", "-DNDEBUG", "-w",
+            "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
+            "-ffunction-sections", "-fdata-sections"
+        );
+        if (cstr_starts_with(s, "third_party/nestegg/")) {
+            nob_cmd_add(&cmd, "-Ithird_party/nestegg/include");
+        } else if (cstr_starts_with(s, "third_party/stb/")) {
+            nob_cmd_add(&cmd, "-DSTB_VORBIS_NO_STDIO", "-DSTB_VORBIS_NO_INTEGER_CONVERSION");
+        } else if (cstr_starts_with(s, "third_party/opus/")) {
+            nob_cmd_add(&cmd,
+                "-DOPUS_BUILD", "-DFIXED_POINT=1", "-DDISABLE_FLOAT_API", "-DVAR_ARRAYS",
+                "-DHAVE_LRINTF", "-DHAVE_LRINT",
+                "-Ithird_party/opus/include", "-Ithird_party/opus/celt",
+                "-Ithird_party/opus/silk", "-Ithird_party/opus/silk/fixed", "-Ithird_party/opus/src"
+            );
+        } else if (cstr_starts_with(s, "third_party/libvpx/")) {
+            nob_cmd_add(&cmd, "-D_CRTIMP=", "-Ithird_party/libvpx/config", "-Ithird_party/libvpx");
+        }
+        nob_cmd_add(&cmd, "-c", s, "-o", obj);
+        nob_pool_submit(&pool, &cmd, 0);
+        nob_cmd_free(&cmd);
+    }
+    if (!nob_pool_finish(&pool)) {
+        path_list_free(&srcs);
+        path_list_free(&objs);
+        return 0;
+    }
+
+    b32 need_ar = any_rebuilt || (nob_mtime_ns(kWinWebmLib) == 0);
+    if (!need_ar && nob_needs_rebuild(kWinWebmLib, (const char *const *)objs.items, objs.count)) {
+        need_ar = 1;
+    }
+    b32 ok = 1;
+    if (need_ar) {
+        NobCmd ar = {0};
+        nob_cmd_add(&ar, pick_win_ar(), "rcs", kWinWebmLib);
+        for (isize i = 0; i < objs.count; ++i) nob_cmd_push(&ar, objs.items[i]);
+        ok = nob_run_sync(&ar, "[AR] build/win-webm/libwebm_codecs.a");
+        nob_cmd_free(&ar);
+    }
+    path_list_free(&srcs);
+    path_list_free(&objs);
+    return ok;
+}
+
 static void append_common_cc_flags(NobCmd *cmd, TargetOS os, BuildCfg cfg, b32 is_linux_os) {
     nob_cmd_add(cmd,
         "-std=c11",
@@ -117,7 +283,8 @@ static void append_common_cc_flags(NobCmd *cmd, TargetOS os, BuildCfg cfg, b32 i
     if (os == TARGET_WIN32) {
         nob_cmd_add(cmd,
             "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601", "-DCOBJMACROS",
-            "-mno-stack-arg-probe", "-fno-stack-protector"
+            "-Ithird_party/libvpx/config", "-Ithird_party/libvpx", "-Ithird_party/opus/include",
+            "-fno-stack-protector", "-Wstack-usage=4096"
         );
     }
     if (cfg == CFG_DEBUG) {
@@ -189,6 +356,34 @@ static b32 run_codegen(void) {
     if (nob_needs_rebuild("gen/tweaks.h", tw_deps, countof(tw_deps))) {
         NobCmd run = {0};
         nob_cmd_add(&run, tw_bin, "app/tweaks.def", "gen/tweaks.h");
+        b32 ok = nob_run_sync(&run, 0);
+        nob_cmd_free(&run);
+        if (!ok) return 0;
+    }
+#ifdef _WIN32
+    const char *ic_bin = "bin/gen_icon.exe";
+#else
+    const char *ic_bin = "bin/gen_icon";
+#endif
+    const char *ic_tool_deps[] = { "tools/gen_icon.c", "base/nob.h", "base/base.h", "base/base_str.h" };
+    if (nob_needs_rebuild(ic_bin, ic_tool_deps, countof(ic_tool_deps))) {
+        NobCmd cmd = {0};
+        nob_cmd_push(&cmd, cc);
+        nob_cmd_add(&cmd, "-std=c11", "-O2", "-Wall", "-Wextra", "-I.", "tools/gen_icon.c");
+#ifndef _WIN32
+        nob_cmd_push(&cmd, "-lm");
+#endif
+        nob_cmd_add(&cmd, "-o", ic_bin);
+        b32 ok = nob_run_sync(&cmd, "[CC] bin/gen_icon");
+        nob_cmd_free(&cmd);
+        if (!ok) return 0;
+    }
+    const char *ic_deps[] = { "tools/gen_icon.c", ic_bin };
+    if (nob_needs_rebuild("assets/chandesk.ico", ic_deps, countof(ic_deps)) ||
+        nob_needs_rebuild("assets/chandesk.png", ic_deps, countof(ic_deps)) ||
+        nob_needs_rebuild("gen/icon_data.h", ic_deps, countof(ic_deps))) {
+        NobCmd run = {0};
+        nob_cmd_push(&run, ic_bin);
         b32 ok = nob_run_sync(&run, 0);
         nob_cmd_free(&run);
         if (!ok) return 0;
@@ -400,11 +595,28 @@ static b32 build_target(TargetOS os, BuildCfg cfg, b32 build_app, b32 build_test
     if (!nob_pool_finish(&pool)) return 0;
 
     if (build_app) {
+        char res_obj[512];
+        res_obj[0] = 0;
+        if (os == TARGET_WIN32) {
+            if (!build_win_webm_archive(jobs)) return 0;
+            cstr_fmt(res_obj, (isize)sizeof(res_obj), "%s/chandesk_res.o", obj_dir);
+            const char *rc_deps[] = { "assets/chandesk.rc", "assets/chandesk.ico", "app/chan_version.h" };
+            if (nob_needs_rebuild(res_obj, rc_deps, countof(rc_deps))) {
+                NobCmd rcmd = {0};
+                nob_cmd_push(&rcmd, pick_windres());
+                nob_cmd_add(&rcmd, "-I.", "-Iassets", "-O", "coff", "-i", "assets/chandesk.rc", "-o", res_obj);
+                b32 ok = nob_run_sync(&rcmd, "[RC] assets/chandesk.rc");
+                nob_cmd_free(&rcmd);
+                if (!ok) return 0;
+            }
+        }
         const char *out_bin = (os == TARGET_WIN32) ? "bin/chandesk.exe" : "bin/chandesk";
         const char *link_in[32];
         isize n_in = 0;
         for (isize i = 0; i < n_core; ++i) link_in[n_in++] = obj_bufs[i];
         for (isize i = 0; i < app_extra_cnt; ++i) link_in[n_in++] = obj_bufs[app_extra_start + i];
+        if (os == TARGET_WIN32) link_in[n_in++] = kWinWebmLib;
+        if (res_obj[0]) link_in[n_in++] = res_obj;
         link_in[n_in++] = stamp_path;
         link_in[n_in++] = bin_stamp;
         if (!link_binary(cc, os, cfg, out_bin, link_in, n_in, 1)) return 0;
@@ -475,12 +687,17 @@ static b32 run_dist(i32 jobs) {
         if (!nob_copy_file(src, dst_lin, 0) || !nob_copy_file(src, dst_win, 0)) return 0;
     }
 
+    if (!nob_copy_file("assets/chandesk.png", "dist/chandesk-linux/chandesk.png", 0)) {
+        return 0;
+    }
+
     static const char kDesktop[] =
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Name=ChanDesk\n"
         "Comment=Native C11 4chan Desktop Client\n"
         "Exec=./chandesk\n"
+        "Icon=chandesk.png\n"
         "Terminal=false\n"
         "Categories=Network;\n";
     if (!nob_write_file("dist/chandesk-linux/chandesk.desktop",
@@ -542,16 +759,19 @@ static b32 run_kit_check(b32 also_win) {
         if (!ok) return 0;
     }
     if (also_win) {
+        if (!build_win_webm_archive(0)) return 0;
         NobCmd cmd = {0};
         nob_cmd_push(&cmd, pick_cc(TARGET_WIN32));
         nob_cmd_add(&cmd,
             "-std=c11", "-Os", "-Wall", "-Wextra",
             "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-missing-field-initializers",
             "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601", "-DCOBJMACROS",
-            "-mno-stack-arg-probe", "-fno-stack-protector",
+            "-Ithird_party/libvpx/config", "-Ithird_party/libvpx", "-Ithird_party/opus/include",
+            "-fno-stack-protector", "-Wstack-usage=4096",
             "-I.", "examples/hello_kit.c"
         );
         for (isize i = 0; i < countof(kWinOsSrcs); ++i) nob_cmd_push(&cmd, kWinOsSrcs[i]);
+        nob_cmd_push(&cmd, kWinWebmLib);
         nob_cmd_add(&cmd,
             "-nostdlib", "-mwindows", "-Wl,-e,WinMainCRTStartup",
             "-Wl,--subsystem,windows:6.1",

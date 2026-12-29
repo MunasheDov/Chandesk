@@ -20,7 +20,7 @@ typedef struct {
     Rect boards_btn;
     Rect sort_btn;
     b32  clicked_chrome_toggle;
-    b32  jump_clicked;
+    b32  textbox_clicked;
     b32  hit_quote;
     b32  hit_media;
     b32  hit_tooltip;
@@ -92,7 +92,8 @@ b32  app_reload_config_if_changed(AppState *app, f64 now_sec);
 
 /* ---- app/chan_nav.c ---- */
 void app_set_status(AppState *app, const char *fmt, ...) BASE_PRINTF(2, 3);
-void hover_media_stop(AppState *app);
+void           hover_media_stop(AppState *app);
+OS_VideoHandle hover_media_take_video(AppState *app, u64 media_hash);
 void app_close_embed(AppState *app, BrowserTab *tab, EmbeddedLink *el);
 void tab_collapse_all_embeds(AppState *app, BrowserTab *tab);
 void tab_collapse_all_media(AppState *app, BrowserTab *tab);
@@ -103,10 +104,22 @@ void app_open_media_context_menu(AppState *app, i32 x, i32 y, Str copy_img_url, 
 void app_open_thread_context_menu(AppState *app, i32 x, i32 y, const char *board, i64 thread_no,
                                   Str copy_img_url, Str save_url, Str filename,
                                   b32 can_copy_image, b32 is_gif);
+void app_open_link_context_menu(AppState *app, i32 x, i32 y, Str link_url, const char *board,
+                                i64 thread_no, i64 post_no, b32 can_open_new_tab, b32 is_post_link);
+void app_open_addr_context_menu(AppState *app, i32 x, i32 y);
+b32  chan_post_link_ctx_if_rclick(AppState *app, const BrowserTab *tab, const OS_Input *inp,
+                                  i64 post_no, b32 can_new_tab, b32 *out_opened_ctx, b32 *out_needs_redraw);
+b32  chan_tok_link_ctx_if_rclick(AppState *app, const OS_Input *inp, const CommentToken *tok,
+                                 b32 *out_opened_ctx, b32 *out_needs_redraw);
+void app_format_entry_url(const HistoryEntry *e, char *dst, isize cap);
+void app_sync_address_bar(AppState *app);
 b32  app_is_thread_hidden(const AppState *app, const char *board, i64 thread_no);
 void app_hide_thread(AppState *app, const char *board, i64 thread_no);
 void app_unhide_all_threads(AppState *app, const char *board_opt);
 i32  app_count_hidden_on_board(const AppState *app, const char *board);
+i64  app_find_thread_read_mark(const AppState *app, const char *board, i64 thread_no);
+void app_note_thread_read_post(AppState *app, const char *board, i64 thread_no, i64 post_no);
+void app_apply_thread_read_mark(AppState *app, BrowserTab *tab, const char *board, i64 thread_no);
 void app_reorder_tab(AppState *app, i32 from_idx, i32 to_idx);
 b32  chan_ctx_menu_if_rclick(AppState *app, const OS_Input *inp, Str copy_img_url, Str link_url,
                              Str save_url, Str filename, b32 can_copy_image, b32 is_gif,
@@ -128,6 +141,7 @@ void app_set_volume(AppState *app, f32 vol);
 b32  app_poll_http(AppState *app, f64 now_sec);
 void app_handle_jump_submit(AppState *app);
 void app_note_hover_prefetch(AppState *app, const char *board, i64 thread_no, f64 now_sec);
+void app_clear_hover_prefetch(AppState *app);
 void app_tick_background_tasks(AppState *app, f64 now_sec);
 void app_schedule_mem_trim(AppState *app, f64 delay_sec);
 void app_evict_unused_catalogs(AppState *app, f64 now_sec, f64 max_age_sec);

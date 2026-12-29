@@ -38,6 +38,19 @@ enum {
     CLIP_FMT_COUNT = 4,
 };
 
+typedef u8 X11ClipMode;
+enum {
+    X11_CLIP_NONE  = 0,
+    X11_CLIP_TEXT  = 1,
+    X11_CLIP_MEDIA = 2,
+};
+
+typedef u8 X11IncrState;
+enum {
+    X11_INCR_IDLE    = 0,
+    X11_INCR_SENDING = 1,
+};
+
 typedef struct {
     u8   *data;
     isize len;
@@ -65,9 +78,13 @@ static struct {
     Atom            atom_utf8, atom_text_plain_utf8, atom_targets, atom_timestamp, atom_incr;
     Atom            atom_image_png, atom_image_bmp, atom_image_xbmp, atom_image_msbmp;
     Atom            atom_image_gif, atom_image_jpeg, atom_image_jpg, atom_prop;
-    Atom            atom_net_wm_state, atom_net_wm_state_hidden;
+    Atom            atom_net_wm_state, atom_net_wm_state_hidden, atom_net_wm_icon;
+    Atom            atom_net_wm_max_h, atom_net_wm_max_v, atom_net_wm_fs, atom_net_frame_ext;
+    Atom            atom_motif_wm_hints, atom_net_wm_moveresize;
 
     Cursor          cursors[X11_CURSOR_COUNT];
+    Cursor          resize_cursors[X11_RESIZE_DIR_COUNT];
+    i32             resize_cursor_dir;
     OS_Cursor       cur_cursor;
     char            pending_title[X11_TITLE_CAP];
 
@@ -84,19 +101,24 @@ static struct {
     i32             fb_w;
     i32             fb_h;
 
-    int             wake_pipe[2];
-    b32             running, focused, mouse_in_window, mapped, minimized, occluded, exposed;
-    f32             refresh_hz;
+    int                wake_pipe[2];
+    b32                running, focused, mouse_in_window, mapped, minimized, occluded, exposed;
+    b32                maximized, fullscreen, custom_chrome;
+    i32                cap_x, cap_y, cap_w, cap_h;
+    Time               last_cap_click_time;
+    i32                last_cap_click_x, last_cap_click_y;
+    OS_WindowPlacement normal_geom;
+    f32                refresh_hz;
     f64             last_hz_query_t;
 
-    i32             clip_mode; /* 0=none, 1=text, 2=media */
+    X11ClipMode     clip_mode;
     Time            last_event_time;
     Time            clip_time;
     char           *clip_owned;
     isize           clip_owned_len;
     ClipBlob        clip[CLIP_FMT_COUNT];
 
-    b32             incr_active;
+    X11IncrState    incr_state;
     Window          incr_requestor;
     Atom            incr_property;
     Atom            incr_target;
@@ -106,7 +128,12 @@ static struct {
     isize           incr_chunk_size;
 } g_win = {
     .wake_pipe = { -1, -1 },
+    .resize_cursor_dir = IDX_NONE,
 };
+
+static OS_WindowPlacement g_init_placement = {0};
+static b32                g_has_init_placement = 0;
+static b32                g_want_custom_chrome = 0;
 
 static pthread_mutex_t g_clip_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
@@ -357,6 +384,103 @@ static void x11_ensure_xim(void) {
     }
 }
 
+static void x11_sync_wm_state(void) {
+    if (!g_win.dpy || !g_win.win) return;
+    b32 hid = 0;
+    b32 maxd = 0;
+    b32 fs = 0;
+    x11_query_wm_state(g_win.dpy, g_win.win, g_win.atom_net_wm_state,
+                       g_win.atom_net_wm_state_hidden, g_win.atom_net_wm_max_h,
+                       g_win.atom_net_wm_max_v, g_win.atom_net_wm_fs,
+                       &hid, &maxd, &fs);
+    if ((g_win.minimized && !hid) || g_win.maximized != maxd || g_win.fullscreen != fs) {
+        g_win.exposed = 1;
+    }
+    g_win.minimized = hid;
+    g_win.maximized = maxd;
+    g_win.fullscreen = fs;
+}
+
+static void x11_capture_normal_geom(void) {
+    if (!g_win.dpy || !g_win.win || !g_win.mapped ||
+        g_win.maximized || g_win.fullscreen || g_win.minimized ||
+        g_win.fb_w <= 0 || g_win.fb_h <= 0) {
+        return;
+    }
+    i32 nx = g_win.normal_geom.x;
+    i32 ny = g_win.normal_geom.y;
+    b32 got_pos = g_win.normal_geom.has_pos;
+    if (g_x11.translate_coords) {
+        int rx = 0;
+        int ry = 0;
+        Window child = None;
+        if (g_x11.translate_coords(g_win.dpy, g_win.win, RootWindow(g_win.dpy, g_win.screen),
+                                   0, 0, &rx, &ry, &child)) {
+            i32 fl = 0;
+            i32 ft = 0;
+            x11_query_frame_extents(g_win.dpy, g_win.win, g_win.atom_net_frame_ext, &fl, &ft);
+            nx = (i32)rx - fl;
+            ny = (i32)ry - ft;
+            got_pos = 1;
+        }
+    }
+    if (nx != g_win.normal_geom.x || ny != g_win.normal_geom.y ||
+        g_win.fb_w != g_win.normal_geom.w || g_win.fb_h != g_win.normal_geom.h ||
+        got_pos != g_win.normal_geom.has_pos) {
+        g_win.normal_geom.x = nx;
+        g_win.normal_geom.y = ny;
+        g_win.normal_geom.w = g_win.fb_w;
+        g_win.normal_geom.h = g_win.fb_h;
+        g_win.normal_geom.has_pos = got_pos;
+        g_win.exposed = 1;
+    }
+}
+
+void os_window_set_initial_placement(const OS_WindowPlacement *placement) {
+    if (placement) {
+        g_init_placement = *placement;
+        g_has_init_placement = 1;
+    } else {
+        mem_zero(&g_init_placement, sizeof(g_init_placement));
+        g_has_init_placement = 0;
+    }
+}
+
+b32 os_window_get_placement(OS_WindowPlacement *out) {
+    if (!out || !g_win.dpy || !g_win.win) return 0;
+    x11_sync_wm_state();
+    x11_capture_normal_geom();
+    *out = g_win.normal_geom;
+    out->maximized = g_win.maximized ? 1 : 0;
+    return (out->w > 0 && out->h > 0) ? 1 : 0;
+}
+
+void os_window_toggle_fullscreen(void) {
+    if (!g_win.dpy || !g_win.win ||
+        g_win.atom_net_wm_state == None || g_win.atom_net_wm_fs == None) {
+        return;
+    }
+    x11_capture_normal_geom();
+    XEvent ev = {0};
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = g_win.win;
+    ev.xclient.message_type = g_win.atom_net_wm_state;
+    ev.xclient.format = X11_PROP_FMT_32;
+    ev.xclient.data.l[0] = X11_EWMH_STATE_TOGGLE;
+    ev.xclient.data.l[1] = (long)g_win.atom_net_wm_fs;
+    ev.xclient.data.l[2] = 0;
+    ev.xclient.data.l[X11_EWMH_IDX_SRC] = X11_EWMH_SRC_APP;
+    g_x11.send_event(g_win.dpy, RootWindow(g_win.dpy, g_win.screen), False,
+                     SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    g_x11.flush(g_win.dpy);
+}
+
+b32 os_window_is_fullscreen(void) {
+    return g_win.fullscreen ? 1 : 0;
+}
+
+#include "platform/os_linux_chrome.h"
+
 b32 os_window_init(i32 w, i32 h, const char *title) {
     PROF_BEGIN("x11_dlopen_dpy");
     b32 syms_ok = x11_load_symbols();
@@ -369,8 +493,16 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     g_win.screen = DefaultScreen(g_win.dpy);
     Window root = RootWindow(g_win.dpy, g_win.screen);
 
+    i32 req_w = i32_max(X11_WIN_MIN_W, w);
+    i32 req_h = i32_max(X11_WIN_MIN_H, h);
+    b32 use_pos = (g_has_init_placement && g_init_placement.has_pos) ? 1 : 0;
+    i32 req_x = use_pos ? g_init_placement.x : 0;
+    i32 req_y = use_pos ? g_init_placement.y : 0;
+    b32 want_max = (g_has_init_placement && g_init_placement.maximized) ? 1 : 0;
+
     PROF_BEGIN("x11_create_atoms");
-    g_win.win = g_x11.create_simple_window(g_win.dpy, root, 0, 0, (unsigned int)i32_max(X11_WIN_MIN_W, w), (unsigned int)i32_max(X11_WIN_MIN_H, h), 0, 0, X11_WIN_BG_COLOR);
+    g_win.win = g_x11.create_simple_window(g_win.dpy, root, (int)req_x, (int)req_y,
+                                           (unsigned int)req_w, (unsigned int)req_h, 0, 0, X11_WIN_BG_COLOR);
     if (g_x11.change_window_attributes) {
         XSetWindowAttributes swa = {0};
         swa.background_pixmap = None;
@@ -386,7 +518,10 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
         "WM_DELETE_WINDOW", "_NET_WM_NAME", "_NET_WM_ICON_NAME", "CLIPBOARD", "UTF8_STRING",
         "text/plain;charset=utf-8", "TARGETS", "TIMESTAMP", "INCR", "image/png", "image/bmp",
         "image/x-bmp", "image/x-MS-bmp", "image/gif", "image/jpeg", "image/jpg", "OS_CLIP_PROP",
-        "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN",
+        "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN", "_NET_WM_ICON",
+        "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_MAXIMIZED_VERT",
+        "_NET_WM_STATE_FULLSCREEN", "_NET_FRAME_EXTENTS",
+        "_MOTIF_WM_HINTS", "_NET_WM_MOVERESIZE",
     };
     Atom atoms[X11_ATOM_COUNT] = {0};
     if (g_x11.intern_atoms) {
@@ -415,6 +550,13 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     g_win.atom_prop                = atoms[X11_ATOM_PROP];
     g_win.atom_net_wm_state        = atoms[X11_ATOM_NET_WM_STATE];
     g_win.atom_net_wm_state_hidden = atoms[X11_ATOM_NET_WM_STATE_HID];
+    g_win.atom_net_wm_icon         = atoms[X11_ATOM_NET_WM_ICON];
+    g_win.atom_net_wm_max_h        = atoms[X11_ATOM_NET_WM_MAX_H];
+    g_win.atom_net_wm_max_v        = atoms[X11_ATOM_NET_WM_MAX_V];
+    g_win.atom_net_wm_fs           = atoms[X11_ATOM_NET_WM_FS];
+    g_win.atom_net_frame_ext       = atoms[X11_ATOM_NET_FRAME_EXT];
+    g_win.atom_motif_wm_hints      = atoms[X11_ATOM_MOTIF_WM_HINTS];
+    g_win.atom_net_wm_moveresize   = atoms[X11_ATOM_NET_WM_MOVERESIZE];
     g_x11.set_wm_protocols(g_win.dpy, g_win.win, &g_win.wm_delete, 1);
 
     x11_set_wm_class(title);
@@ -452,7 +594,33 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     signal(SIGINT, x11_handle_term_signal);
     signal(SIGTERM, x11_handle_term_signal);
     os_set_window_title(g_win.pending_title[0] ? g_win.pending_title : (title ? title : "App"));
+    g_win.normal_geom = (OS_WindowPlacement){ req_x, req_y, req_w, req_h, use_pos, want_max };
+    g_win.maximized = want_max;
+    g_win.fullscreen = 0;
+    g_win.custom_chrome = g_want_custom_chrome ? 1 : 0;
+    g_win.resize_cursor_dir = IDX_NONE;
+    if (g_win.custom_chrome) x11_apply_motif_borderless();
+    if (use_pos && g_x11.set_wm_normal_hints) {
+        XSizeHints hints = {0};
+        hints.flags = USPosition | PPosition | USSize | PSize | PWinGravity;
+        hints.x = (int)req_x;
+        hints.y = (int)req_y;
+        hints.width = (int)req_w;
+        hints.height = (int)req_h;
+        hints.win_gravity = NorthWestGravity;
+        g_x11.set_wm_normal_hints(g_win.dpy, g_win.win, &hints);
+    }
+    if (want_max && g_win.atom_net_wm_state != None &&
+        g_win.atom_net_wm_max_h != None && g_win.atom_net_wm_max_v != None) {
+        Atom init_states[2] = { g_win.atom_net_wm_max_h, g_win.atom_net_wm_max_v };
+        g_x11.change_property(g_win.dpy, g_win.win, g_win.atom_net_wm_state, XA_ATOM, X11_PROP_FMT_32,
+                              PropModeReplace, (const unsigned char *)init_states, 2);
+    }
     g_x11.map_window(g_win.dpy, g_win.win);
+    if (use_pos && !want_max && g_x11.move_resize_window) {
+        g_x11.move_resize_window(g_win.dpy, g_win.win, (int)req_x, (int)req_y,
+                                 (unsigned int)req_w, (unsigned int)req_h);
+    }
     g_x11.flush(g_win.dpy);
     g_win.running = 1;
     g_win.focused = 1;
@@ -480,6 +648,10 @@ void os_window_shutdown(void) {
             if (g_win.cursors[i]) g_x11.free_cursor(g_win.dpy, g_win.cursors[i]);
             g_win.cursors[i] = 0;
         }
+        for (i32 i = 0; i < X11_RESIZE_DIR_COUNT; ++i) {
+            if (g_win.resize_cursors[i]) g_x11.free_cursor(g_win.dpy, g_win.resize_cursors[i]);
+            g_win.resize_cursors[i] = 0;
+        }
         if (g_win.use_dbe && g_win.dbe_back && g_x11.dbe_dealloc) {
             g_x11.dbe_dealloc(g_win.dpy, g_win.dbe_back);
         }
@@ -499,7 +671,7 @@ void os_window_shutdown(void) {
     x11_clipboard_free_owned();
     os_mem_free(g_win.incr_data);
     g_win.incr_data = 0;
-    g_win.incr_active = 0;
+    g_win.incr_state = X11_INCR_IDLE;
     x11_clipboard_clear_pending();
     g_win.running = 0;
 }
@@ -558,6 +730,30 @@ void os_set_window_title(const char *title) {
     g_x11.flush(g_win.dpy);
 }
 
+void os_set_window_icon(const OS_IconImage *icons, isize count) {
+    if (!g_win.dpy || !g_win.win || g_win.atom_net_wm_icon == None || !icons || count <= 0) return;
+    usize total = 0u;
+    for (isize i = 0; i < count; ++i) {
+        if (!icons[i].argb || icons[i].w <= 0 || icons[i].h <= 0) continue;
+        total += 2u + (usize)icons[i].w * (usize)icons[i].h;
+    }
+    if (total == 0u) return;
+    unsigned long *prop = (unsigned long *)os_mem_alloc(total * sizeof(unsigned long));
+    if (!prop) return;
+    usize pos = 0u;
+    for (isize i = 0; i < count; ++i) {
+        if (!icons[i].argb || icons[i].w <= 0 || icons[i].h <= 0) continue;
+        usize npix = (usize)icons[i].w * (usize)icons[i].h;
+        prop[pos++] = (unsigned long)(u32)icons[i].w;
+        prop[pos++] = (unsigned long)(u32)icons[i].h;
+        for (usize p = 0; p < npix; ++p) prop[pos++] = (unsigned long)icons[i].argb[p];
+    }
+    g_x11.change_property(g_win.dpy, g_win.win, g_win.atom_net_wm_icon, XA_CARDINAL, X11_PROP_FMT_32,
+                          PropModeReplace, (const unsigned char *)prop, (int)pos);
+    g_x11.flush(g_win.dpy);
+    os_mem_free(prop);
+}
+
 void os_set_cursor(OS_Cursor cursor) {
     if (!g_win.dpy || !g_win.win || cursor > OS_CURSOR_IBEAM || cursor == g_win.cur_cursor) return;
     if (!g_win.cursors[cursor]) {
@@ -565,7 +761,9 @@ void os_set_cursor(OS_Cursor cursor) {
         g_win.cursors[cursor] = g_x11.create_font_cursor(g_win.dpy, shape);
     }
     g_win.cur_cursor = cursor;
-    g_x11.define_cursor(g_win.dpy, g_win.win, g_win.cursors[cursor]);
+    if (g_win.resize_cursor_dir < 0) {
+        g_x11.define_cursor(g_win.dpy, g_win.win, g_win.cursors[cursor]);
+    }
 }
 
 void os_window_wait_event(i32 timeout_ms) {
@@ -652,6 +850,8 @@ void os_window_poll(OS_Input *inp) {
                     x11_fb_ensure(ev.xconfigure.width, ev.xconfigure.height);
                     g_win.exposed = 1;
                 }
+                x11_sync_wm_state();
+                x11_capture_normal_geom();
                 if (os_now_sec() - g_win.last_hz_query_t >= 0.5) {
                     g_win.refresh_hz = x11_query_refresh_hz(g_win.dpy, RootWindow(g_win.dpy, g_win.screen), g_win.win, g_win.fb_w, g_win.fb_h);
                     g_win.last_hz_query_t = os_now_sec();
@@ -665,6 +865,7 @@ void os_window_poll(OS_Input *inp) {
                 inp->mouse_y = ev.xmotion.y;
                 inp->mods = x11_mods(ev.xmotion.state);
                 g_win.mouse_in_window = 1;
+                if (g_win.custom_chrome) x11_chrome_update_cursor(ev.xmotion.x, ev.xmotion.y);
                 break;
             case EnterNotify:
                 inp->mouse_x = ev.xcrossing.x;
@@ -687,6 +888,7 @@ void os_window_poll(OS_Input *inp) {
                 inp->mouse_x = ev.xbutton.x;
                 inp->mouse_y = ev.xbutton.y;
                 inp->mods = x11_mods(ev.xbutton.state);
+                if (x11_chrome_handle_button_press(&ev.xbutton)) break;
                 unsigned int b = ev.xbutton.button;
                 i32 mb = x11_map_button(b);
                 if (mb >= 0) {
@@ -758,11 +960,9 @@ void os_window_poll(OS_Input *inp) {
                 break;
             case PropertyNotify:
                 if (ev.xproperty.window == g_win.win && ev.xproperty.atom == g_win.atom_net_wm_state) {
-                    b32 h = x11_is_wm_state_hidden(g_win.dpy, g_win.win, g_win.atom_net_wm_state, g_win.atom_net_wm_state_hidden);
-                    if (g_win.minimized && !h) g_win.exposed = 1;
-                    g_win.minimized = h;
+                    x11_sync_wm_state();
                 }
-                if (g_win.incr_active && ev.xproperty.window == g_win.incr_requestor &&
+                if (g_win.incr_state == X11_INCR_SENDING && ev.xproperty.window == g_win.incr_requestor &&
                     ev.xproperty.atom == g_win.incr_property &&
                     ev.xproperty.state == PropertyDelete) {
                     isize rem = g_win.incr_len - g_win.incr_offset;
@@ -775,7 +975,7 @@ void os_window_poll(OS_Input *inp) {
                         g_x11.change_property(g_win.dpy, g_win.incr_requestor, g_win.incr_property, g_win.incr_target, X11_PROP_FMT_8, PropModeReplace, (const unsigned char *)"", 0);
                         os_mem_free(g_win.incr_data);
                         g_win.incr_data = 0;
-                        g_win.incr_active = 0;
+                        g_win.incr_state = X11_INCR_IDLE;
                     }
                     g_x11.flush(g_win.dpy);
                 }

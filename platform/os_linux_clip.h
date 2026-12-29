@@ -14,7 +14,7 @@ static void x11_clipboard_free_owned(void) {
         g_win.clip[i].data = 0;
         g_win.clip[i].len = 0;
     }
-    g_win.clip_mode = 0;
+    g_win.clip_mode = X11_CLIP_NONE;
 }
 
 static void x11_clipboard_clear_pending(void) {
@@ -43,7 +43,7 @@ static void x11_clipboard_apply_pending(void) {
     if (!has) return;
     x11_clipboard_free_owned();
     for (i32 i = 0; i < CLIP_FMT_COUNT; ++i) g_win.clip[i] = next[i];
-    g_win.clip_mode = 2;
+    g_win.clip_mode = X11_CLIP_MEDIA;
     g_win.clip_time = g_win.last_event_time ? g_win.last_event_time : CurrentTime;
     if (g_win.dpy && g_win.win) {
         g_x11.set_selection_owner(g_win.dpy, g_win.atom_clipboard, g_win.win, CurrentTime);
@@ -93,7 +93,7 @@ void os_clipboard_set(Str text) {
             mem_copy(g_win.clip_owned, text.data, (usize)text.len);
             g_win.clip_owned[text.len] = 0;
             g_win.clip_owned_len = text.len;
-            g_win.clip_mode = 1;
+            g_win.clip_mode = X11_CLIP_TEXT;
             g_win.clip_time = g_win.last_event_time ? g_win.last_event_time : CurrentTime;
         }
     }
@@ -105,7 +105,7 @@ void os_clipboard_set(Str text) {
 
 Str os_clipboard_get(Arena *scratch) {
     if (!g_win.dpy || !g_win.win || !scratch) return STR_EMPTY;
-    if (g_win.clip_mode == 1 && g_win.clip_owned && g_win.clip_owned_len > 0) {
+    if (g_win.clip_mode == X11_CLIP_TEXT && g_win.clip_owned && g_win.clip_owned_len > 0) {
         return str_clone(scratch, str_make(g_win.clip_owned, g_win.clip_owned_len));
     }
     g_x11.convert_selection(g_win.dpy, g_win.atom_clipboard, g_win.atom_utf8,
@@ -171,12 +171,12 @@ static void x11_handle_selection_request(const XSelectionRequestEvent *req) {
         int nt = 0;
         targets[nt++] = g_win.atom_targets;
         if (g_win.atom_timestamp != None) targets[nt++] = g_win.atom_timestamp;
-        if (g_win.clip_mode == X11_CLIP_MODE_MEDIA) {
+        if (g_win.clip_mode == X11_CLIP_MEDIA) {
             for (isize i = 0; i < countof(kClipMap); ++i) {
                 const ClipBlob *cb = &g_win.clip[kClipMap[i].fmt];
                 if (cb->data && cb->len > 0) targets[nt++] = kClipMap[i].atom;
             }
-        } else if (g_win.clip_mode == X11_CLIP_MODE_TEXT && g_win.clip_owned) {
+        } else if (g_win.clip_mode == X11_CLIP_TEXT && g_win.clip_owned) {
             targets[nt++] = g_win.atom_utf8;
             targets[nt++] = XA_STRING;
             if (g_win.atom_text_plain_utf8 != None) targets[nt++] = g_win.atom_text_plain_utf8;
@@ -189,14 +189,14 @@ static void x11_handle_selection_request(const XSelectionRequestEvent *req) {
         g_x11.change_property(g_win.dpy, req->requestor, prop, XA_INTEGER, X11_PROP_FMT_32,
                               PropModeReplace, (const unsigned char *)&ts, 1);
         resp.property = prop;
-    } else if (g_win.clip_mode == X11_CLIP_MODE_TEXT && g_win.clip_owned &&
+    } else if (g_win.clip_mode == X11_CLIP_TEXT && g_win.clip_owned &&
                (req->target == g_win.atom_utf8 || req->target == XA_STRING ||
                 req->target == g_win.atom_text_plain_utf8)) {
         g_x11.change_property(g_win.dpy, req->requestor, prop, req->target, X11_PROP_FMT_8,
                               PropModeReplace, (const unsigned char *)g_win.clip_owned,
                               (int)isize_min(g_win.clip_owned_len, X11_CLIP_MAX_TEXT));
         resp.property = prop;
-    } else if (g_win.clip_mode == X11_CLIP_MODE_MEDIA) {
+    } else if (g_win.clip_mode == X11_CLIP_MEDIA) {
         const u8 *src = 0;
         isize slen = 0;
         for (isize i = 0; i < countof(kClipMap); ++i) {
@@ -235,7 +235,7 @@ static void x11_handle_selection_request(const XSelectionRequestEvent *req) {
                     g_win.incr_requestor = req->requestor;
                     g_win.incr_property = prop;
                     g_win.incr_target = req->target;
-                    g_win.incr_active = 1;
+                    g_win.incr_state = X11_INCR_SENDING;
                     g_x11.select_input(g_win.dpy, req->requestor, PropertyChangeMask);
                     unsigned long sz32 = (unsigned long)slen;
                     g_x11.change_property(g_win.dpy, req->requestor, prop, g_win.atom_incr, X11_PROP_FMT_32,

@@ -72,20 +72,32 @@ typedef struct {
     i32  max_h;
 } ChanCdnActive;
 
+typedef u8 ChanImgSlotState;
+enum {
+    IMG_SLOT_EMPTY   = 0,
+    IMG_SLOT_LOADING = 1,
+    IMG_SLOT_READY   = 2,
+    IMG_SLOT_FAILED  = 3,
+};
+
+typedef u8 ChanPoolState;
+enum {
+    POOL_STOPPED  = 0,
+    POOL_RUNNING  = 1,
+    POOL_STOPPING = 2,
+};
+
 typedef struct {
-    u64             key_hash;
-    b32             occupied;
-    b32             loading;
-    b32             ready;
-    b32             failed;
-    b32             is_thumb;
-    u64             last_use;
-    f64             last_use_sec;
-    u64             mem_bytes;
-    f64             failed_at;
-    OS_DecodedImage img;
-    i32             anim_frame;
-    f64             anim_next_t;
+    u64              key_hash;
+    ChanImgSlotState state;
+    b32              is_thumb;
+    u64              last_use;
+    f64              last_use_sec;
+    u64              mem_bytes;
+    f64              failed_at;
+    OS_DecodedImage  img;
+    i32              anim_frame;
+    f64              anim_next_t;
 } ChanImgSlot;
 
 /* ============================================================================
@@ -97,8 +109,7 @@ static OS_Cond        g_pool_cv;
 static OS_Cond        g_cdn_cv;
 static OS_Thread      g_workers[CHAN_WORKER_THREADS];
 static OS_Thread      g_cdn_thread;
-static b32            g_pool_started = 0;
-static b32            g_pool_stop = 0;
+static ChanPoolState  g_pool_state = POOL_STOPPED;
 
 static ChanWorkerJob  g_job_q[CHAN_JOB_QUEUE_CAP];
 static i32            g_job_head = 0;
@@ -144,7 +155,7 @@ static void chan_img_ht_rebuild_locked(void) {
     for (i32 i = 0; i < CHAN_IMG_HT_SIZE; ++i) g_img_ht[i] = -1;
     g_img_ht_inited = 1;
     for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
-        if (!g_img_cache[i].occupied || g_img_cache[i].key_hash == 0) continue;
+        if (g_img_cache[i].state == IMG_SLOT_EMPTY || g_img_cache[i].key_hash == 0) continue;
         u32 idx = (u32)(g_img_cache[i].key_hash & (u64)CHAN_IMG_HT_MASK);
         while (g_img_ht[idx] >= 0) idx = (idx + 1u) & (u32)CHAN_IMG_HT_MASK;
         g_img_ht[idx] = (i16)i;
@@ -157,7 +168,7 @@ static i32 chan_img_ht_find_locked(u64 key_hash) {
     for (i32 probe = 0; probe < CHAN_IMG_HT_SIZE; ++probe) {
         i16 slot = g_img_ht[idx];
         if (slot < 0) return -1;
-        if (g_img_cache[slot].occupied && g_img_cache[slot].key_hash == key_hash) return (i32)slot;
+        if (g_img_cache[slot].state != IMG_SLOT_EMPTY && g_img_cache[slot].key_hash == key_hash) return (i32)slot;
         idx = (idx + 1u) & (u32)CHAN_IMG_HT_MASK;
     }
     return -1;
@@ -175,7 +186,7 @@ static void chan_img_retire_locked(OS_DecodedImage *img) {
 }
 
 void chan_image_flush_retired(void) {
-    if (!g_pool_started) return;
+    if (g_pool_state == POOL_STOPPED) return;
     for (;;) {
         OS_DecodedImage batch[CHAN_RETIRED_BATCH_CAP];
         i32 n = 0;
@@ -217,8 +228,8 @@ static ChanImgSlot *chan_img_alloc_slot_locked(u64 key_hash, b32 is_thumb, f64 n
     u64 oldest = ~(u64)0;
     for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
         ChanImgSlot *s = &g_img_cache[i];
-        if (!s->occupied && free_slot < 0) free_slot = i;
-        if (s->occupied && !s->loading && s->last_use < oldest) {
+        if (s->state == IMG_SLOT_EMPTY && free_slot < 0) free_slot = i;
+        if (s->state != IMG_SLOT_EMPTY && s->state != IMG_SLOT_LOADING && s->last_use < oldest) {
             oldest = s->last_use;
             lru_slot = i;
         }
@@ -228,8 +239,7 @@ static ChanImgSlot *chan_img_alloc_slot_locked(u64 key_hash, b32 is_thumb, f64 n
     ChanImgSlot *s = &g_img_cache[target];
     chan_img_slot_clear_locked(s);
     s->key_hash = key_hash;
-    s->occupied = 1;
-    s->loading = 1;
+    s->state = IMG_SLOT_LOADING;
     s->is_thumb = is_thumb;
     s->last_use = ++g_img_use_tick;
     s->last_use_sec = now_sec;
@@ -242,7 +252,7 @@ static void chan_img_evict_if_needed_locked(b32 is_thumb, u64 keep_key_hash) {
     i32 limit = is_thumb ? CHAN_IMG_THUMB_LIMIT : CHAN_IMG_MEDIA_LIMIT;
     for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
         ChanImgSlot *s = &g_img_cache[i];
-        if (s->occupied && !s->loading && s->is_thumb == is_thumb) {
+        if (s->state != IMG_SLOT_EMPTY && s->state != IMG_SLOT_LOADING && s->is_thumb == is_thumb) {
             count++;
         }
     }
@@ -251,7 +261,7 @@ static void chan_img_evict_if_needed_locked(b32 is_thumb, u64 keep_key_hash) {
         u64 oldest = ~(u64)0;
         for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
             ChanImgSlot *s = &g_img_cache[i];
-            if (s->occupied && !s->loading && s->is_thumb == is_thumb &&
+            if (s->state != IMG_SLOT_EMPTY && s->state != IMG_SLOT_LOADING && s->is_thumb == is_thumb &&
                 s->key_hash != keep_key_hash && s->last_use < oldest) {
                 oldest = s->last_use;
                 victim = i;
@@ -270,7 +280,7 @@ static void chan_img_evict_if_needed_locked(b32 is_thumb, u64 keep_key_hash) {
             b32 target_thumb = (pass == 1);
             for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
                 ChanImgSlot *s = &g_img_cache[i];
-                if (s->occupied && !s->loading && s->mem_bytes > 0 && s->is_thumb == target_thumb &&
+                if (s->state != IMG_SLOT_EMPTY && s->state != IMG_SLOT_LOADING && s->mem_bytes > 0 && s->is_thumb == target_thumb &&
                     s->key_hash != keep_key_hash && s->last_use < oldest) {
                     oldest = s->last_use;
                     victim = i;
@@ -298,12 +308,13 @@ static void chan_set_clip_status_and_wake(const char *msg) {
  * ============================================================================ */
 
 static void chan_exec_http_job(const ChanWorkerJob *job) {
-    ChanHttpResult res = {0};
-    res.req_id = job->id;
-    res.kind = job->http_kind;
-    res.thread_no = job->thread_no;
-    res.tab_index = job->tab_index;
-    cstr_copy_cstr(res.board, (isize)sizeof(res.board), job->board);
+    ArenaTemp scratch = scratch_begin(0, 0);
+    ChanHttpResult *res = arena_new(scratch.arena, ChanHttpResult);
+    res->req_id = job->id;
+    res->kind = job->http_kind;
+    res->thread_no = job->thread_no;
+    res->tab_index = job->tab_index;
+    cstr_copy_cstr(res->board, (isize)sizeof(res->board), job->board);
 
     u8 *body = 0;
     isize len = 0;
@@ -314,38 +325,39 @@ static void chan_exec_http_job(const ChanWorkerJob *job) {
                         : "http_embed_net";
     prof_begin_len(net_lbl, cstr_len(net_lbl));
     b32 ok = os_http_get_sync(job->url, job->ims[0] ? job->ims : 0, MB(CHAN_IMG_RAM_MB),
-                              &body, &len, &status, res.last_modified, res.error);
+                              &body, &len, &status, res->last_modified, res->error);
     PROF_END();
-    res.status_code = status;
+    res->status_code = status;
 
     if (ok && status == HTTP_NOT_MODIFIED) {
-        res.not_modified = 1;
+        res->not_modified = 1;
         os_mem_free(body);
     } else if (ok && status == HTTP_OK) {
         if (body && len > 0) {
-            chan_parse_http_body(job->http_kind, job->board, job->thread_no, body, len, &res);
-            if (res.parsed_ok && job->http_kind == CHAN_HTTP_CATALOG) {
-                chan_prefetch_catalog_thumbs(&res.catalog, CHAN_DEFAULT_THUMB_MAX, CHAN_DEFAULT_PREFETCH_N);
+            chan_parse_http_body(job->http_kind, job->board, job->thread_no, body, len, res);
+            if (res->parsed_ok && job->http_kind == CHAN_HTTP_CATALOG) {
+                chan_prefetch_catalog_thumbs(&res->catalog, CHAN_DEFAULT_THUMB_MAX, CHAN_DEFAULT_PREFETCH_N);
             }
         }
         os_mem_free(body);
     } else {
         os_mem_free(body);
-        if (!res.error[0]) {
-            cstr_fmt(res.error, (isize)sizeof(res.error), "HTTP %d", status);
+        if (!res->error[0]) {
+            cstr_fmt(res->error, (isize)sizeof(res->error), "HTTP %d", status);
         }
     }
 
     os_mutex_lock(g_pool_mu);
     if (g_res_count < CHAN_HTTP_RES_CAP) {
-        g_http_res[g_res_tail] = res;
+        g_http_res[g_res_tail] = *res;
         g_res_tail = (g_res_tail + 1) % CHAN_HTTP_RES_CAP;
         g_res_count++;
     } else {
-        chan_http_result_free(&res);
+        chan_http_result_free(res);
     }
     g_jobs_wakeup_pending = 1;
     os_mutex_unlock(g_pool_mu);
+    scratch_end(scratch);
     os_wake_event_loop();
 }
 
@@ -353,8 +365,7 @@ static void chan_finish_image_decode(u64 key_hash, b32 is_thumb, b32 ok, OS_Deco
     os_mutex_lock(g_pool_mu);
     for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
         ChanImgSlot *s = &g_img_cache[i];
-        if (s->occupied && s->key_hash == key_hash) {
-            s->loading = 0;
+        if (s->state != IMG_SLOT_EMPTY && s->key_hash == key_hash) {
             if (ok && dec.pixels && dec.w > 0 && dec.h > 0) {
                 if (g_img_ram_bytes >= s->mem_bytes) g_img_ram_bytes -= s->mem_bytes;
                 else g_img_ram_bytes = 0;
@@ -362,8 +373,7 @@ static void chan_finish_image_decode(u64 key_hash, b32 is_thumb, b32 ok, OS_Deco
                 s->img = dec;
                 s->mem_bytes = chan_img_calc_bytes(&s->img);
                 g_img_ram_bytes += s->mem_bytes;
-                s->ready = 1;
-                s->failed = 0;
+                s->state = IMG_SLOT_READY;
                 s->failed_at = 0.0;
                 s->last_use_sec = os_now_sec();
                 s->anim_frame = 0;
@@ -372,7 +382,7 @@ static void chan_finish_image_decode(u64 key_hash, b32 is_thumb, b32 ok, OS_Deco
                 OS_DecodedImage zero_dec = {0};
                 dec = zero_dec;
             } else {
-                s->failed = 1;
+                s->state = IMG_SLOT_FAILED;
                 s->failed_at = os_now_sec();
             }
             break;
@@ -421,8 +431,7 @@ static void chan_exec_image_job(const ChanWorkerJob *job) {
         } else {
             i32 slot = chan_img_ht_find_locked(job->id);
             if (slot >= 0) {
-                g_img_cache[slot].loading = 0;
-                g_img_cache[slot].failed = 1;
+                g_img_cache[slot].state = IMG_SLOT_FAILED;
                 g_img_cache[slot].failed_at = os_now_sec();
             }
         }
@@ -483,25 +492,28 @@ static void chan_worker_main(void *arg) {
     cstr_fmt(wname, (isize)sizeof(wname), "Worker-%lld", (i64)(uptr)arg);
     prof_name_thread(wname);
     for (;;) {
+        ArenaTemp scratch = scratch_begin(0, 0);
+        ChanWorkerJob *job = arena_push_raw(scratch.arena, ChanWorkerJob, 1);
         os_mutex_lock(g_pool_mu);
-        while (g_job_count == 0 && !g_pool_stop) {
+        while (g_job_count == 0 && g_pool_state != POOL_STOPPING) {
             os_cond_wait(g_pool_cv, g_pool_mu);
         }
-        if (g_pool_stop) {
+        if (g_pool_state == POOL_STOPPING) {
             os_mutex_unlock(g_pool_mu);
+            scratch_end(scratch);
             break;
         }
-        ChanWorkerJob job = chan_pop_best_job_locked();
+        *job = chan_pop_best_job_locked();
         os_mutex_unlock(g_pool_mu);
 
-        switch (job.kind) {
-            case CHAN_JOB_HTTP:       chan_exec_http_job(&job); break;
-            case CHAN_JOB_IMAGE:      chan_exec_image_job(&job); break;
-            case CHAN_JOB_DECODE_MEM: chan_exec_decode_mem_job(&job); break;
-            case CHAN_JOB_SAVE:         chan_exec_save_job(&job); break;
-            case CHAN_JOB_COPY_MEDIA:   chan_exec_copy_media_job(&job); break;
-            case CHAN_JOB_UPD_CHECK:    chan_exec_upd_check_job(&job); break;
-            case CHAN_JOB_UPD_DOWNLOAD: chan_exec_upd_download_job(&job); break;
+        switch (job->kind) {
+            case CHAN_JOB_HTTP:       chan_exec_http_job(job); break;
+            case CHAN_JOB_IMAGE:      chan_exec_image_job(job); break;
+            case CHAN_JOB_DECODE_MEM: chan_exec_decode_mem_job(job); break;
+            case CHAN_JOB_SAVE:         chan_exec_save_job(job); break;
+            case CHAN_JOB_COPY_MEDIA:   chan_exec_copy_media_job(job); break;
+            case CHAN_JOB_UPD_CHECK:    chan_exec_upd_check_job(job); break;
+            case CHAN_JOB_UPD_DOWNLOAD: chan_exec_upd_download_job(job); break;
             case CHAN_JOB_PRUNE_CACHE:
                 PROF_BEGIN("cache_prune_job");
                 chan_media_cache_prune_dir(g_thumbs_dir, CHAN_DISK_THUMBS_CAP_BYTES, CHAN_CACHE_PRUNE_MAX);
@@ -510,6 +522,7 @@ static void chan_worker_main(void *arg) {
                 break;
             default: break;
         }
+        scratch_end(scratch);
     }
 }
 
@@ -518,7 +531,7 @@ static void chan_worker_main(void *arg) {
  * ============================================================================ */
 
 void chan_jobs_init(void) {
-    if (g_pool_started) return;
+    if (g_pool_state != POOL_STOPPED) return;
     chan_init_cache_dirs();
 
     g_pool_mu = os_mutex_create();
@@ -538,8 +551,7 @@ void chan_jobs_init(void) {
     g_clip_has_status = 0;
     g_clip_status[0] = 0;
     g_jobs_wakeup_pending = 0;
-    g_pool_stop = 0;
-    g_pool_started = 1;
+    g_pool_state = POOL_RUNNING;
 
     g_cdn_thread = os_thread_spawn(chan_cdn_thread_main, 0);
     for (i32 i = 0; i < CHAN_WORKER_THREADS; ++i) {
@@ -548,7 +560,7 @@ void chan_jobs_init(void) {
 }
 
 void chan_schedule_cache_prune(void) {
-    if (!g_pool_started) return;
+    if (g_pool_state == POOL_STOPPED) return;
     ChanWorkerJob prune = {0};
     prune.kind = CHAN_JOB_PRUNE_CACHE;
     os_mutex_lock(g_pool_mu);
@@ -557,10 +569,10 @@ void chan_schedule_cache_prune(void) {
 }
 
 void chan_jobs_shutdown(void) {
-    if (!g_pool_started) return;
+    if (g_pool_state == POOL_STOPPED) return;
 
     os_mutex_lock(g_pool_mu);
-    g_pool_stop = 1;
+    g_pool_state = POOL_STOPPING;
     os_cond_broadcast(g_pool_cv);
     os_cond_broadcast(g_cdn_cv);
     os_mutex_unlock(g_pool_mu);
@@ -581,7 +593,7 @@ void chan_jobs_shutdown(void) {
         }
     }
     for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
-        if (g_img_cache[i].occupied) chan_img_slot_clear_locked(&g_img_cache[i]);
+        if (g_img_cache[i].state != IMG_SLOT_EMPTY) chan_img_slot_clear_locked(&g_img_cache[i]);
     }
     chan_image_flush_retired();
     g_img_ram_bytes = 0;
@@ -605,11 +617,11 @@ void chan_jobs_shutdown(void) {
     g_cdn_cv.h = 0;
     g_pool_cv.h = 0;
     g_pool_mu.h = 0;
-    g_pool_started = 0;
+    g_pool_state = POOL_STOPPED;
 }
 
 b32 chan_jobs_take_wakeup(void) {
-    if (!g_pool_started) return 0;
+    if (g_pool_state == POOL_STOPPED) return 0;
     os_mutex_lock(g_pool_mu);
     b32 woke = g_jobs_wakeup_pending;
     g_jobs_wakeup_pending = 0;
@@ -619,7 +631,7 @@ b32 chan_jobs_take_wakeup(void) {
 
 u64 chan_http_fetch_async(ChanHttpKind kind, const char *url, const char *if_modified_since,
                           const char *board, i64 thread_no, i32 tab_index) {
-    if (!g_pool_started) chan_jobs_init();
+    if (g_pool_state == POOL_STOPPED) chan_jobs_init();
 
     os_mutex_lock(g_pool_mu);
     u64 id = g_next_req_id++;
@@ -638,7 +650,7 @@ u64 chan_http_fetch_async(ChanHttpKind kind, const char *url, const char *if_mod
 }
 
 b32 chan_http_poll_result(ChanHttpResult *out) {
-    if (!g_pool_started || !out) return 0;
+    if (g_pool_state == POOL_STOPPED || !out) return 0;
     os_mutex_lock(g_pool_mu);
     if (g_res_count <= 0) {
         os_mutex_unlock(g_pool_mu);
@@ -669,7 +681,7 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
     ChanImageView view = {0};
     view.key_hash = key_hash;
     if (!url || !url[0] || key_hash == 0) return view;
-    if (!g_pool_started) chan_jobs_init();
+    if (g_pool_state == POOL_STOPPED) chan_jobs_init();
 
     os_mutex_lock(g_pool_mu);
     g_img_use_tick++;
@@ -680,9 +692,8 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
         s->last_use = g_img_use_tick;
         s->last_use_sec = now_sec;
         /* Retry transient failures after 3s instead of leaving a permanent gray box */
-        if (s->failed && !s->loading && (now_sec - s->failed_at) >= (f64)CHAN_IMG_RETRY_SEC && g_job_count < CHAN_JOB_QUEUE_CAP) {
-            s->failed = 0;
-            s->loading = 1;
+        if (s->state == IMG_SLOT_FAILED && (now_sec - s->failed_at) >= (f64)CHAN_IMG_RETRY_SEC && g_job_count < CHAN_JOB_QUEUE_CAP) {
+            s->state = IMG_SLOT_LOADING;
             ChanWorkerJob j = {0};
             j.kind = CHAN_JOB_IMAGE;
             j.id = key_hash;
@@ -695,7 +706,7 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
             os_mutex_unlock(g_pool_mu);
             return view;
         }
-        if (s->ready && s->img.pixels) {
+        if (s->state == IMG_SLOT_READY && s->img.pixels) {
             if (s->img.frame_count > 1 && s->img.delays_ms) {
                 if (now_sec >= s->anim_next_t) {
                     s->anim_frame = (s->anim_frame + 1) % s->img.frame_count;
@@ -713,7 +724,7 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
             view.is_animated = (s->img.frame_count > 1);
             view.frame_count = s->img.frame_count;
         }
-        view.failed = s->failed;
+        view.failed = (s->state == IMG_SLOT_FAILED);
         os_mutex_unlock(g_pool_mu);
         return view;
     }
@@ -734,7 +745,7 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
 }
 
 void chan_image_bump_view_gen(void) {
-    if (!g_pool_started) return;
+    if (g_pool_state == POOL_STOPPED) return;
     os_mutex_lock(g_pool_mu);
     g_view_gen++;
     /* Drop still-queued stale thumbnails from the previous board so workers focus on the new board */
@@ -744,7 +755,7 @@ void chan_image_bump_view_gen(void) {
         ChanWorkerJob j = g_job_q[src];
         if (j.kind == CHAN_JOB_IMAGE && j.is_thumb && (i32)(j.req_gen - g_view_gen) < 0) {
             i32 slot = chan_img_ht_find_locked(j.id);
-            if (slot >= 0 && g_img_cache[slot].loading && !g_img_cache[slot].ready) {
+            if (slot >= 0 && g_img_cache[slot].state == IMG_SLOT_LOADING) {
                 chan_img_slot_clear_locked(&g_img_cache[slot]);
             }
             continue;
@@ -761,7 +772,7 @@ void chan_image_bump_view_gen(void) {
         ChanWorkerJob j = g_cdn_q[(g_cdn_head + k) % CHAN_JOB_QUEUE_CAP];
         if ((i32)(j.req_gen - g_view_gen) < 0) {
             i32 slot = chan_img_ht_find_locked(j.id);
-            if (slot >= 0 && g_img_cache[slot].loading && !g_img_cache[slot].ready) {
+            if (slot >= 0 && g_img_cache[slot].state == IMG_SLOT_LOADING) {
                 chan_img_slot_clear_locked(&g_img_cache[slot]);
             }
             continue;
@@ -776,7 +787,7 @@ void chan_image_bump_view_gen(void) {
 
 void chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max_count) {
     if (!cat || !cat->threads || cat->thread_count <= 0) return;
-    if (!g_pool_started) chan_jobs_init();
+    if (g_pool_state == POOL_STOPPED) chan_jobs_init();
     isize lim = isize_min(cat->thread_count, (isize)max_count);
     i32 added = 0;
     f64 now_sec = os_now_sec();
@@ -802,12 +813,12 @@ void chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max
 }
 
 void chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_idle_sec) {
-    if (!g_pool_started) return;
+    if (g_pool_state == POOL_STOPPED) return;
     b32 freed_any = 0;
     os_mutex_lock(g_pool_mu);
     for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
         ChanImgSlot *s = &g_img_cache[i];
-        if (!s->occupied || s->loading || s->mem_bytes == 0) continue;
+        if (s->state == IMG_SLOT_EMPTY || s->state == IMG_SLOT_LOADING || s->mem_bytes == 0) continue;
         f64 lim = s->is_thumb ? max_thumb_idle_sec : max_media_idle_sec;
         if (lim > 0.0 && s->last_use_sec > 0.0 && (now_sec - s->last_use_sec) >= lim) {
             chan_img_slot_clear_locked(s);
@@ -819,10 +830,10 @@ void chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_id
 }
 
 void chan_image_clear_ram_cache(void) {
-    if (!g_pool_started) return;
+    if (g_pool_state == POOL_STOPPED) return;
     os_mutex_lock(g_pool_mu);
     for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
-        if (g_img_cache[i].occupied && !g_img_cache[i].loading) chan_img_slot_clear_locked(&g_img_cache[i]);
+        if (g_img_cache[i].state != IMG_SLOT_EMPTY && g_img_cache[i].state != IMG_SLOT_LOADING) chan_img_slot_clear_locked(&g_img_cache[i]);
     }
     os_mutex_unlock(g_pool_mu);
     chan_image_flush_retired();
@@ -831,7 +842,7 @@ void chan_image_clear_ram_cache(void) {
 
 static void chan_enqueue_url_job(ChanJobKind kind, const char *url, const char *save_name) {
     if (!url || !url[0]) return;
-    if (!g_pool_started) chan_jobs_init();
+    if (g_pool_state == POOL_STOPPED) chan_jobs_init();
     ChanWorkerJob j = {0};
     j.kind = kind;
     cstr_copy_cstr(j.url, (isize)sizeof(j.url), url);
@@ -850,7 +861,7 @@ void chan_clipboard_copy_media_async(const char *url) {
 }
 
 b32 chan_clipboard_poll_status(char out_msg[ERR_CAP]) {
-    if (!g_pool_started || !out_msg) return 0;
+    if (g_pool_state == POOL_STOPPED || !out_msg) return 0;
     b32 got = 0;
     os_mutex_lock(g_pool_mu);
     if (g_clip_has_status) {

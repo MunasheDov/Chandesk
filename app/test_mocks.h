@@ -5,6 +5,12 @@
  * Keeps app/test_core.c cleanly under 1,000 LOC.
  */
 
+static Arena g_test_scratch[BASE_SCRATCH_COUNT];
+Arena *os_scratch_pool(void) { return g_test_scratch; }
+void   os_scratch_release(void) {
+    for (isize i = 0; i < BASE_SCRATCH_COUNT; ++i) arena_destroy(&g_test_scratch[i]);
+}
+
 static f64 g_mock_now_sec = 0.0;
 static f32 g_mock_refresh_hz = 60.0f;
 static f32 g_mock_dpi_scale = 1.0f;
@@ -41,7 +47,57 @@ f64  os_rss_mb(void) { return 0.0; }
 void os_mem_trim(void) {}
 f32  os_detect_scroll_multiplier(void) { return 1.0f; }
 f32  os_detect_dpi_scale(void) { return g_mock_dpi_scale; }
+static OS_WindowPlacement g_mock_win_placement = {0};
+static b32                g_mock_has_win_placement = 0;
+static b32                g_mock_fullscreen = 0;
+static i32                g_mock_fs_toggle_calls = 0;
+static b32                g_mock_custom_chrome = 0;
+static b32                g_mock_maximized = 0;
+static i32                g_mock_minimize_calls = 0;
+static i32                g_mock_maximize_calls = 0;
+static i32                g_mock_quit_calls = 0;
+static Rect               g_mock_caption_rect = {0};
+
+void os_window_set_initial_placement(const OS_WindowPlacement *p) {
+    if (p) {
+        g_mock_win_placement = *p;
+        g_mock_has_win_placement = 1;
+    } else {
+        mem_zero(&g_mock_win_placement, sizeof(g_mock_win_placement));
+        g_mock_has_win_placement = 0;
+    }
+}
+b32 os_window_get_placement(OS_WindowPlacement *out) {
+    if (!out || !g_mock_has_win_placement) return 0;
+    *out = g_mock_win_placement;
+    return 1;
+}
+void os_window_set_custom_chrome(b32 enabled) { g_mock_custom_chrome = enabled ? 1 : 0; }
+b32  os_window_has_custom_chrome(void) { return g_mock_custom_chrome; }
+void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {
+    g_mock_caption_rect = rect_make(x, y, i32_max(0, w), i32_max(0, h));
+}
+void os_window_minimize(void) { g_mock_minimize_calls++; }
+void os_window_toggle_maximize(void) {
+    g_mock_maximize_calls++;
+    if (g_mock_fullscreen) {
+        os_window_toggle_fullscreen();
+    } else {
+        g_mock_maximized = !g_mock_maximized;
+    }
+}
+b32  os_window_is_maximized(void) { return (g_mock_maximized && !g_mock_fullscreen) ? 1 : 0; }
+void os_window_request_quit(void) { g_mock_quit_calls++; }
+void os_window_toggle_fullscreen(void) {
+    g_mock_fullscreen = !g_mock_fullscreen;
+    g_mock_fs_toggle_calls++;
+}
+b32 os_window_is_fullscreen(void) { return g_mock_fullscreen; }
 void os_set_window_title(const char *title) { (void)title; }
+void os_set_window_icon(const OS_IconImage *icons, isize count) {
+    (void)icons;
+    (void)count;
+}
 void os_set_cursor(OS_Cursor cur) { (void)cur; }
 b32  os_get_exe_path(char *out, isize cap) {
     if (out && cap > 0) cstr_copy_cstr(out, cap, "./bin/chandesk");
@@ -56,8 +112,8 @@ static char g_last_clip_text[512];
 static char g_last_clip_media_url[512];
 void os_clipboard_set(Str s) { cstr_copy(g_last_clip_text, (isize)sizeof(g_last_clip_text), s); }
 Str os_clipboard_get(Arena *a) {
-    (void)a;
-    return STR_EMPTY;
+    if (!g_last_clip_text[0]) return STR_EMPTY;
+    return str_clone(a, str_from_cstr(g_last_clip_text));
 }
 
 static char g_last_opened_url[512];

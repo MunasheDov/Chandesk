@@ -266,11 +266,11 @@ static inline BASE_DRAW_HOT void draw_image_scaled(SwCanvas *c, const u32 *src, 
     u64 step_x = ((u64)sw << 16) / (u64)dst.w;
     u64 step_y = ((u64)sh << 16) / (u64)dst.h;
 
-    enum { X_LUT_MAX = 2048 };
-    u16 x_s0[X_LUT_MAX];
-    u16 x_s1[X_LUT_MAX];
-    u16 x_w1[X_LUT_MAX];
-    b32 use_lut = (cw <= X_LUT_MAX && sw <= FX16_MAX_DIM);
+    ArenaTemp scratch = scratch_begin(0, 0);
+    b32 use_lut = (sw <= FX16_MAX_DIM);
+    u16 *x_s0 = use_lut ? arena_push_raw(scratch.arena, u16, cw) : 0;
+    u16 *x_s1 = use_lut ? arena_push_raw(scratch.arena, u16, cw) : 0;
+    u16 *x_w1 = use_lut ? arena_push_raw(scratch.arena, u16, cw) : 0;
     if (use_lut) {
         i64 fx0 = ((i64)ox * (i64)step_x) + ((i64)step_x >> 1) - FX16_HALF;
         for (i32 x = 0; x < cw; ++x) {
@@ -423,6 +423,7 @@ static inline BASE_DRAW_HOT void draw_image_scaled(SwCanvas *c, const u32 *src, 
 #endif
         }
     }
+    scratch_end(scratch);
 }
 
 typedef u32 TextDeco;

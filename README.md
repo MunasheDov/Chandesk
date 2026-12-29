@@ -4,8 +4,6 @@ A fast, ultra-low-RAM native desktop client for browsing 4chan on **Linux** and 
 
 The repository is structured as a **reusable copy-out kit** (`base/` + `platform/` + `tools/`) cleanly decoupled from the ChanDesk application (`app/`), so new C11 projects can copy `base/`, `platform/`, and `tools/` verbatim with zero edits.
 
-The previous Python/GTK3 prototype is archived untouched in [`legacy_py/`](legacy_py/).
-
 ## Launch & Build
 
 No CMake, Ninja, Python, C++, or scripting languages are needed — just a C11 compiler (`gcc`/`clang` on Linux, `x86_64-w64-mingw32-gcc` for Windows cross-builds, or MinGW on Windows).
@@ -22,12 +20,12 @@ gcc -std=c11 -O2 -I. -o nob.exe nob.c
 
 ### Build Commands
 ```bash
-./nob              # Gen + Lint + Linux Release (bin/chandesk, ~187 KB, libc.so.6 only)
-./nob gen          # Regenerate gen/containers.h from app/containers.def
+./nob              # Gen + Lint + Linux Release (bin/chandesk, libc.so.6 only)
+./nob gen          # Regenerate gen/containers.h, gen/tweaks.h, and icon assets
 ./nob lint         # Run fused C11 style, libc/POSIX boundary & repetition checker (bin/clint)
 ./nob test         # Build & run headless core unit tests (bin/test_core)
 ./nob debug test   # Linux Debug + ASan/UBSan + run unit tests
-./nob win          # CRT-free Windows x64 Release (bin/chandesk.exe, ~180 KB, zero msvcrt.dll)
+./nob win          # CRT-free Windows x64 Release (bin/chandesk.exe, self-contained WebM, zero msvcrt.dll)
 ./nob win-test     # CRT-free Windows x64 test binary (bin/test_core.exe, KERNEL32.dll only)
 ./nob dist         # Build Linux + Win64 Release, bundle fonts/desktop, emit dist/chandesk-manifest.ini
 ./nob kit-check    # Verify examples/hello_kit.c compiles with only base/ + platform/ (zero app/)
@@ -86,5 +84,6 @@ bin\chandesk.exe
 | Copy selected post text | Drag select + `Ctrl + C` |
 | Reorder tabs / indicators | Drag tab horizontally (unread & dead/404 indicators) |
 | Hide thread / Native Save As | Right-click thread → Hide thread; media Save As native picker |
-| Built-in updater | Check/download/verify SHA-256 & self-replace via `./nob dist` manifest |
+| Fullscreen | `F11` |
+| Built-in updater | Defaults to GitHub Releases (`chandesk-manifest.ini` from `./nob dist`) with SHA-256 verification & self-replace |
 | Dismiss popovers / hovers | `Esc` |

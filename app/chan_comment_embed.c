@@ -320,11 +320,9 @@ void tab_expand_instance_media(AppState *app, BrowserTab *tab, u64 instance_id, 
     em->vp.loop = 1;
     em->vp.muted = (app->volume <= kMuteEps);
     if (em->is_video && p->media_url.len > 0) {
-        if (app->hover_media.active && app->hover_media.is_video &&
-            app->hover_media.video.id != 0 &&
-            app->hover_media.media_hash == p->media_hash) {
-            em->vp.video = app->hover_media.video;
-            app->hover_media.video.id = 0;
+        OS_VideoHandle hv = hover_media_take_video(app, p->media_hash);
+        if (hv.id != 0) {
+            em->vp.video = hv;
         } else {
             char url_c[EMBED_URL_CAP];
             cstr_copy(url_c, (isize)sizeof(url_c), p->media_url);
@@ -414,12 +412,12 @@ void tab_toggle_embed(AppState *app, BrowserTab *tab, i32 tab_idx, u64 instance_
         char api_url[EMBED_YT_API_URL_CAP];
         cstr_fmt(api_url, (isize)sizeof(api_url),
                  "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=%s&format=json", el->item_id);
-        el->meta_loading = 1;
+        el->meta_state = EMBED_META_LOADING;
         el->meta_req_id = chan_http_fetch_async(CHAN_HTTP_EMBED_YOUTUBE, api_url, 0, "", 0, tab_idx);
     } else if (kind == EMBED_X) {
         char api_url[EMBED_X_API_URL_CAP];
         cstr_fmt(api_url, (isize)sizeof(api_url), "https://api.fxtwitter.com/status/%s", el->item_id);
-        el->meta_loading = 1;
+        el->meta_state = EMBED_META_LOADING;
         el->meta_req_id = chan_http_fetch_async(CHAN_HTTP_EMBED_X, api_url, 0, "", 0, tab_idx);
     }
     tab->layout_gen++;
@@ -556,7 +554,7 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
             i32 card_w = i32_min(max_w, ui_sc(z, kEmbedYtCardW, EMBED_YT_CARD_W_MIN));
             i32 thumb_h = (card_w * EMBED_YT_RATIO_NUM) / EMBED_YT_RATIO_DEN;
             Str ttl = el->meta.title[0] ? str_from_cstr(el->meta.title)
-                    : (el->meta_failed ? STR("YouTube Video") : STR("Loading YouTube info…"));
+                    : ((el->meta_state == EMBED_META_FAILED) ? STR("YouTube Video") : STR("Loading YouTube info…"));
             WrappedTextLines tlines = wrap_plain_text_lines(&app->frame, ttl, OS_FONT_BOLD, f13, card_w - pad * 2, 2);
             i32 info_h = pad + (i32)isize_max(1, tlines.count) * (fm13.line_height + 2) + fm11.line_height + pad;
             i32 total_h = thumb_h + info_h;
@@ -628,13 +626,13 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
             i32 card_w = i32_min(max_w, ui_sc(z, kEmbedXCardW, EMBED_X_CARD_W_MIN));
             i32 inner_w = i32_max(EMBED_CARD_MIN_INNER_W, card_w - pad * 2);
             i32 hdr_h = fm13.line_height + ui_sc(z, kEmbedXHdrGap, EMBED_SM_GAP_MIN);
-            Str body_s = el->meta_ready ? str_from_cstr(el->meta.body_text)
-                       : (el->meta_failed ? str_fmt(&app->frame, "Could not load X post (%s)", el->meta_err)
-                                          : STR("Loading X post…"));
+            Str body_s = (el->meta_state == EMBED_META_READY) ? str_from_cstr(el->meta.body_text)
+                       : ((el->meta_state == EMBED_META_FAILED) ? str_fmt(&app->frame, "Could not load X post (%s)", el->meta_err)
+                                                                : STR("Loading X post…"));
             WrappedTextLines blines = wrap_plain_text_lines(&app->frame, body_s, OS_FONT_REGULAR, f13, inner_w, EMBED_X_MAX_LINES);
             i32 body_h = (blines.count > 0) ? ((i32)blines.count * (fm13.line_height + 2) + ui_sc(z, kEmbedXBodyGap, 2)) : 0;
 
-            b32 has_x_media = el->meta_ready && (el->meta.media_url[0] != 0);
+            b32 has_x_media = (el->meta_state == EMBED_META_READY) && (el->meta.media_url[0] != 0);
             i32 xm_w = 0;
             i32 xm_h = 0;
             i32 xm_ctrl_h = 0;
@@ -647,7 +645,7 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
                 xm_h = i32_max(EMBED_X_MIN_H, (i32)((f32)nh * sc + 0.5f));
                 if (el->meta.media_is_video && el->video_started) xm_ctrl_h = ctrl_h;
             }
-            i32 foot_h = el->meta_ready ? (fm11.line_height + ui_sc(z, kEmbedXHdrGap, EMBED_SM_GAP_MIN)) : 0;
+            i32 foot_h = (el->meta_state == EMBED_META_READY) ? (fm11.line_height + ui_sc(z, kEmbedXHdrGap, EMBED_SM_GAP_MIN)) : 0;
             i32 total_h = pad + hdr_h + body_h + (has_x_media ? (xm_h + xm_ctrl_h + ui_sc(z, kEmbedXMediaGap, EMBED_XS_GAP_MIN)) : 0) + foot_h + pad;
 
             if (draw) {
@@ -656,21 +654,21 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
 
                 i32 iy = cur_y + pad;
                 i32 hx = x0 + pad;
-                if (el->meta_ready && el->meta.author[0]) {
+                if ((el->meta_state == EMBED_META_READY) && el->meta.author[0]) {
                     hx += draw_text(c, OS_FONT_BOLD, f13, hx, iy, str_from_cstr(el->meta.author), th->text);
                     hx += ui_sc(z, kEmbedXHdrGap, EMBED_SM_GAP_MIN);
                 }
-                if (el->meta_ready && el->meta.handle[0]) {
+                if ((el->meta_state == EMBED_META_READY) && el->meta.handle[0]) {
                     Str hs = str_fmt(&app->frame, "@%s", el->meta.handle);
                     draw_text(c, OS_FONT_REGULAR, f12, hx, iy + 1, hs, th->muted_text);
-                } else if (!el->meta_ready) {
+                } else if (el->meta_state != EMBED_META_READY) {
                     draw_text(c, OS_FONT_BOLD, f13, hx, iy, STR("X / Twitter"), th->subject);
                 }
 
                 b32 close_now = draw_embed_actions(&ui, x0 + card_w - pad, iy + 1, f11, el->url);
                 iy += hdr_h;
 
-                Color bcol = el->meta_failed ? th->capcode : (el->meta_ready ? th->text : th->muted_text);
+                Color bcol = (el->meta_state == EMBED_META_FAILED) ? th->capcode : ((el->meta_state == EMBED_META_READY) ? th->text : th->muted_text);
                 for (isize li = 0; li < blines.count; ++li) {
                     draw_text(c, OS_FONT_REGULAR, f13, x0 + pad, iy, blines.lines[li], bcol);
                     iy += fm13.line_height + 2;
@@ -742,7 +740,7 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
                     iy += xm_h + xm_ctrl_h + ui_sc(z, kEmbedXMediaGap, EMBED_XS_GAP_MIN);
                 }
 
-                if (el->meta_ready) {
+                if (el->meta_state == EMBED_META_READY) {
                     Str stats = str_fmt(&app->frame, "Replies: %lld  |  Reposts: %lld  |  Likes: %lld",
                                         el->meta.replies, el->meta.retweets, el->meta.likes);
                     draw_text(c, OS_FONT_REGULAR, f11, x0 + pad, iy, stats, th->muted_text);

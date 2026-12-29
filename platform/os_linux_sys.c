@@ -85,6 +85,41 @@ void os_mem_free(void *ptr) {
     free(ptr);
 }
 
+static pthread_once_t g_scratch_once = PTHREAD_ONCE_INIT;
+static pthread_key_t  g_scratch_key;
+
+static void linux_scratch_dtor(void *ptr) {
+    if (!ptr) return;
+    Arena *pool = (Arena *)ptr;
+    for (isize i = 0; i < BASE_SCRATCH_COUNT; ++i) {
+        arena_destroy(&pool[i]);
+    }
+    os_mem_free(pool);
+}
+
+static void linux_scratch_init_key(void) {
+    pthread_key_create(&g_scratch_key, linux_scratch_dtor);
+}
+
+Arena *os_scratch_pool(void) {
+    pthread_once(&g_scratch_once, linux_scratch_init_key);
+    Arena *pool = (Arena *)pthread_getspecific(g_scratch_key);
+    if (!pool) {
+        pool = (Arena *)os_mem_calloc(BASE_SCRATCH_COUNT, sizeof(Arena));
+        pthread_setspecific(g_scratch_key, pool);
+    }
+    return pool;
+}
+
+void os_scratch_release(void) {
+    pthread_once(&g_scratch_once, linux_scratch_init_key);
+    Arena *pool = (Arena *)pthread_getspecific(g_scratch_key);
+    if (pool) {
+        pthread_setspecific(g_scratch_key, 0);
+        linux_scratch_dtor(pool);
+    }
+}
+
 /* ---- Threading Primitives ---- */
 
 OS_Mutex os_mutex_create(void) {

@@ -18,6 +18,50 @@ static void test_arena_and_str(void) {
     arena_destroy(&a);
 }
 
+static void test_scratch_arena_pair(void) {
+    /* Verify alternating TLS scratch arena pair avoids coloring/aliasing */
+    ArenaTemp s1 = scratch_begin(0, 0);
+    CHECK(s1.arena != 0);
+    u8 *buf1 = arena_push(s1.arena, u8, 256);
+    CHECK(buf1 != 0);
+    for (i32 i = 0; i < 256; ++i) buf1[i] = (u8)(i ^ 0x5A);
+
+    /* Passing s1.arena as a conflict MUST pick the other arena in the pair */
+    ArenaTemp s2 = scratch_begin(&s1.arena, 1);
+    CHECK(s2.arena != 0 && s2.arena != s1.arena);
+    u8 *buf2 = arena_push(s2.arena, u8, 1024);
+    CHECK(buf2 != 0);
+    mem_set(buf2, 0xCC, 1024);
+
+    /* Nested non-conflicting scratch on s2's arena rewinds cleanly */
+    isize s2_before_s3 = arena_used(s2.arena);
+    ArenaTemp s3 = scratch_begin(&s1.arena, 1);
+    CHECK(s3.arena == s2.arena);
+    u8 *buf3 = arena_push(s3.arena, u8, 512);
+    CHECK(buf3 != 0);
+    mem_set(buf3, 0x33, 512);
+    scratch_end(s3);
+    CHECK(arena_used(s2.arena) == s2_before_s3);
+
+    scratch_end(s2);
+    CHECK(arena_used(s2.arena) == 0);
+
+    /* s1's data must remain completely intact after s2 allocated & rewound */
+    b32 intact = 1;
+    for (i32 i = 0; i < 256; ++i) {
+        if (buf1[i] != (u8)(i ^ 0x5A)) intact = 0;
+    }
+    CHECK(intact);
+
+    /* Passing s2.arena as conflict picks s1.arena */
+    ArenaTemp s4 = scratch_begin(&s2.arena, 1);
+    CHECK(s4.arena == s1.arena);
+    scratch_end(s4);
+
+    scratch_end(s1);
+    CHECK(arena_used(s1.arena) == 0);
+}
+
 static void test_generated_containers(void) {
     Arena a = arena_create(KB(256));
 
@@ -227,4 +271,467 @@ static void test_draw_simd_accuracy(void) {
     draw_image_scaled(&c, img_a, 4, 4, rect_make(1, 1, 9, 5));
     u32 r_ch = (fb[2 * TW + 3] >> 16) & 0xFFu;
     CHECK(r_ch >= 126u && r_ch <= 130u);
+}
+
+static void test_address_bar_and_link_copying(void) {
+    /* 1. Browser 4chan URL parsing (full, slug+anchor, scheme-less, catalog, API, crosslink) */
+    Str b = STR_EMPTY;
+    i64 t = 0, p = 0;
+    CHECK(parse_4chan_ref(STR("https://boards.4chan.org/g/thread/110721640/some-slug#p110721999"), 1, &b, &t, &p));
+    CHECK(str_eq(b, STR("g")) && t == 110721640 && p == 110721999);
+    CHECK(parse_4chan_ref(STR("boards.4channel.org/v/thread/555123#p555999"), 1, &b, &t, &p));
+    CHECK(str_eq(b, STR("v")) && t == 555123 && p == 555999);
+    CHECK(parse_4chan_ref(STR("https://boards.4chan.org/tv/catalog"), 0, &b, &t, &p));
+    CHECK(str_eq(b, STR("tv")) && t == 0 && p == 0);
+    CHECK(parse_4chan_ref(STR("https://a.4cdn.org/g/thread/424242.json"), 1, &b, &t, &p));
+    CHECK(str_eq(b, STR("g")) && t == 424242 && p == 424242);
+    CHECK(parse_4chan_ref(STR(">>>/vg/998877"), 1, &b, &t, &p));
+    CHECK(str_eq(b, STR("vg")) && t == 998877 && p == 998877);
+    CHECK(!parse_4chan_ref(STR("https://example.com/g/thread/12345"), 1, &b, &t, &p));
+
+    /* 2. Address bar sync, click-to-select-all, paste-with-newline, Copy button & Paste & Go */
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    CHECK(str_eq(textbox_str(&app->jump_box), STR("https://boards.4chan.org/g/catalog")));
+
+    i32 W = 1280, H = 720;
+    u32 *fb = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    SwCanvas canvas = {0};
+    OS_Input inp = {0};
+    inp.win_w = W;
+    inp.win_h = H;
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+
+    /* First click on address bar focuses & selects all */
+    i32 nav_y = (i32)app->tw.tab_bar_h + 16;
+    inp.mouse_x = 120;
+    inp.mouse_y = nav_y;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.0);
+    CHECK(app->focus == FOCUS_JUMP && app->jump_box.has_sel);
+
+    /* Paste browser URL with trailing CRLF and press Return -> navigates & syncs canonical URL */
+    cstr_copy_cstr(g_last_clip_text, (isize)sizeof(g_last_clip_text),
+                   "https://boards.4chan.org/v/thread/888111/slug-here#p888222\r\n");
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_V, OS_MOD_CTRL };
+    inp.keys[1] = (OS_KeyEvent){ OS_KEY_RETURN, 0 };
+    inp.key_count = 2;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.05);
+    inp.key_count = 0;
+    CHECK(app->focus == FOCUS_NONE);
+    CHECK(str_eq(str_from_cstr(tab_cur_entry_c(app_cur_tab(app))->board), STR("v")));
+    CHECK(tab_cur_entry_c(app_cur_tab(app))->thread_no == 888111);
+    CHECK(app_cur_tab(app)->pending_scroll_post == 888222);
+    CHECK(str_eq(textbox_str(&app->jump_box), STR("https://boards.4chan.org/v/thread/888111")));
+
+    /* Click Copy button right next to address bar -> copies current URL */
+    g_last_clip_text[0] = 0;
+    inp.mouse_x = 6 + 26 + 3 + 26 + 6 + 320 + 3 + 20;
+    inp.mouse_y = nav_y;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.1);
+    CHECK(str_eq(str_from_cstr(g_last_clip_text), STR("https://boards.4chan.org/v/thread/888111")));
+
+    /* Right-click address bar -> Paste & Go (item 2) */
+    cstr_copy_cstr(g_last_clip_text, (isize)sizeof(g_last_clip_text), "boards.4chan.org/tv/thread/777");
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.mouse_x = 120;
+    inp.mouse_y = nav_y;
+    inp.btn_down[OS_MBTN_RIGHT] = 1;
+    inp.btn_pressed[OS_MBTN_RIGHT] = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.15);
+    CHECK(app->popover == POP_CONTEXT && app->ctx_menu.kind == CTX_KIND_ADDR);
+
+    inp.btn_down[OS_MBTN_RIGHT] = 0;
+    inp.btn_pressed[OS_MBTN_RIGHT] = 0;
+    inp.mouse_x = app->ctx_menu.x + 30;
+    inp.mouse_y = app->ctx_menu.y + 4 + 2 * 26 + 10;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.2);
+    CHECK(app->popover == POP_NONE);
+    CHECK(str_eq(str_from_cstr(tab_cur_entry_c(app_cur_tab(app))->board), STR("tv")));
+    CHECK(tab_cur_entry_c(app_cur_tab(app))->thread_no == 777);
+    CHECK(str_eq(textbox_str(&app->jump_box), STR("https://boards.4chan.org/tv/thread/777")));
+
+    /* 3. Right-click post link & comment link helper opens CTX_KIND_LINK with exact URL */
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_RIGHT] = 1;
+    app_cur_tab(app)->has_thread = 1;
+    cstr_copy_cstr(app_cur_tab(app)->thread.board, (isize)sizeof(app_cur_tab(app)->thread.board), "tv");
+    app_cur_tab(app)->thread.op_no = 777;
+    CHECK(chan_post_link_ctx_if_rclick(app, app_cur_tab(app), &inp, 779, 1, 0, 0));
+    CHECK(app->popover == POP_CONTEXT && app->ctx_menu.kind == CTX_KIND_LINK);
+    CHECK(str_eq(str_from_cstr(app->ctx_menu.link_url), STR("https://boards.4chan.org/tv/thread/777#p779")));
+
+    CommentToken url_tok = { .kind = TOK_URL, .url = STR("https://example.org/foo") };
+    CHECK(chan_tok_link_ctx_if_rclick(app, &inp, &url_tok, 0, 0));
+    CHECK(str_eq(str_from_cstr(app->ctx_menu.link_url), STR("https://example.org/foo")));
+    CHECK(!app->ctx_menu.can_open_new_tab);
+
+    /* 4. Post filter remembers scroll position on cancel (clear+click-off or Escape) and commits on Enter */
+    app->popover = POP_NONE;
+    inp.btn_pressed[OS_MBTN_RIGHT] = 0;
+    BrowserTab *ftab = app_cur_tab(app);
+    Arena *ta = &ftab->thread.arena;
+    *ta = arena_create(KB(64));
+    StrBuf jb = sb_from_buf(arena_push_raw(ta, char, KB(16)), KB(16));
+    sb_cstr(&jb, "{\"posts\":[{\"no\":777,\"resto\":0,\"time\":1000,\"com\":\"op post\"}");
+    for (i32 pi = 1; pi <= 25; ++pi) {
+        sb_fmt(&jb, ",{\"no\":%d,\"resto\":777,\"time\":%d,\"com\":\"reply line %d %s\"}",
+               777 + pi, 1000 + pi, pi, (pi == 3) ? "needle_match" : "filler text block");
+    }
+    sb_cstr(&jb, "]}");
+    CHECK(boundary_parse_thread_json(&ftab->thread, STR("tv"), 777, str_make(jb.buf, jb.len)));
+    ftab->has_thread = 1;
+    ftab->layout_gen++;
+
+    /* Initial layout + scroll down to y=420 */
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 2.0);
+    ftab->scroll.cur_y = 420.0f;
+    ftab->scroll.target_y = 420.0f;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 2.05);
+    CHECK(f32_abs(ftab->scroll.cur_y - 420.0f) < 1.0f);
+
+    /* Ctrl+F, type "needle" (never press Enter) -> jumps to 0 while remembering 420 */
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_F, OS_MOD_CTRL };
+    inp.key_count = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 2.1);
+    inp.key_count = 0;
+    CHECK(app->focus == FOCUS_FILTER);
+
+    mem_copy(inp.text_utf8, "needle", 6);
+    inp.text_len = 6;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 2.15);
+    inp.text_len = 0;
+    CHECK(ftab->has_filter_saved_scroll && f32_abs(ftab->filter_saved_scroll_y - 420.0f) < 1.0f);
+    CHECK(ftab->scroll.cur_y < 1.0f);
+
+    /* Clear filter box (Ctrl+A + Backspace) and click off -> restores scroll to 420! */
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_A, OS_MOD_CTRL };
+    inp.keys[1] = (OS_KeyEvent){ OS_KEY_BACKSPACE, 0 };
+    inp.key_count = 2;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 2.2);
+    inp.key_count = 0;
+    inp.mouse_x = 400;
+    inp.mouse_y = 300;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 2.25);
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    CHECK(app->focus == FOCUS_NONE && !ftab->has_filter_saved_scroll);
+    CHECK(f32_abs(ftab->scroll.cur_y - 420.0f) < 1.0f);
+
+    /* Escape while filtering without Enter also clears filter & restores 420 */
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_F, OS_MOD_CTRL };
+    inp.key_count = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 2.3);
+    inp.key_count = 0;
+    mem_copy(inp.text_utf8, "needle", 6);
+    inp.text_len = 6;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 2.35);
+    inp.text_len = 0;
+    CHECK(ftab->scroll.cur_y < 1.0f);
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_ESCAPE, 0 };
+    inp.key_count = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 2.4);
+    inp.key_count = 0;
+    CHECK(app->focus == FOCUS_NONE && ftab->filter_box.len == 0);
+    CHECK(f32_abs(ftab->scroll.cur_y - 420.0f) < 1.0f);
+
+    /* Pressing Enter commits filter so clearing later stays at 0 */
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_F, OS_MOD_CTRL };
+    inp.key_count = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 2.45);
+    inp.key_count = 0;
+    mem_copy(inp.text_utf8, "needle", 6);
+    inp.text_len = 6;
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_RETURN, 0 };
+    inp.key_count = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 2.5);
+    inp.text_len = 0;
+    inp.key_count = 0;
+    CHECK(app->focus == FOCUS_NONE && !ftab->has_filter_saved_scroll);
+
+    os_mem_free(fb);
+    app_shutdown(app);
+    os_mem_free(app);
+}
+
+static void test_window_placement_and_fullscreen(void) {
+    g_mock_config_len = 0;
+    g_mock_has_win_placement = 0;
+    g_mock_fullscreen = 0;
+    g_mock_fs_toggle_calls = 0;
+
+    /* 1. Multi-monitor negative position, size, and maximized state round-trip through config.ini */
+    AppState *a1 = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(a1);
+    CHECK(a1->saved_win.has_pos == 0 && a1->saved_win.maximized == 0);
+
+    OS_WindowPlacement moved = { -1600, 120, 1440, 900, 1, 1 };
+    os_window_set_initial_placement(&moved);
+
+    u32 *fb = (u32 *)os_mem_calloc(640u * 400u, sizeof(u32));
+    SwCanvas cv = {0};
+    canvas_init(&cv, fb, 640, 400);
+    OS_Input inp = {0};
+    inp.win_w = 1920;
+    inp.win_h = 1080;
+    inp.visible = 1;
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+
+    g_mock_now_sec = 5.0;
+    a1->config_save_state = CFG_SAVE_CLEAN;
+    app_update_and_render(a1, &inp, &cv, 5.0);
+    CHECK(a1->saved_win.has_pos == 1);
+    CHECK(a1->saved_win.x == -1600 && a1->saved_win.y == 120);
+    CHECK(a1->saved_win.w == 1440 && a1->saved_win.h == 900);
+    CHECK(a1->saved_win.maximized == 1);
+    CHECK(a1->config_save_state == CFG_SAVE_DEBOUNCED);
+
+    /* 2. F11 toggles fullscreen cleanly without overwriting saved normal placement */
+    g_mock_now_sec = 5.1;
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_F11, 0 };
+    inp.key_count = 1;
+    app_update_and_render(a1, &inp, &cv, 5.1);
+    CHECK(g_mock_fullscreen == 1 && g_mock_fs_toggle_calls == 1);
+    CHECK(a1->saved_win.w == 1440 && a1->saved_win.h == 900 && a1->saved_win.maximized == 1);
+
+    g_mock_now_sec = 5.2;
+    app_update_and_render(a1, &inp, &cv, 5.2);
+    CHECK(g_mock_fullscreen == 0 && g_mock_fs_toggle_calls == 2);
+
+    /* Debounced save flushes cleanly once debounce window elapses */
+    g_mock_now_sec = 5.6;
+    inp.key_count = 0;
+    app_update_and_render(a1, &inp, &cv, 5.6);
+    CHECK(a1->config_save_state == CFG_SAVE_CLEAN);
+
+    app_shutdown(a1);
+    os_mem_free(a1);
+
+    /* 3. Reloading config restores exact x, y, w, h, has_pos, maximized */
+    AppState *a2 = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(a2);
+    CHECK(a2->saved_win.has_pos == 1);
+    CHECK(a2->saved_win.x == -1600 && a2->saved_win.y == 120);
+    CHECK(a2->saved_win.w == 1440 && a2->saved_win.h == 900);
+    CHECK(a2->saved_win.maximized == 1);
+
+    /* 4. Live config hot-reload preserves live placement instead of resetting it */
+    a2->saved_win = (OS_WindowPlacement){ 200, 150, 1280, 720, 1, 0 };
+    g_mock_config_mtime += 10;
+    CHECK(app_reload_config_if_changed(a2, 100.0) == 1);
+    CHECK(a2->saved_win.x == 200 && a2->saved_win.y == 150 &&
+          a2->saved_win.w == 1280 && a2->saved_win.h == 720 &&
+          a2->saved_win.maximized == 0);
+
+    os_mem_free(fb);
+    app_shutdown(a2);
+    os_mem_free(a2);
+    g_mock_has_win_placement = 0;
+    g_mock_fullscreen = 0;
+    g_mock_config_len = 0;
+}
+
+static void test_custom_chrome_fitts_law(void) {
+    g_mock_config_len = 0;
+    g_mock_custom_chrome = 1;
+    g_mock_maximized = 1;
+    g_mock_fullscreen = 0;
+    g_mock_minimize_calls = 0;
+    g_mock_maximize_calls = 0;
+    g_mock_quit_calls = 0;
+    g_mock_caption_rect = rect_make(0, 0, 0, 0);
+
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    app->zoom = 1.0f;
+    app_create_tab(app, VIEW_CATALOG, "a", 0, STR("/a/"), 0, 1, 0);
+    CHECK(app->tab_count == 2 && app->active_tab == 1);
+
+    const i32 W = 1280;
+    const i32 H = 720;
+    u32 *fb = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    SwCanvas cv = {0};
+    OS_Input inp = {0};
+    inp.win_w = W;
+    inp.win_h = H;
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+
+    /* 1. Fitts's Law when maximized: clicking (0, 0) switches directly to tab 0 */
+    inp.mouse_x = 0;
+    inp.mouse_y = 0;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.0);
+    CHECK(app->active_tab == 0);
+
+    /* 2. Caption drag rect covers empty space between '+' and window controls when idle */
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.05);
+    i32 win_ctrl_w = 42 * 3;
+    CHECK(g_mock_caption_rect.y == 0 && g_mock_caption_rect.h == (i32)app->tw.tab_bar_h);
+    CHECK(g_mock_caption_rect.w > 200 && g_mock_caption_rect.x + g_mock_caption_rect.w == W - win_ctrl_w);
+
+    /* 3. Fitts's Law top-right corner (W - 1, 0) hits Close, plus Minimize & Maximize buttons */
+    inp.mouse_x = W - win_ctrl_w + 10;
+    inp.mouse_y = 0;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.1);
+    CHECK(g_mock_minimize_calls == 1);
+
+    inp.mouse_x = W - 42 * 2 + 10;
+    inp.mouse_y = 0;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.15);
+    CHECK(g_mock_maximize_calls == 1 && g_mock_maximized == 0);
+
+    inp.mouse_x = W - 1;
+    inp.mouse_y = 0;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.2);
+    CHECK(g_mock_quit_calls == 1);
+
+    /* 4. Open popover clears caption drag rect so clicks dismiss popover instead of dragging */
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    app->popover = POP_SETTINGS;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.25);
+    CHECK(g_mock_caption_rect.w == 0);
+
+    os_mem_free(fb);
+    app_shutdown(app);
+    os_mem_free(app);
+    g_mock_custom_chrome = 0;
+    g_mock_maximized = 0;
+    g_mock_caption_rect = rect_make(0, 0, 0, 0);
+}
+
+static void test_tab_drag_placement_regions(void) {
+    AppState *app = (AppState *)os_mem_alloc(sizeof(AppState));
+    app_init(app);
+    app->tw.font_ui_sm = 12;
+    app->zoom = 1.0f;
+    app_create_tab(app, VIEW_CATALOG, "a", 0, STR("/a/"), 0, 0, 0);
+    app_create_tab(app, VIEW_CATALOG, "tv", 0, STR("/tv/"), 0, 0, 0);
+    CHECK(app->tab_count == 3);
+
+    const i32 W = 900, H = 600;
+    u32 *fb = (u32 *)os_mem_alloc((usize)W * (usize)H * 4);
+    SwCanvas canvas;
+    OS_Input inp;
+    mem_zero(&inp, sizeof(inp));
+    i32 tab_y = 14;
+
+    /* At zoom=1.0, 3 catalog tabs (w=118, gap=3):
+       tab0=[4..122] mid=63, tab1=[125..243] mid=184, tab2=[246..364] mid=305 */
+    inp.mouse_x = 50;
+    inp.mouse_y = tab_y;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.0);
+    CHECK(app->tab_drag_state == TAB_DRAG_PRESSED && app->dragging_tab_idx == 0);
+
+    /* Drag tab 0 into left half of tab 1 (before mid=184) -> must stay no-op (target=0) */
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.mouse_x = 170;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.05);
+    CHECK(app->tab_drag_state == TAB_DRAG_ACTIVE && app->drag_tab_target_idx == 0);
+
+    /* Drag tab 0 past tab 1 midpoint (220 > 184) -> target=1 */
+    inp.mouse_x = 220;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.10);
+    CHECK(app->drag_tab_target_idx == 1);
+
+    /* Drag tab 0 past tab 2 midpoint (350 > 305) -> target=2 */
+    inp.mouse_x = 350;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.15);
+    CHECK(app->drag_tab_target_idx == 2);
+
+    /* Move back to gap 2 (x=220) and drop -> [a, g, tv] */
+    inp.mouse_x = 220;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.20);
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.25);
+    CHECK(app->tab_drag_state == TAB_DRAG_IDLE);
+    CHECK(cstr_eq(tab_cur_entry_c(&app->tabs[0])->board, "a"));
+    CHECK(cstr_eq(tab_cur_entry_c(&app->tabs[1])->board, "g"));
+    CHECK(cstr_eq(tab_cur_entry_c(&app->tabs[2])->board, "tv"));
+
+    /* Symmetric right-to-left: drag tab 2 into right half of tab 1 (x=240 > 184) -> no-op (target=2) */
+    inp.mouse_x = 330;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.30);
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.mouse_x = 240;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.35);
+    CHECK(app->tab_drag_state == TAB_DRAG_ACTIVE && app->drag_tab_target_idx == 2);
+
+    /* Past tab 1 midpoint (x=180 < 184) -> target=1; past tab 0 midpoint (x=50 < 63) -> target=0 */
+    inp.mouse_x = 180;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.40);
+    CHECK(app->drag_tab_target_idx == 1);
+    inp.mouse_x = 50;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.45);
+    CHECK(app->drag_tab_target_idx == 0);
+
+    /* Drop at gap 1 (x=180) -> [a, tv, g] */
+    inp.mouse_x = 180;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.50);
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.55);
+    CHECK(cstr_eq(tab_cur_entry_c(&app->tabs[0])->board, "a"));
+    CHECK(cstr_eq(tab_cur_entry_c(&app->tabs[1])->board, "tv"));
+    CHECK(cstr_eq(tab_cur_entry_c(&app->tabs[2])->board, "g"));
+
+    os_mem_free(fb);
+    app_shutdown(app);
+    os_mem_free(app);
 }

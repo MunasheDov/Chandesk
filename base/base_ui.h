@@ -106,19 +106,53 @@ typedef struct {
 /* ---- Single-Line POD TextBox ---- */
 
 enum {
-    BASE_TEXTBOX_CAP = 256,
+    BASE_TEXTBOX_CAP = 512,
+    UI_TB_SEL_ALPHA  = 110,
 };
 
 typedef struct {
     char  buf[BASE_TEXTBOX_CAP];
     isize len;
     isize cursor;
+    isize sel_anchor;
+    b32   has_sel;
+    b32   dragging;
+    i32   scroll_x;
 } TextBox;
+
+static inline void textbox_clear_sel(TextBox *tb) {
+    tb->has_sel = 0;
+    tb->sel_anchor = 0;
+}
+
+static inline void textbox_select_all(TextBox *tb) {
+    if (tb->len > 0) {
+        tb->has_sel = 1;
+        tb->sel_anchor = 0;
+        tb->cursor = tb->len;
+    } else {
+        textbox_clear_sel(tb);
+    }
+}
+
+static inline b32 textbox_sel_range(const TextBox *tb, isize *out_lo, isize *out_hi) {
+    if (!tb->has_sel || tb->sel_anchor == tb->cursor) return 0;
+    isize a = isize_clamp(0, tb->sel_anchor, tb->len);
+    isize b = isize_clamp(0, tb->cursor, tb->len);
+    if (a == b) return 0;
+    if (out_lo) *out_lo = a < b ? a : b;
+    if (out_hi) *out_hi = a < b ? b : a;
+    return 1;
+}
 
 static inline void textbox_clear(TextBox *tb) {
     tb->buf[0] = 0;
     tb->len = 0;
     tb->cursor = 0;
+    tb->sel_anchor = 0;
+    tb->has_sel = 0;
+    tb->dragging = 0;
+    tb->scroll_x = 0;
 }
 
 static inline void textbox_set(TextBox *tb, Str s) {
@@ -127,21 +161,104 @@ static inline void textbox_set(TextBox *tb, Str s) {
     tb->buf[n] = 0;
     tb->len = n;
     tb->cursor = n;
+    tb->sel_anchor = 0;
+    tb->has_sel = 0;
+    tb->dragging = 0;
+    tb->scroll_x = 0;
 }
 
 static inline Str textbox_str(const TextBox *tb) {
     return str_make(tb->buf, tb->len);
 }
 
+static inline b32 textbox_delete_range(TextBox *tb, isize lo, isize hi) {
+    lo = isize_clamp(0, lo, tb->len);
+    hi = isize_clamp(lo, hi, tb->len);
+    if (hi <= lo) return 0;
+    mem_move(tb->buf + lo, tb->buf + hi, (usize)(tb->len - hi));
+    tb->len -= (hi - lo);
+    tb->cursor = lo;
+    tb->buf[tb->len] = 0;
+    textbox_clear_sel(tb);
+    return 1;
+}
+
+static inline b32 textbox_delete_sel(TextBox *tb) {
+    isize lo = 0;
+    isize hi = 0;
+    if (!textbox_sel_range(tb, &lo, &hi)) return 0;
+    return textbox_delete_range(tb, lo, hi);
+}
+
+static inline b32 textbox_is_word_byte(u8 c) {
+    return ascii_is_alnum(c) || c == '_' || c > ASCII_DEL;
+}
+
+static inline isize textbox_step_left(const TextBox *tb, isize pos) {
+    if (pos <= 0) return 0;
+    pos--;
+    while (pos > 0 && ((u8)tb->buf[pos] & UTF8_CONT_MASK) == UTF8_CONT_TAG) pos--;
+    return pos;
+}
+
+static inline isize textbox_step_right(const TextBox *tb, isize pos) {
+    if (pos >= tb->len) return tb->len;
+    pos++;
+    while (pos < tb->len && ((u8)tb->buf[pos] & UTF8_CONT_MASK) == UTF8_CONT_TAG) pos++;
+    return pos;
+}
+
+static inline isize textbox_word_left(const TextBox *tb, isize pos) {
+    while (pos > 0 && !textbox_is_word_byte((u8)tb->buf[pos - 1])) {
+        pos = textbox_step_left(tb, pos);
+    }
+    while (pos > 0 && textbox_is_word_byte((u8)tb->buf[pos - 1])) {
+        pos = textbox_step_left(tb, pos);
+    }
+    return pos;
+}
+
+static inline isize textbox_word_right(const TextBox *tb, isize pos) {
+    while (pos < tb->len && !textbox_is_word_byte((u8)tb->buf[pos])) {
+        pos = textbox_step_right(tb, pos);
+    }
+    while (pos < tb->len && textbox_is_word_byte((u8)tb->buf[pos])) {
+        pos = textbox_step_right(tb, pos);
+    }
+    return pos;
+}
+
 static inline b32 textbox_insert(TextBox *tb, const u8 *bytes, isize len) {
-    isize add = isize_min(len, (isize)BASE_TEXTBOX_CAP - 1 - tb->len);
-    if (add <= 0) return 0;
-    mem_move(tb->buf + tb->cursor + add, tb->buf + tb->cursor, (usize)(tb->len - tb->cursor));
-    mem_copy(tb->buf + tb->cursor, bytes, (usize)add);
-    tb->len += add;
-    tb->cursor += add;
+    b32 changed = textbox_delete_sel(tb);
+    isize avail = (isize)BASE_TEXTBOX_CAP - 1 - tb->len;
+    if (avail <= 0 || !bytes || len <= 0) return changed;
+    isize clean_len = 0;
+    for (isize i = 0; i < len && clean_len < avail; ++i) {
+        if (bytes[i] != '\r' && bytes[i] != '\n') clean_len++;
+    }
+    if (clean_len <= 0) return changed;
+    mem_move(tb->buf + tb->cursor + clean_len, tb->buf + tb->cursor, (usize)(tb->len - tb->cursor));
+    isize w = 0;
+    for (isize i = 0; i < len && w < clean_len; ++i) {
+        if (bytes[i] != '\r' && bytes[i] != '\n') tb->buf[tb->cursor + w++] = (char)bytes[i];
+    }
+    tb->len += clean_len;
+    tb->cursor += clean_len;
     tb->buf[tb->len] = 0;
     return 1;
+}
+
+static inline void textbox_move_cursor(TextBox *tb, isize target, b32 extend_sel) {
+    if (extend_sel) {
+        if (!tb->has_sel) {
+            tb->has_sel = 1;
+            tb->sel_anchor = tb->cursor;
+        }
+    } else {
+        textbox_clear_sel(tb);
+    }
+    tb->cursor = isize_clamp(0, target, tb->len);
+    if (tb->has_sel && tb->sel_anchor == tb->cursor) textbox_clear_sel(tb);
 }
 
 static inline b32 textbox_handle_input(TextBox *tb, const OS_Input *inp, Arena *scratch, b32 *out_submit) {
@@ -152,42 +269,51 @@ static inline b32 textbox_handle_input(TextBox *tb, const OS_Input *inp, Arena *
     for (isize i = 0; i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
         u32 m = inp->keys[i].mods;
+        b32 ctrl  = (m & OS_MOD_CTRL) != 0;
+        b32 shift = (m & OS_MOD_SHIFT) != 0;
+        isize lo = 0;
+        isize hi = 0;
         if (k == OS_KEY_RETURN) {
             if (out_submit) *out_submit = 1;
-        } else if (k == OS_KEY_BACKSPACE && tb->cursor > 0) {
-            isize del = 1;
-            while (del < tb->cursor && (tb->buf[tb->cursor - del] & UTF8_CONT_MASK) == UTF8_CONT_TAG) del++;
-            mem_move(tb->buf + tb->cursor - del, tb->buf + tb->cursor, (usize)(tb->len - tb->cursor));
-            tb->len -= del;
-            tb->cursor -= del;
-            tb->buf[tb->len] = 0;
-            changed = 1;
-        } else if (k == OS_KEY_DELETE && tb->cursor < tb->len) {
-            isize del = 1;
-            while (tb->cursor + del < tb->len && (tb->buf[tb->cursor + del] & UTF8_CONT_MASK) == UTF8_CONT_TAG) del++;
-            mem_move(tb->buf + tb->cursor, tb->buf + tb->cursor + del, (usize)(tb->len - tb->cursor - del));
-            tb->len -= del;
-            tb->buf[tb->len] = 0;
-            changed = 1;
-        } else if (k == OS_KEY_LEFT && tb->cursor > 0) {
-            tb->cursor--;
-            while (tb->cursor > 0 && (tb->buf[tb->cursor] & UTF8_CONT_MASK) == UTF8_CONT_TAG) tb->cursor--;
-        } else if (k == OS_KEY_RIGHT && tb->cursor < tb->len) {
-            tb->cursor++;
-            while (tb->cursor < tb->len && (tb->buf[tb->cursor] & UTF8_CONT_MASK) == UTF8_CONT_TAG) tb->cursor++;
+        } else if (k == OS_KEY_BACKSPACE) {
+            if (textbox_delete_sel(tb)) changed = 1;
+            else if (tb->cursor > 0) {
+                isize dst = ctrl ? textbox_word_left(tb, tb->cursor) : textbox_step_left(tb, tb->cursor);
+                changed |= textbox_delete_range(tb, dst, tb->cursor);
+            }
+        } else if (k == OS_KEY_DELETE) {
+            if (textbox_delete_sel(tb)) changed = 1;
+            else if (tb->cursor < tb->len) {
+                isize dst = ctrl ? textbox_word_right(tb, tb->cursor) : textbox_step_right(tb, tb->cursor);
+                changed |= textbox_delete_range(tb, tb->cursor, dst);
+            }
+        } else if (k == OS_KEY_LEFT) {
+            isize dst = (!shift && !ctrl && textbox_sel_range(tb, &lo, &hi))
+                ? lo : (ctrl ? textbox_word_left(tb, tb->cursor) : textbox_step_left(tb, tb->cursor));
+            textbox_move_cursor(tb, dst, shift);
+        } else if (k == OS_KEY_RIGHT) {
+            isize dst = (!shift && !ctrl && textbox_sel_range(tb, &lo, &hi))
+                ? hi : (ctrl ? textbox_word_right(tb, tb->cursor) : textbox_step_right(tb, tb->cursor));
+            textbox_move_cursor(tb, dst, shift);
         } else if (k == OS_KEY_HOME) {
-            tb->cursor = 0;
+            textbox_move_cursor(tb, 0, shift);
         } else if (k == OS_KEY_END) {
-            tb->cursor = tb->len;
-        } else if ((m & OS_MOD_CTRL) && k == OS_KEY_V) {
+            textbox_move_cursor(tb, tb->len, shift);
+        } else if (ctrl && k == OS_KEY_A) {
+            textbox_select_all(tb);
+        } else if (ctrl && k == OS_KEY_V) {
             Str clip = os_clipboard_get(scratch);
             if (clip.len > 0) changed |= textbox_insert(tb, clip.data, clip.len);
-        } else if ((m & OS_MOD_CTRL) && k == OS_KEY_C) {
-            os_clipboard_set(textbox_str(tb));
-        } else if ((m & OS_MOD_CTRL) && k == OS_KEY_X) {
-            os_clipboard_set(textbox_str(tb));
-            textbox_clear(tb);
-            changed = 1;
+        } else if (ctrl && (k == OS_KEY_C || k == OS_KEY_X)) {
+            b32 has_s = textbox_sel_range(tb, &lo, &hi);
+            os_clipboard_set(has_s ? str_make(tb->buf + lo, hi - lo) : textbox_str(tb));
+            if (k == OS_KEY_X) {
+                if (has_s) changed |= textbox_delete_range(tb, lo, hi);
+                else {
+                    textbox_clear(tb);
+                    changed = 1;
+                }
+            }
         }
     }
     return changed;
@@ -302,31 +428,86 @@ static inline b32 ui_link_text(const UiFrame *ui, i32 x, i32 y, i32 font_px, Str
     return hot && ui->inp->btn_pressed[OS_MBTN_LEFT];
 }
 
-static inline b32 ui_textbox(const UiFrame *ui, Rect r, const TextBox *tb, Str placeholder, b32 focused) {
+static inline isize textbox_pos_from_x(const TextBox *tb, i32 px, i32 rel_x) {
+    if (rel_x <= 0 || tb->len <= 0) return 0;
+    isize pos = 0;
+    i32 prev_w = 0;
+    while (pos < tb->len) {
+        isize next = textbox_step_right(tb, pos);
+        i32 cur_w = os_text_width(OS_FONT_REGULAR, px, str_make(tb->buf, next));
+        if (rel_x < (prev_w + cur_w) / 2) return pos;
+        prev_w = cur_w;
+        pos = next;
+    }
+    return tb->len;
+}
+
+static inline b32 ui_textbox(const UiFrame *ui, Rect r, TextBox *tb, Str placeholder, b32 focused) {
     const UiStyle *st = ui->style;
     f32 z = ui->scale;
     b32 clicked = 0;
-    b32 hot = ui->allow_input && rect_contains(r, ui->inp->mouse_x, ui->inp->mouse_y);
-    if (hot) {
-        if (ui->cursor) *ui->cursor = OS_CURSOR_IBEAM;
-        if (ui->inp->btn_pressed[OS_MBTN_LEFT]) clicked = 1;
-    }
-    draw_rect_fill(ui->c, r, st->input_bg);
-    draw_rect_outline(ui->c, r, focused ? st->active_border : st->input_border, 1);
-
     i32 px = ui_font_px(z, UI_TB_FONT_PX);
     i32 pad_x = ui_sc(z, UI_TB_PAD_X, UI_BTN_PAD_X_MIN);
     i32 clip_x = ui_sc(z, UI_TB_CLIP_X, UI_CHECK_INS_MIN);
     i32 caret_pad = ui_sc(z, UI_TB_CARET_PAD, UI_CHECK_INS_MIN);
     i32 caret_w = i32_max(1, (i32)(z + UI_CARET_ROUND));
+    i32 inner_w = i32_max(1, r.w - pad_x * 2);
+
+    b32 hot = ui->allow_input && rect_contains(r, ui->inp->mouse_x, ui->inp->mouse_y);
+    if (hot) {
+        if (ui->cursor) *ui->cursor = OS_CURSOR_IBEAM;
+        if (ui->inp->btn_pressed[OS_MBTN_LEFT]) {
+            clicked = 1;
+            isize hit_pos = textbox_pos_from_x(tb, px, ui->inp->mouse_x - (r.x + pad_x) + tb->scroll_x);
+            tb->cursor = hit_pos;
+            tb->sel_anchor = hit_pos;
+            tb->has_sel = 0;
+            tb->dragging = focused ? 1 : 0;
+        }
+    }
+    if (!focused || !ui->inp->btn_down[OS_MBTN_LEFT]) {
+        tb->dragging = 0;
+    } else if (tb->dragging) {
+        isize drag_pos = textbox_pos_from_x(tb, px, ui->inp->mouse_x - (r.x + pad_x) + tb->scroll_x);
+        if (drag_pos != tb->cursor) {
+            tb->cursor = drag_pos;
+            tb->has_sel = (tb->cursor != tb->sel_anchor);
+            if (ui->needs_redraw) *ui->needs_redraw = 1;
+        }
+    }
+
+    i32 caret_rel = os_text_width(OS_FONT_REGULAR, px, str_make(tb->buf, tb->cursor));
+    i32 full_w = os_text_width(OS_FONT_REGULAR, px, textbox_str(tb));
+    if (focused) {
+        if (caret_rel - tb->scroll_x > inner_w - caret_w) {
+            tb->scroll_x = caret_rel - (inner_w - caret_w);
+        } else if (caret_rel - tb->scroll_x < 0) {
+            tb->scroll_x = caret_rel;
+        }
+    }
+    i32 max_scroll = i32_max(0, full_w - inner_w + caret_w);
+    tb->scroll_x = i32_clamp(0, tb->scroll_x, max_scroll);
+
+    draw_rect_fill(ui->c, r, st->input_bg);
+    draw_rect_outline(ui->c, r, focused ? st->active_border : st->input_border, 1);
+
     OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, px);
     i32 ty = r.y + (r.h - fm.line_height) / 2;
+    i32 tx = r.x + pad_x - tb->scroll_x;
     canvas_push_clip(ui->c, rect_make(r.x + clip_x, r.y + 1, i32_max(0, r.w - clip_x * 2), i32_max(0, r.h - 2)));
     if (tb->len > 0) {
-        draw_text(ui->c, OS_FONT_REGULAR, px, r.x + pad_x, ty, textbox_str(tb), st->text);
+        isize lo = 0;
+        isize hi = 0;
+        if (focused && textbox_sel_range(tb, &lo, &hi)) {
+            i32 sx0 = tx + os_text_width(OS_FONT_REGULAR, px, str_make(tb->buf, lo));
+            i32 sx1 = tx + os_text_width(OS_FONT_REGULAR, px, str_make(tb->buf, hi));
+            Color sel_col = st->accent_bg;
+            sel_col.a = UI_TB_SEL_ALPHA;
+            draw_rect_fill(ui->c, rect_make(sx0, r.y + caret_pad, i32_max(1, sx1 - sx0), i32_max(UI_CARET_MIN_H, r.h - caret_pad * 2)), sel_col);
+        }
+        draw_text(ui->c, OS_FONT_REGULAR, px, tx, ty, textbox_str(tb), st->text);
         if (focused) {
-            i32 cx = r.x + pad_x + os_text_width(OS_FONT_REGULAR, px, str_make(tb->buf, tb->cursor));
-            draw_rect_fill(ui->c, rect_make(cx, r.y + caret_pad, caret_w, i32_max(UI_CARET_MIN_H, r.h - caret_pad * 2)), st->text);
+            draw_rect_fill(ui->c, rect_make(tx + caret_rel, r.y + caret_pad, caret_w, i32_max(UI_CARET_MIN_H, r.h - caret_pad * 2)), st->text);
         }
     } else {
         Color ph = st->muted;

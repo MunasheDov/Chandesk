@@ -10,6 +10,9 @@
 #include "base/base_prof.h"
 #include "app/chan_jobs.h"
 #include "app/chan_ui.h"
+#ifndef _WIN32
+#include "gen/icon_data.h"
+#endif
 
 #ifdef CHANDESK_BENCH
 #include "app/chan_bench.h"
@@ -19,15 +22,19 @@ extern b32 chan_jobs_take_wakeup(void);
 
 static f64 chan_next_timer_deadline(const AppState *app) {
     f64 next_t = 0.0;
-    if (app->config_dirty && app->config_save_at > 0.0) {
+    if (app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0) {
         next_t = app->config_save_at;
     }
-    const BrowserTab *tab = (app->active_tab >= 0 && app->active_tab < app->tab_count)
-        ? &app->tabs[app->active_tab]
-        : 0;
-    if (tab && tab->auto_refresh && tab->next_auto_refresh_t > 0.0) {
-        if (next_t <= 0.0 || tab->next_auto_refresh_t < next_t) {
-            next_t = tab->next_auto_refresh_t;
+    for (i32 i = 0; i < app->tab_count; ++i) {
+        const BrowserTab *t = &app->tabs[i];
+        if (tab_can_auto_refresh(t) && t->next_auto_refresh_t > 0.0) {
+            f64 r_at = t->next_auto_refresh_t;
+            if (app->last_api_req_t > 0.0 && app->last_api_req_t + app->tw.api_min_interval_sec > r_at) {
+                r_at = app->last_api_req_t + app->tw.api_min_interval_sec;
+            }
+            if (next_t <= 0.0 || r_at < next_t) {
+                next_t = r_at;
+            }
         }
     }
     if (!app->prune_done && app->prune_at_sec > 0.0) {
@@ -40,16 +47,16 @@ static f64 chan_next_timer_deadline(const AppState *app) {
             next_t = app->mem_trim_at_sec;
         }
     }
-    if (app->boards_refresh_pending && app->boards_refresh_at_sec > 0.0) {
+    if (app->boards_refresh_pending) {
         f64 b_at = app->boards_refresh_at_sec;
         if (app->last_api_req_t > 0.0 && app->last_api_req_t + app->tw.api_min_interval_sec > b_at) {
             b_at = app->last_api_req_t + app->tw.api_min_interval_sec;
         }
-        if (next_t <= 0.0 || b_at < next_t) {
+        if (b_at > 0.0 && (next_t <= 0.0 || b_at < next_t)) {
             next_t = b_at;
         }
     }
-    if (app->hover_pref_board[0] && !app->hover_pref_fired) {
+    if (app->hover_pref_state == HOVER_PREF_ARMED) {
         f64 pref_at = app->hover_pref_since + app->tw.hover_prefetch_sec;
         if (app->last_api_req_t > 0.0 && app->last_api_req_t + app->tw.api_min_interval_sec > pref_at) {
             pref_at = app->last_api_req_t + app->tw.api_min_interval_sec;
@@ -91,19 +98,28 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
     app_init(app);
     PROF_END();
 
-    i32 init_w = app->saved_win_w > 0 ? app->saved_win_w : app->tw.default_win_w;
-    i32 init_h = app->saved_win_h > 0 ? app->saved_win_h : app->tw.default_win_h;
+    i32 init_w = app->saved_win.w > 0 ? app->saved_win.w : app->tw.default_win_w;
+    i32 init_h = app->saved_win.h > 0 ? app->saved_win.h : app->tw.default_win_h;
+    os_window_set_initial_placement(&app->saved_win);
+    os_window_set_custom_chrome(1);
     PROF_BEGIN("os_window_init");
     b32 win_ok = os_window_init(init_w, init_h, "ChanDesk");
     PROF_END();
     PROF_END(); /* startup_total */
     if (!win_ok) {
-        app_shutdown(app);
+        OS_WindowPlacement final_wp = {0};
+    if (os_window_get_placement(&final_wp)) {
+        app->saved_win = final_wp;
+    }
+    app_shutdown(app);
         chan_jobs_shutdown();
         os_font_shutdown();
         os_mem_free(app);
         return 1;
     }
+#ifndef _WIN32
+    os_set_window_icon(kChanWindowIcons, countof(kChanWindowIcons));
+#endif
 
     i32 fb_w = 0;
     i32 fb_h = 0;
@@ -160,9 +176,9 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
                 PROF_END();
             }
         } else if (act == OS_STEP_TIMER_ONLY) {
-            if (app->config_dirty && app->config_save_at > 0.0 && now >= app->config_save_at) {
+            if (app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0 && now >= app->config_save_at) {
                 app_save_config(app);
-                app->config_dirty = 0;
+                app->config_save_state = CFG_SAVE_CLEAN;
                 app->config_save_at = 0.0;
             }
             if ((!app->prune_done && app->prune_at_sec > 0.0 && now >= app->prune_at_sec) ||
@@ -182,12 +198,17 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
 #endif
     }
 
+    OS_WindowPlacement final_wp = {0};
+    if (os_window_get_placement(&final_wp)) {
+        app->saved_win = final_wp;
+    }
     app_shutdown(app);
     chan_jobs_shutdown();
     prof_shutdown();
     os_font_shutdown();
     os_window_shutdown();
     os_mem_free(app);
+    os_scratch_release();
     return 0;
 }
 

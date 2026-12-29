@@ -96,6 +96,8 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
 
     b32 new_vf = 0;
     OS_VideoFrame vf = os_video_poll(vp->video, &new_vf);
+    if (vf.ready && !vf.playing && !vp->loop) vp->playing = 0;
+    if (vp->scrub_state == VSCRUB_GRACE && ui->now_sec >= vp->seek_grace_until) vp->scrub_state = VSCRUB_IDLE;
     if (new_vf && ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     if (vp->playing && !vf.failed && ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     if (out_vid_w) *out_vid_w = vf.w;
@@ -177,7 +179,7 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
         os_video_set_volume(vp->video, app->volume, vp->muted);
     }
 
-    f64 disp_pos = (vp->scrubbing || ui->now_sec < vp->seek_grace_until) ? vp->scrub_val_sec : vf.pos_sec;
+    f64 disp_pos = (vp->scrub_state != VSCRUB_IDLE) ? vp->scrub_val_sec : vf.pos_sec;
     char tlbl[WID_TIME_LBL_CAP];
     i32 p_s = i32_max(0, (i32)disp_pos);
     i32 d_s = i32_max(0, (i32)vf.dur_sec);
@@ -194,14 +196,14 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
     b32 scr_hot = ui->f.allow_input && rect_contains(scr, inp->mouse_x, inp->mouse_y);
     if (scr_hot && ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
     if (scr_hot && inp->btn_pressed[OS_MBTN_LEFT] && vf.dur_sec > 0.0) {
-        vp->scrubbing = 1;
+        vp->scrub_state = VSCRUB_DRAGGING;
         os_video_set_volume(vp->video, app->volume, 1);
         f64 frac = f64_clamp(0.0, (f64)(inp->mouse_x - scr.x) / (f64)i32_max(1, scr.w), 1.0);
         vp->scrub_val_sec = frac * vf.dur_sec;
         vp->last_seek_t = ui->now_sec;
         os_video_seek(vp->video, vp->scrub_val_sec, 0);
     }
-    if (vp->scrubbing) {
+    if (vp->scrub_state == VSCRUB_DRAGGING) {
         if (inp->btn_down[OS_MBTN_LEFT] && vf.dur_sec > 0.0) {
             f64 frac = f64_clamp(0.0, (f64)(inp->mouse_x - scr.x) / (f64)i32_max(1, scr.w), 1.0);
             vp->scrub_val_sec = frac * vf.dur_sec;
@@ -210,7 +212,7 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
                 os_video_seek(vp->video, vp->scrub_val_sec, 0);
             }
         } else {
-            vp->scrubbing = 0;
+            vp->scrub_state = VSCRUB_GRACE;
             vp->seek_grace_until = ui->now_sec + app->tw.seek_grace_sec;
             os_video_seek(vp->video, vp->scrub_val_sec, 1);
             os_video_set_volume(vp->video, app->volume, vp->muted);
@@ -218,13 +220,13 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
         if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     }
 
-    i32 trk_h = (scr_hot || vp->scrubbing) ? ui_sc(z, WID_TRK_H_HOT_DP, WID_TRK_H_HOT_MIN) : ui_sc(z, WID_TRK_H_DP, WID_TRK_H_MIN);
+    i32 trk_h = (scr_hot || vp->scrub_state == VSCRUB_DRAGGING) ? ui_sc(z, WID_TRK_H_HOT_DP, WID_TRK_H_HOT_MIN) : ui_sc(z, WID_TRK_H_DP, WID_TRK_H_MIN);
     i32 trk_y = scr.y + (scr.h - trk_h) / 2;
     draw_rect_fill(c, rect_make(scr.x, trk_y, scr.w, trk_h), th->input_bg);
     f64 frac = (vf.dur_sec > WID_DUR_MIN_EPS) ? f64_clamp(0.0, disp_pos / vf.dur_sec, 1.0) : 0.0;
     i32 fill_w = (i32)(frac * (f64)scr.w + 0.5);
     if (fill_w > 0) draw_rect_fill(c, rect_make(scr.x, trk_y, fill_w, trk_h), th->quotelink);
-    if (scr_hot && !vp->scrubbing) {
+    if (scr_hot && vp->scrub_state != VSCRUB_DRAGGING) {
         draw_rect_fill(c, rect_make(inp->mouse_x, scr.y + 2, 1, scr.h - WID_SCR_CURSOR_PAD), rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, WID_SCR_CURSOR_A));
     }
     i32 knob_w = ui_sc(z, WID_KNOB_W_DP, WID_KNOB_W_MIN);

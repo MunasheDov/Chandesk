@@ -345,6 +345,40 @@ static inline void arena_temp_end(ArenaTemp t) {
     a->beg = t.saved_beg;
 }
 
+/* ---- Thread-Local Alternating Scratch Arena Pair (Eliminates Arena Coloring & Large Stacks) ---- */
+
+enum {
+    BASE_SCRATCH_COUNT    = 2,
+    BASE_SCRATCH_ARENA_KB = 64,
+};
+
+Arena *os_scratch_pool(void);    /* Returns this thread's Arena[BASE_SCRATCH_COUNT] pair */
+void   os_scratch_release(void); /* Frees this thread's scratch arenas (thread exit / shutdown) */
+
+static inline ArenaTemp scratch_begin(Arena *const *conflicts, isize conflict_count) {
+    Arena *pool = os_scratch_pool();
+    Arena *chosen = &pool[0];
+    for (isize i = 0; i < BASE_SCRATCH_COUNT; ++i) {
+        b32 clash = 0;
+        for (isize c = 0; c < conflict_count; ++c) {
+            if (conflicts[c] == &pool[i]) {
+                clash = 1;
+                break;
+            }
+        }
+        if (!clash) {
+            chosen = &pool[i];
+            break;
+        }
+    }
+    if (!chosen->cur) *chosen = arena_create(KB(BASE_SCRATCH_ARENA_KB));
+    return arena_temp_begin(chosen);
+}
+
+static inline void scratch_end(ArenaTemp scratch) {
+    arena_temp_end(scratch);
+}
+
 /* ---- Fast Non-Cryptographic Hashes (FNV-1a / SplitMix64) ---- */
 
 static const u64 FNV1A_64_OFFSET     = 0xcbf29ce484222325ull;

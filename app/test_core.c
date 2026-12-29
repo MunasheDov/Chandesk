@@ -50,6 +50,30 @@ i32 memcmp(const void *a, const void *b, usize n) {
     return 0;
 }
 
+__attribute__((naked, used))
+void ___chkstk_ms(void) {
+    __asm__ volatile(
+        "pushq %%rcx\n\t"
+        "pushq %%rax\n\t"
+        "cmpq  $0x1000, %%rax\n\t"
+        "lea   24(%%rsp), %%rcx\n\t"
+        "jb    2f\n\t"
+        "1:\n\t"
+        "subq  $0x1000, %%rcx\n\t"
+        "orq   $0, (%%rcx)\n\t"
+        "subq  $0x1000, %%rax\n\t"
+        "cmpq  $0x1000, %%rax\n\t"
+        "ja    1b\n\t"
+        "2:\n\t"
+        "subq  %%rax, %%rcx\n\t"
+        "orq   $0, (%%rcx)\n\t"
+        "popq  %%rax\n\t"
+        "popq  %%rcx\n\t"
+        "ret\n\t"
+        :::
+    );
+}
+
 void *os_mem_alloc(usize size) { return HeapAlloc(GetProcessHeap(), 0, size ? size : 1); }
 
 void *os_mem_calloc(usize count, usize elem_size) {
@@ -278,7 +302,7 @@ static void test_session_persistence_and_settings(void) {
     app->tabs[0].scroll.cur_y = 640.5f;
     app->tabs[0].scroll.target_y = 640.5f;
     app->tabs[0].has_pending_restore_scroll = 0;
-    app->tabs[0].needs_fetch = 0;
+    app->tabs[0].fetch_state = TAB_FETCH_IDLE;
 
     /* Add tab 1 (/g/ thread with pipes, quotes & backslashes in title, scroll=1850.0, plus back history!) */
     app->tab_count = 2;
@@ -298,7 +322,7 @@ static void test_session_persistence_and_settings(void) {
     app->tabs[1].scroll.cur_y = 1850.0f;
     app->tabs[1].scroll.target_y = 1850.0f;
     app->tabs[1].has_pending_restore_scroll = 0;
-    app->tabs[1].needs_fetch = 0;
+    app->tabs[1].fetch_state = TAB_FETCH_IDLE;
     app->active_tab = 1;
     app->show_video_type = 1;
 
@@ -323,7 +347,7 @@ static void test_session_persistence_and_settings(void) {
     CHECK(str_eq(str_from_cstr(app2->tabs[0].history[0].board), STR("tv")));
     CHECK(f32_abs(app2->tabs[0].pending_restore_scroll - 640.5f) < 0.2f);
     CHECK(app2->tabs[0].has_pending_restore_scroll == 1);
-    CHECK(app2->tabs[0].needs_fetch == 1); /* inactive tab lazy-fetched */
+    CHECK(app2->tabs[0].fetch_state == TAB_FETCH_DEFERRED); /* inactive tab lazy-fetched */
 
     CHECK(app2->tabs[1].history_len == 2);
     CHECK(app2->tabs[1].history_idx == 1);
@@ -332,7 +356,7 @@ static void test_session_persistence_and_settings(void) {
     CHECK(str_eq(str_from_cstr(app2->tabs[1].history[1].title), STR("Test | \"Quoted\" \\ Thread")));
     CHECK(f32_abs(app2->tabs[1].pending_restore_scroll - 1850.0f) < 0.2f);
     CHECK(f32_abs(app2->tabs[1].history[0].scroll_y - 320.0f) < 0.2f);
-    CHECK(app2->tabs[1].needs_fetch == 0); /* active tab fetched immediately */
+    CHECK(app2->tabs[1].fetch_state != TAB_FETCH_DEFERRED); /* active tab fetched immediately */
 
     /* 3. Shut down immediately WITHOUT ever visiting tab 0: verify tab 0's scroll_y=640.5 is NOT wiped! */
     app_shutdown(app2);
@@ -386,8 +410,12 @@ static void test_sort_dropdown_and_hovercard(void) {
     u32 border_px = 0xFF000000u | ((u32)th->bar_border.r << 16) | ((u32)th->bar_border.g << 8) | (u32)th->bar_border.b;
     i32 theme_btn_x = W - 6 - 104;
     i32 settings_btn_x = theme_btn_x - 46 - 82;
+    i32 top_h = (i32)app->tw.top_bar_h;
+    i32 tabs_h = (i32)app->tw.tab_bar_h;
+    i32 tool_h = (i32)app->tw.tool_bar_h;
+    i32 nav_bot = tabs_h + top_h;
     inp.mouse_x = settings_btn_x + 20;
-    inp.mouse_y = 14;
+    inp.mouse_y = tabs_h + 14;
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&canvas, fb, W, H);
@@ -395,8 +423,8 @@ static void test_sort_dropdown_and_hovercard(void) {
     CHECK(app->popover == POP_SETTINGS);
     CHECK(nr_settings == 1);
     i32 sp_x = i32_clamp(6, settings_btn_x + 78 - 270, i32_max(6, W - 270 - 6));
-    CHECK(fb[34 * W + sp_x + 10] == border_px);             /* top border of Settings popover */
-    CHECK(fb[(34 + 230 - 1) * W + sp_x + 10] == border_px); /* bottom border of Settings popover */
+    CHECK(fb[(nav_bot + 2) * W + sp_x + 10] == border_px);             /* top border of Settings popover */
+    CHECK(fb[(nav_bot + 2 + 230 - 1) * W + sp_x + 10] == border_px);   /* bottom border of Settings popover */
 
     /* Verify whole-UI scale at 150% zoom (chrome bars + Settings popover all scale proportionally!) */
     app->zoom = 1.5f;
@@ -405,11 +433,14 @@ static void test_sort_dropdown_and_hovercard(void) {
     inp.btn_down[OS_MBTN_LEFT] = 0;
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 0.97);
-    /* At 1.5x: top_h=48, tabs_h=42, tool_h=48, status_h=36 */
-    CHECK(fb[(48 - 1) * W + 10] == border_px);           /* top bar bottom border */
-    CHECK(fb[(48 + 42 - 1) * W + W - 8] == border_px);   /* tab bar bottom border */
-    CHECK(fb[(48 + 42 + 48 - 1) * W + 10] == border_px); /* toolbar bottom border */
-    CHECK(fb[(H - 36) * W + 10] == border_px);           /* status bar top border */
+    i32 s_top = (i32)(app->tw.top_bar_h * 1.5f + 0.5f);
+    i32 s_tabs = (i32)(app->tw.tab_bar_h * 1.5f + 0.5f);
+    i32 s_tool = (i32)(app->tw.tool_bar_h * 1.5f + 0.5f);
+    i32 s_stat = (i32)(app->tw.status_bar_h * 1.5f + 0.5f);
+    CHECK(fb[(s_tabs - 1) * W + W - 8] == border_px);               /* tab bar bottom border */
+    CHECK(fb[(s_tabs + s_top - 1) * W + 10] == border_px);          /* nav bar bottom border */
+    CHECK(fb[(s_tabs + s_top + s_tool - 1) * W + 10] == border_px); /* toolbar bottom border */
+    CHECK(fb[(H - s_stat) * W + 10] == border_px);                  /* status bar top border */
 
     /* Click scaled Settings button at 1.5x and confirm scaled popover opens on frame 1! */
     i32 s_gap_l = (i32)(6.0f * 1.5f + 0.5f);
@@ -419,7 +450,7 @@ static void test_sort_dropdown_and_hovercard(void) {
     i32 s_set_w = (i32)(78.0f * 1.5f + 0.5f);
     i32 s_set_x = s_sfw_x - (s_set_w + s_gap_m);
     inp.mouse_x = s_set_x + 20;
-    inp.mouse_y = 24;
+    inp.mouse_y = s_tabs + 24;
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&canvas, fb, W, H);
@@ -427,7 +458,7 @@ static void test_sort_dropdown_and_hovercard(void) {
     CHECK(app->popover == POP_SETTINGS);
     i32 s_pw = (i32)(270.0f * 1.5f + 0.5f);
     i32 s_px = i32_clamp(6, s_set_x + s_set_w - s_pw, i32_max(6, W - s_pw - 6));
-    CHECK(fb[(48 + 2) * W + s_px + 10] == border_px);
+    CHECK(fb[(s_tabs + s_top + 2) * W + s_px + 10] == border_px);
 
     /* Restore 1.0x for subsequent checks */
     app->zoom = 1.0f;
@@ -435,7 +466,7 @@ static void test_sort_dropdown_and_hovercard(void) {
 
     /* Switch directly from POP_SETTINGS -> POP_THEME on a single ButtonPress frame and verify exact border! */
     inp.mouse_x = theme_btn_x + 30;
-    inp.mouse_y = 14;
+    inp.mouse_y = tabs_h + 14;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&canvas, fb, W, H);
     b32 nr_theme = app_update_and_render(app, &inp, &canvas, 0.98);
@@ -443,20 +474,20 @@ static void test_sort_dropdown_and_hovercard(void) {
     CHECK(nr_theme == 1);
     i32 tp_x = i32_clamp(6, theme_btn_x + 104 - 126, i32_max(6, W - 126 - 6));
     i32 tp_h = THEME_COUNT * 28 + 8;
-    CHECK(fb[34 * W + tp_x + 10] == border_px);
-    CHECK(fb[(34 + tp_h - 1) * W + tp_x + 10] == border_px);
+    CHECK(fb[(nav_bot + 2) * W + tp_x + 10] == border_px);
+    CHECK(fb[(nav_bot + 2 + tp_h - 1) * W + tp_x + 10] == border_px);
 
     /* Click Sort button directly from POP_THEME on a single ButtonPress frame (fixed x independent of board title!) */
-    i32 sort_x = 250 + 210 + os_text_width(OS_FONT_REGULAR, 12, STR("Sort:")) + 6;
+    i32 sort_x = 250 + 210 + os_text_width(OS_FONT_REGULAR, (i32)app->tw.font_ui_sm, STR("Sort:")) + 6;
     CHECK(sort_x > 460);
     inp.mouse_x = sort_x + 30;
-    inp.mouse_y = 32 + 28 + 14;
+    inp.mouse_y = top_h + tabs_h + 14;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&canvas, fb, W, H);
     b32 nr_sort_open = app_update_and_render(app, &inp, &canvas, 1.0);
     CHECK(app->popover == POP_SORT);
     CHECK(nr_sort_open == 1);
-    i32 sort_py = 32 + 28 + 32 + 2;
+    i32 sort_py = top_h + tabs_h + tool_h + 2;
     i32 sort_ph = SORT_COUNT * 26 + 8;
     CHECK(fb[sort_py * W + sort_x + 10] == border_px);
     CHECK(fb[(sort_py + sort_ph - 1) * W + sort_x + 10] == border_px);
@@ -619,7 +650,7 @@ static void test_media_context_menu_and_embeds(void) {
     inp.mouse_in_window = 1;
 
     /* Right-click on first catalog thumbnail (centered in card 0) */
-    i32 content_y = 32 + 28 + 32;
+    i32 content_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h + (i32)app->tw.tool_bar_h;
     inp.mouse_x = 110;
     inp.mouse_y = content_y + 70;
     inp.btn_down[OS_MBTN_RIGHT] = 1;
@@ -652,7 +683,7 @@ static void test_media_context_menu_and_embeds(void) {
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 1.1);
     CHECK(app->popover == POP_CONTEXT);
-    CHECK(app->ctx_menu.is_thread_ctx == 1);
+    CHECK(app->ctx_menu.kind == CTX_KIND_THREAD);
 
     inp.btn_down[OS_MBTN_RIGHT] = 0;
     inp.btn_pressed[OS_MBTN_RIGHT] = 0;
@@ -761,20 +792,21 @@ static void test_media_context_menu_and_embeds(void) {
 
     /* 8. Live preview & zero deadspace on Theme dropdown (hover previews live, Escape reverts!) */
     i32 theme_btn_x = W - 6 - 104;
+    i32 nav_bot = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h;
     inp.mouse_x = theme_btn_x + 20;
-    inp.mouse_y = 14;
+    inp.mouse_y = (i32)app->tw.tab_bar_h + 14;
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 1.55);
     CHECK(app->popover == POP_THEME && app->theme_id == THEME_TOMORROW);
 
-    /* Hover Yotsuba B (row 1) at exact top boundary y = 34 + 4 + 28 -> ZERO deadspace + live preview! */
+    /* Hover Yotsuba B (row 1) at exact top boundary y = nav_bot + 2 + 4 + 28 -> ZERO deadspace + live preview! */
     inp.btn_down[OS_MBTN_LEFT] = 0;
     inp.btn_pressed[OS_MBTN_LEFT] = 0;
     i32 tp_x = i32_clamp(6, theme_btn_x + 104 - 126, i32_max(6, W - 126 - 6));
     inp.mouse_x = tp_x + 30;
-    inp.mouse_y = 34 + 4 + 28;
+    inp.mouse_y = nav_bot + 2 + 4 + 28;
     canvas_init(&canvas, fb, W, H);
     b32 nr_prev = app_update_and_render(app, &inp, &canvas, 1.6);
     CHECK(app->theme_id == THEME_YOTSUBA_B);
@@ -836,6 +868,7 @@ static void test_media_context_menu_and_embeds(void) {
 
 static i32 run_all_tests(void) {
     test_arena_and_str();
+    test_scratch_arena_pair();
     test_chunked_arena_lifecycle();
     test_generated_containers();
     test_os_loop_pacing();
@@ -849,8 +882,14 @@ static i32 run_all_tests(void) {
     test_session_persistence_and_settings();
     test_sort_dropdown_and_hovercard();
     test_media_context_menu_and_embeds();
+    test_address_bar_and_link_copying();
     test_app_state_space_navigation_and_interactions();
     test_startup_scheduling_and_prefetch();
+    test_explicit_state_machines();
+    test_tab_drag_placement_regions();
+    test_window_placement_and_fullscreen();
+    test_custom_chrome_fitts_law();
+    os_scratch_release();
     test_log(0, "Core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

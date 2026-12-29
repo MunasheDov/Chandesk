@@ -20,6 +20,7 @@ enum {
     X11_BTN_BACK              = 8,
     X11_BTN_FWD               = 9,
     X11_CURSOR_COUNT          = 3,
+    X11_RESIZE_DIR_COUNT      = 8,
     X11_TITLE_CAP             = 256,
     X11_SHM_MODE              = 0600,
     X11_IMAGE_BPP             = 32,
@@ -30,7 +31,11 @@ enum {
     X11_WIN_MIN_W             = 320,
     X11_WIN_MIN_H             = 240,
     X11_WIN_BG_COLOR          = 0x1D1F21u,
-    X11_ATOM_COUNT            = 19,
+    X11_ATOM_COUNT            = 26,
+    X11_EWMH_STATE_TOGGLE     = 2,
+    X11_EWMH_SRC_APP          = 1,
+    X11_EWMH_IDX_SRC          = 3,
+    X11_FRAME_EXTENTS_LEN     = 4,
     X11_CLIP_MODE_TEXT        = 1,
     X11_CLIP_MODE_MEDIA       = 2,
     X11_CLIP_TARGETS_CAP      = 12,
@@ -71,6 +76,13 @@ enum {
     X11_ATOM_PROP             = 16,
     X11_ATOM_NET_WM_STATE     = 17,
     X11_ATOM_NET_WM_STATE_HID = 18,
+    X11_ATOM_NET_WM_ICON      = 19,
+    X11_ATOM_NET_WM_MAX_H     = 20,
+    X11_ATOM_NET_WM_MAX_V     = 21,
+    X11_ATOM_NET_WM_FS        = 22,
+    X11_ATOM_NET_FRAME_EXT    = 23,
+    X11_ATOM_MOTIF_WM_HINTS   = 24,
+    X11_ATOM_NET_WM_MOVERESIZE = 25,
 };
 
 static const f32 X11_DEFAULT_REFRESH_HZ    = 60.0f;
@@ -181,6 +193,10 @@ static struct {
     int      (*utf8_lookup_string)(XIC, XKeyPressedEvent *, char *, int, KeySym *, Status *);
     Bool     (*translate_coords)(Display *, Window, Window, int, int, int *, int *, Window *);
     char    *(*resource_manager_string)(Display *);
+    int      (*move_resize_window)(Display *, Window, int, int, unsigned int, unsigned int);
+    void     (*set_wm_normal_hints)(Display *, Window, XSizeHints *);
+    Status   (*iconify_window)(Display *, Window, int);
+    int      (*ungrab_pointer)(Display *, Time);
 
     /* XShm */
     Bool     (*shm_query)(Display *);
@@ -262,6 +278,10 @@ static b32 x11_load_symbols(void) {
         DL_OPT_ENTRY(g_x11.utf8_lookup_string,        "Xutf8LookupString"),
         DL_OPT_ENTRY(g_x11.translate_coords,          "XTranslateCoordinates"),
         DL_OPT_ENTRY(g_x11.resource_manager_string,   "XResourceManagerString"),
+        DL_OPT_ENTRY(g_x11.move_resize_window,        "XMoveResizeWindow"),
+        DL_OPT_ENTRY(g_x11.set_wm_normal_hints,       "XSetWMNormalHints"),
+        DL_OPT_ENTRY(g_x11.iconify_window,            "XIconifyWindow"),
+        DL_OPT_ENTRY(g_x11.ungrab_pointer,            "XUngrabPointer"),
     };
     g_x11.ok = dl_load_syms(g_x11.lib, kX11Syms, countof(kX11Syms));
 
@@ -358,8 +378,13 @@ static f32 x11_query_refresh_hz(Display *dpy, Window root, Window win, i32 w, i3
     return best_hz > 0.0f ? best_hz : (fallback_hz > 0.0f ? fallback_hz : X11_DEFAULT_REFRESH_HZ);
 }
 
-static b32 x11_is_wm_state_hidden(Display *dpy, Window win, Atom atom_state, Atom atom_hidden) {
-    if (!dpy || win == None || atom_state == None || atom_hidden == None) return 0;
+static void x11_query_wm_state(Display *dpy, Window win, Atom atom_state,
+                               Atom atom_hidden, Atom atom_max_h, Atom atom_max_v, Atom atom_fs,
+                               b32 *out_hidden, b32 *out_maximized, b32 *out_fullscreen) {
+    if (out_hidden) *out_hidden = 0;
+    if (out_maximized) *out_maximized = 0;
+    if (out_fullscreen) *out_fullscreen = 0;
+    if (!dpy || win == None || atom_state == None) return;
     Atom actual_type = None;
     int actual_fmt = 0;
     unsigned long nitems = 0;
@@ -367,20 +392,43 @@ static b32 x11_is_wm_state_hidden(Display *dpy, Window win, Atom atom_state, Ato
     unsigned char *data = 0;
     if (g_x11.get_window_property(dpy, win, atom_state, 0, X11_PROP_LEN_32, False, XA_ATOM,
                                   &actual_type, &actual_fmt, &nitems, &after, &data) != Success || !data) {
-        return 0;
+        return;
     }
-    b32 hidden = 0;
+    b32 max_h = 0;
+    b32 max_v = 0;
     if (actual_fmt == X11_PROP_FMT_32) {
         const Atom *atoms = (const Atom *)data;
         for (unsigned long i = 0; i < nitems; ++i) {
-            if (atoms[i] == atom_hidden) {
-                hidden = 1;
-                break;
-            }
+            if (atom_hidden != None && atoms[i] == atom_hidden && out_hidden) *out_hidden = 1;
+            if (atom_max_h != None && atoms[i] == atom_max_h) max_h = 1;
+            if (atom_max_v != None && atoms[i] == atom_max_v) max_v = 1;
+            if (atom_fs != None && atoms[i] == atom_fs && out_fullscreen) *out_fullscreen = 1;
         }
     }
+    if (out_maximized) *out_maximized = (max_h && max_v) ? 1 : 0;
     g_x11.xfree(data);
-    return hidden;
+}
+
+static void x11_query_frame_extents(Display *dpy, Window win, Atom atom_ext,
+                                    i32 *out_left, i32 *out_top) {
+    if (out_left) *out_left = 0;
+    if (out_top) *out_top = 0;
+    if (!dpy || win == None || atom_ext == None) return;
+    Atom actual_type = None;
+    int actual_fmt = 0;
+    unsigned long nitems = 0;
+    unsigned long after = 0;
+    unsigned char *data = 0;
+    if (g_x11.get_window_property(dpy, win, atom_ext, 0, X11_FRAME_EXTENTS_LEN, False, XA_CARDINAL,
+                                  &actual_type, &actual_fmt, &nitems, &after, &data) != Success || !data) {
+        return;
+    }
+    if (actual_fmt == X11_PROP_FMT_32 && nitems >= X11_FRAME_EXTENTS_LEN) {
+        const unsigned long *ext = (const unsigned long *)data;
+        if (out_left) *out_left = (i32)ext[0];
+        if (out_top)  *out_top  = (i32)ext[2];
+    }
+    g_x11.xfree(data);
 }
 
 static inline OS_Key x11_translate_key(KeySym ks) {
@@ -399,6 +447,7 @@ static inline OS_Key x11_translate_key(KeySym ks) {
         case XK_Page_Up:   case XK_KP_Page_Up:   return OS_KEY_PAGE_UP;
         case XK_Page_Down: case XK_KP_Page_Down: return OS_KEY_PAGE_DOWN;
         case XK_F5:                              return OS_KEY_F5;
+        case XK_F11:                             return OS_KEY_F11;
         case XK_plus:  case XK_equal:      case XK_KP_Add:      return OS_KEY_PLUS;
         case XK_minus: case XK_underscore: case XK_KP_Subtract: return OS_KEY_MINUS;
         case XK_0: case XK_KP_0: return OS_KEY_ZERO;

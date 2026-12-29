@@ -134,13 +134,14 @@ void tab_collapse_all_media(AppState *app, BrowserTab *tab) {
 
 void app_close_popover(AppState *app, BrowserTab *tab, b32 commit) {
     if (!commit) {
-        if (app->has_preview_theme) app->theme_id = app->preview_orig_theme;
-        if (app->has_preview_sort && tab) tab->sort_mode = app->preview_orig_sort;
+        if (app->preview_kind == PREVIEW_THEME) app->theme_id = app->preview_orig_theme;
+        else if (app->preview_kind == PREVIEW_SORT && tab) tab->sort_mode = app->preview_orig_sort;
     }
-    app->has_preview_theme = 0;
-    app->has_preview_sort = 0;
+    app->preview_kind = PREVIEW_NONE;
     app->popover = POP_NONE;
-    if (app->focus == FOCUS_BOARD_SEARCH) app->focus = FOCUS_NONE;
+    if (app->focus == FOCUS_BOARD_SEARCH || app->focus == FOCUS_UPDATER_URL) {
+        app->focus = FOCUS_NONE;
+    }
 }
 
 void app_toggle_popover(AppState *app, BrowserTab *tab, ActivePopover target) {
@@ -152,14 +153,18 @@ void app_toggle_popover(AppState *app, BrowserTab *tab, ActivePopover target) {
     app->popover = target;
     if (target == POP_THEME) {
         app->preview_orig_theme = app->theme_id;
-        app->has_preview_theme = 1;
+        app->preview_kind = PREVIEW_THEME;
     } else if (target == POP_SORT && tab) {
         app->preview_orig_sort = tab->sort_mode;
-        app->has_preview_sort = 1;
+        app->preview_kind = PREVIEW_SORT;
     } else if (target == POP_BOARDS) {
         app->focus = FOCUS_BOARD_SEARCH;
         textbox_clear(&app->board_search_box);
         mem_zero(&app->board_pop_scroll, sizeof(app->board_pop_scroll));
+        if (app->board_count == 0 && app->boards_req_id == 0) {
+            app->boards_refresh_pending = 1;
+            app->boards_refresh_at_sec = 0.0;
+        }
     }
 }
 
@@ -190,7 +195,7 @@ void app_open_media_context_menu(AppState *app, i32 x, i32 y, Str copy_img_url, 
     mem_zero(&app->ctx_menu, sizeof(app->ctx_menu));
     app->ctx_menu.x = x;
     app->ctx_menu.y = y;
-    app->ctx_menu.is_thread_ctx = 0;
+    app->ctx_menu.kind = CTX_KIND_MEDIA;
     cstr_copy(app->ctx_menu.copy_img_url, (isize)sizeof(app->ctx_menu.copy_img_url),
               copy_img_url.len > 0 ? copy_img_url : link_url);
     cstr_copy(app->ctx_menu.link_url, (isize)sizeof(app->ctx_menu.link_url), link_url);
@@ -232,7 +237,7 @@ void app_open_thread_context_menu(AppState *app, i32 x, i32 y, const char *board
     mem_zero(&app->ctx_menu, sizeof(app->ctx_menu));
     app->ctx_menu.x = x;
     app->ctx_menu.y = y;
-    app->ctx_menu.is_thread_ctx = 1;
+    app->ctx_menu.kind = CTX_KIND_THREAD;
     if (board) cstr_copy_cstr(app->ctx_menu.thread_board, (isize)sizeof(app->ctx_menu.thread_board), board);
     app->ctx_menu.thread_no = thread_no;
     cstr_fmt(app->ctx_menu.link_url, (isize)sizeof(app->ctx_menu.link_url),
@@ -251,6 +256,82 @@ void app_open_thread_context_menu(AppState *app, i32 x, i32 y, const char *board
     app->popover = POP_CONTEXT;
 }
 
+void app_open_link_context_menu(AppState *app, i32 x, i32 y, Str link_url, const char *board,
+                                i64 thread_no, i64 post_no, b32 can_open_new_tab, b32 is_post_link) {
+    if (link_url.len <= 0) return;
+    app_close_popover(app, app_cur_tab(app), 0);
+    hover_media_stop(app);
+    app->hover_quote.active = 0;
+    mem_zero(&app->ctx_menu, sizeof(app->ctx_menu));
+    app->ctx_menu.x = x;
+    app->ctx_menu.y = y;
+    app->ctx_menu.kind = CTX_KIND_LINK;
+    cstr_copy(app->ctx_menu.link_url, (isize)sizeof(app->ctx_menu.link_url), link_url);
+    if (board && board[0]) cstr_copy_cstr(app->ctx_menu.thread_board, (isize)sizeof(app->ctx_menu.thread_board), board);
+    app->ctx_menu.thread_no = thread_no;
+    app->ctx_menu.post_no = post_no;
+    app->ctx_menu.can_open_new_tab = can_open_new_tab;
+    app->ctx_menu.is_post_link = is_post_link;
+    app->popover = POP_CONTEXT;
+}
+
+void app_open_addr_context_menu(AppState *app, i32 x, i32 y) {
+    app_close_popover(app, app_cur_tab(app), 0);
+    hover_media_stop(app);
+    app->hover_quote.active = 0;
+    mem_zero(&app->ctx_menu, sizeof(app->ctx_menu));
+    app->ctx_menu.x = x;
+    app->ctx_menu.y = y;
+    app->ctx_menu.kind = CTX_KIND_ADDR;
+    app->popover = POP_CONTEXT;
+}
+
+b32 chan_post_link_ctx_if_rclick(AppState *app, const BrowserTab *tab, const OS_Input *inp,
+                                 i64 post_no, b32 can_new_tab, b32 *out_opened_ctx, b32 *out_needs_redraw) {
+    if (!inp->btn_pressed[OS_MBTN_RIGHT] || !tab || !tab->has_thread || post_no <= 0) return 0;
+    char url[EMBED_URL_CAP];
+    cstr_fmt(url, (isize)sizeof(url), "https://boards.4chan.org/%s/thread/%lld#p%lld",
+             tab->thread.board, tab->thread.op_no, post_no);
+    app_open_link_context_menu(app, inp->mouse_x, inp->mouse_y, str_from_cstr(url),
+                               tab->thread.board, tab->thread.op_no, post_no, can_new_tab, 1);
+    if (out_opened_ctx) *out_opened_ctx = 1;
+    if (out_needs_redraw) *out_needs_redraw = 1;
+    return 1;
+}
+
+b32 chan_tok_link_ctx_if_rclick(AppState *app, const OS_Input *inp, const CommentToken *tok,
+                                b32 *out_opened_ctx, b32 *out_needs_redraw) {
+    if (!inp->btn_pressed[OS_MBTN_RIGHT] || !tok) return 0;
+    if (tok->kind == TOK_CROSSLINK && tok->target_board.len > 0) {
+        char bc[NAV_BOARD_CAP];
+        cstr_copy(bc, (isize)sizeof(bc), tok->target_board);
+        char url[EMBED_URL_CAP];
+        if (tok->target_thread > 0 && tok->target_no > 0 && tok->target_no != tok->target_thread) {
+            cstr_fmt(url, (isize)sizeof(url), "https://boards.4chan.org/%s/thread/%lld#p%lld",
+                     bc, tok->target_thread, tok->target_no);
+        } else if (tok->target_thread > 0) {
+            cstr_fmt(url, (isize)sizeof(url), "https://boards.4chan.org/%s/thread/%lld", bc, tok->target_thread);
+        } else {
+            cstr_fmt(url, (isize)sizeof(url), "https://boards.4chan.org/%s/catalog", bc);
+        }
+        app_open_link_context_menu(app, inp->mouse_x, inp->mouse_y, str_from_cstr(url),
+                                   bc, tok->target_thread, tok->target_no, 1, tok->target_no > 0);
+    } else if (tok->kind == TOK_URL && tok->url.len > 0) {
+        Str cb = STR_EMPTY;
+        i64 cth = 0;
+        i64 cpo = 0;
+        b32 is_4c = parse_4chan_ref(tok->url, 0, &cb, &cth, &cpo) && cb.len > 0;
+        char bc[NAV_BOARD_CAP] = {0};
+        if (is_4c) cstr_copy(bc, (isize)sizeof(bc), cb);
+        app_open_link_context_menu(app, inp->mouse_x, inp->mouse_y, tok->url, bc, cth, cpo, is_4c, 0);
+    } else {
+        return 0;
+    }
+    if (out_opened_ctx) *out_opened_ctx = 1;
+    if (out_needs_redraw) *out_needs_redraw = 1;
+    return 1;
+}
+
 void tab_clear_thread_state(AppState *app, BrowserTab *tab) {
     tab_collapse_all_media(app, tab);
     mem_zero(tab->inlines, sizeof(tab->inlines));
@@ -258,9 +339,11 @@ void tab_clear_thread_state(AppState *app, BrowserTab *tab) {
     tab->spoiler_count = 0;
     tab->highlighted_post_no = 0;
     tab->error_msg[0] = 0;
-    tab->auto_refresh = 0;
-    tab->unread_count = 0;
+    tab->next_auto_refresh_t = 0.0;
+    tab->read_post_count = 0;
     tab->is_dead = 0;
+    tab->has_filter_saved_scroll = 0;
+    tab->filter_saved_scroll_y = 0.0f;
     if (tab->has_thread) {
         arena_destroy(&tab->thread.arena);
         mem_zero(&tab->thread, sizeof(tab->thread));
@@ -277,9 +360,31 @@ void tab_destroy(AppState *app, BrowserTab *tab) {
     mem_zero(tab, sizeof(*tab));
 }
 
+void app_format_entry_url(const HistoryEntry *e, char *dst, isize cap) {
+    if (!dst || cap <= 0) return;
+    dst[0] = 0;
+    if (!e || !e->board[0]) return;
+    if (e->kind == VIEW_THREAD && e->thread_no > 0) {
+        cstr_fmt(dst, cap, "https://boards.4chan.org/%s/thread/%lld", e->board, e->thread_no);
+    } else {
+        cstr_fmt(dst, cap, "https://boards.4chan.org/%s/catalog", e->board);
+    }
+}
+
+void app_sync_address_bar(AppState *app) {
+    if (!app) return;
+    const HistoryEntry *e = tab_cur_entry_c(app_cur_tab(app));
+    char url[EMBED_URL_CAP];
+    app_format_entry_url(e, url, (isize)sizeof(url));
+    textbox_set(&app->jump_box, str_from_cstr(url));
+    app->jump_box.cursor = 0;
+    app->jump_box.scroll_x = 0;
+}
+
 void app_sync_window_title(AppState *app) {
     const BrowserTab *tab = app_cur_tab(app);
     const HistoryEntry *e = tab_cur_entry_c(tab);
+    if (app->focus != FOCUS_JUMP) app_sync_address_bar(app);
     if (!e) {
         os_set_window_title("ChanDesk");
         return;
@@ -300,14 +405,14 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
     BrowserTab *tab = &app->tabs[tab_idx];
     HistoryEntry *e = tab_cur_entry(tab);
     if (!e) return;
-    tab->needs_fetch = 0;
+    tab->fetch_state = TAB_FETCH_IDLE;
 
     char url[URL_CAP];
     if (e->kind == VIEW_CATALOG) {
         CatalogData *cached = app_find_catalog(app, e->board);
         if (!force && cached && cached->thread_count > 0 && cached->fetched_at > 0.0 &&
             (os_now_sec() - cached->fetched_at) < app->tw.catalog_ttl_sec) {
-            tab->loading = 0;
+            tab->fetch_state = TAB_FETCH_IDLE;
             tab_apply_pending_scroll(tab);
             chan_prefetch_catalog_thumbs(cached, i32_max(NAV_THUMB_MIN_PX, (i32)(app->tw.catalog_thumb_max * app->zoom)), app->tw.catalog_prefetch_n);
             app_set_status(app, "/%s/ (%lld threads, cached)", e->board, (i64)cached->thread_count);
@@ -335,7 +440,7 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
                               ? cat_for_ims->last_modified
                               : 0;
         cstr_fmt(url, (isize)sizeof(url), "https://a.4cdn.org/%s/catalog.json", e->board);
-        tab->loading = 1;
+        tab->fetch_state = TAB_FETCH_LOADING;
         tab->error_msg[0] = 0;
         tab->pending_req_id = chan_http_fetch_async(CHAN_HTTP_CATALOG, url, ims, e->board, 0, tab_idx);
         app->last_api_req_t = os_now_sec();
@@ -354,8 +459,11 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
                     mem_zero(pt, sizeof(*pt));
                     app->pref_threads_at[pi] = 0.0;
                     tab->has_thread = 1;
-                    tab->loading = 0;
+                    tab->fetch_state = TAB_FETCH_IDLE;
                     tab->error_msg[0] = 0;
+                    app_apply_thread_read_mark(app, tab, e->board, e->thread_no);
+                    tab->is_dead = (tab->thread.post_count > 0 && tab->thread.posts[0].archived) ? 1 : 0;
+                    tab->next_auto_refresh_t = tab->is_dead ? 0.0 : (now_s + tab_auto_refresh_interval(app, tab_idx));
                     tab->layout_gen++;
                     if (tab->thread.post_count > 0 && tab->thread.posts[0].sub.len > 0) {
                         cstr_copy(e->title, (isize)sizeof(e->title), tab->thread.posts[0].sub);
@@ -371,7 +479,7 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
         const char *ims = (!force && tab->has_thread && tab->thread.op_no == e->thread_no && tab->thread.last_modified[0])
                               ? tab->thread.last_modified
                               : 0;
-        tab->loading = 1;
+        tab->fetch_state = TAB_FETCH_LOADING;
         tab->error_msg[0] = 0;
         tab->pending_req_id = chan_http_fetch_async(CHAN_HTTP_THREAD, url, ims, e->board, e->thread_no, tab_idx);
         app->last_api_req_t = os_now_sec();
@@ -383,11 +491,7 @@ static void tab_push_history(AppState *app, i32 tab_idx, HistoryEntry entry, b32
     if (tab_idx < 0 || tab_idx >= app->tab_count) return;
     BrowserTab *tab = &app->tabs[tab_idx];
     HistoryEntry *cur = tab_cur_entry(tab);
-    if (cur) {
-        if (!tab->has_pending_restore_scroll && !tab->needs_fetch) {
-            cur->scroll_y = tab->scroll.cur_y;
-        }
-    }
+    if (cur && tab_can_save_scroll(tab)) cur->scroll_y = tab->scroll.cur_y;
     if (tab->history_idx + 1 < tab->history_len) {
         tab->history_len = tab->history_idx + 1;
     }
@@ -404,7 +508,7 @@ static void tab_push_history(AppState *app, i32 tab_idx, HistoryEntry entry, b32
     mem_zero(&tab->scroll, sizeof(tab->scroll));
     tab->pending_scroll_post = entry.scroll_to_post;
     tab->has_pending_restore_scroll = 0;
-    tab->needs_fetch = 0;
+    tab->fetch_state = TAB_FETCH_IDLE;
     hover_media_stop(app);
     app->hover_quote.active = 0;
     chan_image_bump_view_gen();
@@ -455,11 +559,7 @@ void app_history_step(AppState *app, i32 delta) {
     i32 next_idx = tab->history_idx + delta;
     if (next_idx < 0 || next_idx >= tab->history_len) return;
     HistoryEntry *cur = tab_cur_entry(tab);
-    if (cur) {
-        if (!tab->has_pending_restore_scroll && !tab->needs_fetch) {
-            cur->scroll_y = tab->scroll.cur_y;
-        }
-    }
+    if (cur && tab_can_save_scroll(tab)) cur->scroll_y = tab->scroll.cur_y;
     tab->history_idx = next_idx;
     tab_clear_thread_state(app, tab);
     textbox_clear(&tab->filter_box);
@@ -486,7 +586,7 @@ void app_set_zoom(AppState *app, f32 z) {
     f32 clamped = f32_clamp(app->tw.zoom_min, f32_floor(z * NAV_PCT_SCALE + 0.5f) / NAV_PCT_SCALE, app->tw.zoom_max);
     if (f32_abs(clamped - app->zoom) < NAV_EPS_TINY) return;
     app->zoom = clamped;
-    app->config_dirty = 1;
+    app->config_save_state = CFG_SAVE_IMMEDIATE;
     app->hover_quote.active = 0;
     for (i32 i = 0; i < app->tab_count; ++i) app->tabs[i].layout_gen++;
     app_set_status(app, "Zoom: %d%%", (i32)(clamped * NAV_PCT_SCALE + 0.5f));
@@ -494,7 +594,7 @@ void app_set_zoom(AppState *app, f32 z) {
 
 void app_set_volume(AppState *app, f32 vol) {
     app->volume = f32_clamp(0.0f, f32_floor(vol * NAV_PCT_SCALE + 0.5f) / NAV_PCT_SCALE, 1.0f);
-    app->config_dirty = 1;
+    app->config_save_state = CFG_SAVE_IMMEDIATE;
     b32 is_muted = (app->volume <= NAV_EPS_TINY);
     if (app->hover_media.video.id != 0) {
         os_video_set_volume(app->hover_media.video, app->volume, is_muted);
@@ -504,7 +604,7 @@ void app_set_volume(AppState *app, f32 vol) {
             ExpandedMedia *em = &app->tabs[t].expanded[i];
             if (em->used && em->vp.video.id != 0) {
                 em->vp.muted = is_muted;
-                os_video_set_volume(em->vp.video, app->volume, em->vp.muted || em->vp.scrubbing);
+                os_video_set_volume(em->vp.video, app->volume, em->vp.muted || em->vp.scrub_state == VSCRUB_DRAGGING);
             }
         }
     }
@@ -512,7 +612,7 @@ void app_set_volume(AppState *app, f32 vol) {
         EmbeddedLink *el = &app->embeds[i];
         if (el->used && el->vp.video.id != 0) {
             el->vp.muted = is_muted;
-            os_video_set_volume(el->vp.video, app->volume, el->vp.muted || el->vp.scrubbing);
+            os_video_set_volume(el->vp.video, app->volume, el->vp.muted || el->vp.scrub_state == VSCRUB_DRAGGING);
         }
     }
 }
@@ -603,86 +703,94 @@ static BrowserTab *app_find_tab_by_id(AppState *app, u64 tab_id) {
 
 b32 app_poll_http(AppState *app, f64 now_sec) {
     b32 any = 0;
-    ChanHttpResult res;
-    while (chan_http_poll_result(&res)) {
+    ArenaTemp scratch = scratch_begin(0, 0);
+    ChanHttpResult *res = arena_new(scratch.arena, ChanHttpResult);
+    while (res && chan_http_poll_result(res)) {
         any = 1;
-        if (res.kind == CHAN_HTTP_BOARDS) {
-            if (res.status_code == HTTP_OK && res.parsed_ok) {
+        if (res->kind == CHAN_HTTP_BOARDS) {
+            if (res->req_id == app->boards_req_id) app->boards_req_id = 0;
+            if (res->status_code == HTTP_OK && res->parsed_ok) {
                 arena_destroy(&app->boards_arena);
-                app->boards_arena = res.boards_arena;
-                app->boards       = res.boards;
-                app->board_count  = res.board_count;
-                mem_zero(&res.boards_arena, sizeof(res.boards_arena));
-                res.boards        = 0;
-                res.board_count   = 0;
+                app->boards_arena = res->boards_arena;
+                app->boards       = res->boards;
+                app->board_count  = res->board_count;
+                mem_zero(&res->boards_arena, sizeof(res->boards_arena));
+                res->boards       = 0;
+                res->board_count  = 0;
             }
-        } else if (res.kind == CHAN_HTTP_CATALOG) {
+        } else if (res->kind == CHAN_HTTP_CATALOG) {
             i32 matched_idx = -1;
-            BrowserTab *tab = app_find_tab_by_req(app, res.req_id, res.tab_index, &matched_idx);
-            if (res.not_modified) {
-                CatalogData *slot = app_find_catalog(app, res.board);
+            BrowserTab *tab = app_find_tab_by_req(app, res->req_id, res->tab_index, &matched_idx);
+            if (res->not_modified) {
+                CatalogData *slot = app_find_catalog(app, res->board);
                 if (slot) {
                     slot->fetched_at = now_sec;
                     app_set_status(app, "/%s/ (%lld threads, up to date)", slot->board, (i64)slot->thread_count);
                 }
                 tab_apply_pending_scroll(tab);
-            } else if (res.status_code == HTTP_OK && res.parsed_ok) {
-                CatalogData *slot = app_alloc_catalog_slot(app, res.board);
-                *slot = res.catalog;
-                mem_zero(&res.catalog, sizeof(res.catalog));
+            } else if (res->status_code == HTTP_OK && res->parsed_ok) {
+                CatalogData *slot = app_alloc_catalog_slot(app, res->board);
+                *slot = res->catalog;
+                mem_zero(&res->catalog, sizeof(res->catalog));
                 slot->fetched_at = now_sec;
                 app_set_status(app, "Loaded /%s/ (%lld threads)", slot->board, (i64)slot->thread_count);
                 tab_apply_pending_scroll(tab);
-            } else if (tab && tab->pending_req_id == res.req_id) {
-                if (res.status_code == HTTP_OK && !res.parsed_ok) {
-                    cstr_fmt(tab->error_msg, (isize)sizeof(tab->error_msg), "Failed to parse /%s/ catalog", res.board);
+            } else if (tab && tab->pending_req_id == res->req_id) {
+                if (res->status_code == HTTP_OK && !res->parsed_ok) {
+                    cstr_fmt(tab->error_msg, (isize)sizeof(tab->error_msg), "Failed to parse /%s/ catalog", res->board);
                 } else {
-                    cstr_fmt(tab->error_msg, (isize)sizeof(tab->error_msg), "Catalog error: %.105s", res.error);
+                    cstr_fmt(tab->error_msg, (isize)sizeof(tab->error_msg), "Catalog error: %.105s", res->error);
                 }
-                app_set_status(app, "/%s/: %s", res.board, tab->error_msg);
+                app_set_status(app, "/%s/: %s", res->board, tab->error_msg);
             }
-            if (tab && tab->pending_req_id == res.req_id) tab->loading = 0;
-        } else if (res.kind == CHAN_HTTP_PREFETCH_CATALOG) {
-            if (res.status_code == HTTP_OK && res.parsed_ok) {
-                CatalogData *slot = app_alloc_catalog_slot(app, res.board);
-                *slot = res.catalog;
-                mem_zero(&res.catalog, sizeof(res.catalog));
+            if (tab && tab->pending_req_id == res->req_id) tab->fetch_state = TAB_FETCH_IDLE;
+        } else if (res->kind == CHAN_HTTP_PREFETCH_CATALOG) {
+            if (res->status_code == HTTP_OK && res->parsed_ok) {
+                CatalogData *slot = app_alloc_catalog_slot(app, res->board);
+                *slot = res->catalog;
+                mem_zero(&res->catalog, sizeof(res->catalog));
                 slot->fetched_at = now_sec;
             }
-        } else if (res.kind == CHAN_HTTP_PREFETCH_THREAD) {
-            if (res.status_code == HTTP_OK && res.parsed_ok) {
+        } else if (res->kind == CHAN_HTTP_PREFETCH_THREAD) {
+            if (res->status_code == HTTP_OK && res->parsed_ok) {
                 i32 slot_i = app->pref_thread_next & 1;
                 arena_destroy(&app->pref_threads[slot_i].arena);
-                app->pref_threads[slot_i] = res.thread;
-                mem_zero(&res.thread, sizeof(res.thread));
+                app->pref_threads[slot_i] = res->thread;
+                mem_zero(&res->thread, sizeof(res->thread));
                 app->pref_threads_at[slot_i] = now_sec;
                 app->pref_thread_next = (slot_i + 1) & 1;
             }
-        } else if (res.kind == CHAN_HTTP_THREAD) {
+        } else if (res->kind == CHAN_HTTP_THREAD) {
             i32 matched_idx = -1;
-            BrowserTab *tab = app_find_tab_by_req(app, res.req_id, res.tab_index, &matched_idx);
-            if (tab && tab->pending_req_id == res.req_id) {
-                tab->loading = 0;
-                if (res.not_modified) {
-                    app_set_status(app, "/%s/ #%lld: No new replies", res.board, res.thread_no);
-                } else if (res.status_code == HTTP_OK && res.parsed_ok) {
+            BrowserTab *tab = app_find_tab_by_req(app, res->req_id, res->tab_index, &matched_idx);
+            if (tab && tab->pending_req_id == res->req_id) {
+                tab->fetch_state = TAB_FETCH_IDLE;
+                if (res->not_modified) {
+                    tab->next_auto_refresh_t = tab->is_dead ? 0.0 : (now_sec + tab_auto_refresh_interval(app, matched_idx));
+                    if (matched_idx == app->active_tab) {
+                        app_set_status(app, "/%s/ #%lld: No new replies", res->board, res->thread_no);
+                    }
+                } else if (res->status_code == HTTP_OK && res->parsed_ok) {
                     i32 prev_count = tab->has_thread ? (i32)tab->thread.post_count : 0;
-                    if (prev_count > 0 && res.thread.post_count > prev_count) {
-                        res.thread.unread_from_idx = prev_count;
+                    i32 new_count = (i32)res->thread.post_count;
+                    if (prev_count > 0 && tab->read_post_count > new_count) {
+                        tab->read_post_count = new_count;
+                    }
+                    if (prev_count > 0 && tab->read_post_count > 0 && tab->read_post_count < new_count) {
+                        res->thread.unread_from_idx = tab->read_post_count;
                     }
                     if (tab->has_thread) arena_destroy(&tab->thread.arena);
-                    tab->thread = res.thread;
-                    mem_zero(&res.thread, sizeof(res.thread));
-                    cstr_fmt(tab->thread.last_modified, (isize)sizeof(tab->thread.last_modified), "%s", res.last_modified);
+                    tab->thread = res->thread;
+                    mem_zero(&res->thread, sizeof(res->thread));
+                    cstr_fmt(tab->thread.last_modified, (isize)sizeof(tab->thread.last_modified), "%s", res->last_modified);
                     tab->has_thread = 1;
+                    if (prev_count == 0) {
+                        app_apply_thread_read_mark(app, tab, res->board, res->thread_no);
+                    }
                     tab->layout_gen++;
 
-                    if (tab->thread.post_count > 0 && tab->thread.posts[0].archived) {
-                        tab->is_dead = 1;
-                        tab->auto_refresh = 0;
-                    } else {
-                        tab->is_dead = 0;
-                    }
+                    tab->is_dead = (tab->thread.post_count > 0 && tab->thread.posts[0].archived) ? 1 : 0;
+                    tab->next_auto_refresh_t = tab->is_dead ? 0.0 : (now_sec + tab_auto_refresh_interval(app, matched_idx));
 
                     HistoryEntry *e = tab_cur_entry(tab);
                     if (e) {
@@ -693,38 +801,38 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                     }
                     if (prev_count > 0 && tab->thread.post_count > prev_count) {
                         i32 added = (i32)(tab->thread.post_count - prev_count);
-                        if (matched_idx != app->active_tab) {
-                            tab->unread_count += added;
-                        } else {
-                            tab->unread_count = 0;
-                        }
                         app_set_status(app, "/%s/ #%lld: +%lld new replies",
-                                       res.board, res.thread_no, (i64)added);
-                    } else {
+                                       res->board, res->thread_no, (i64)added);
+                    } else if (matched_idx == app->active_tab || prev_count == 0) {
                         app_set_status(app, "Loaded /%s/ #%lld (%lld posts)",
-                                       res.board, res.thread_no, (i64)tab->thread.post_count);
+                                       res->board, res->thread_no, (i64)tab->thread.post_count);
                     }
                     tab_apply_pending_scroll(tab);
-                } else if (res.status_code == HTTP_OK && !res.parsed_ok) {
+                } else if (res->status_code == HTTP_OK && !res->parsed_ok) {
+                    if (tab->has_thread && !tab->is_dead) {
+                        tab->next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, matched_idx);
+                    }
                     cstr_copy(tab->error_msg, (isize)sizeof(tab->error_msg), STR("Failed to parse thread data"));
-                    app_set_status(app, "/%s/ #%lld: %s", res.board, res.thread_no, tab->error_msg);
+                    app_set_status(app, "/%s/ #%lld: %s", res->board, res->thread_no, tab->error_msg);
                 } else {
-                    if (res.status_code == HTTP_NOT_FOUND) {
+                    if (res->status_code == HTTP_NOT_FOUND) {
                         cstr_copy(tab->error_msg, (isize)sizeof(tab->error_msg), STR("404 — Thread pruned / archived"));
                         tab->is_dead = 1;
-                        tab->auto_refresh = 0;
+                        tab->next_auto_refresh_t = 0.0;
                     } else {
-                        cstr_fmt(tab->error_msg, (isize)sizeof(tab->error_msg), "Error: %.115s", res.error);
+                        if (tab->has_thread && !tab->is_dead) {
+                            tab->next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, matched_idx);
+                        }
+                        cstr_fmt(tab->error_msg, (isize)sizeof(tab->error_msg), "Error: %.115s", res->error);
                     }
-                    app_set_status(app, "/%s/ #%lld: %s", res.board, res.thread_no, tab->error_msg);
+                    app_set_status(app, "/%s/ #%lld: %s", res->board, res->thread_no, tab->error_msg);
                 }
             }
-        } else if (res.kind == CHAN_HTTP_EMBED_YOUTUBE || res.kind == CHAN_HTTP_EMBED_X) {
+        } else if (res->kind == CHAN_HTTP_EMBED_YOUTUBE || res->kind == CHAN_HTTP_EMBED_X) {
             for (i32 ei = 0; ei < MAX_EMBEDDED_LINKS; ++ei) {
                 EmbeddedLink *el = &app->embeds[ei];
-                if (!el->used || el->meta_req_id != res.req_id) continue;
-                el->meta_loading = 0;
-                if (res.status_code == HTTP_OK && res.parsed_ok) {
+                if (!el->used || el->meta_req_id != res->req_id) continue;
+                if (res->status_code == HTTP_OK && res->parsed_ok) {
                     char prev_thumb[sizeof(el->meta.thumb_url)];
                     cstr_fmt(prev_thumb, (isize)sizeof(prev_thumb), "%s", el->meta.thumb_url);
                     char prev_media[sizeof(el->meta.media_url)];
@@ -734,7 +842,7 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                     b32 prev_is_video = el->meta.media_is_video;
                     b32 prev_is_gif = el->meta.media_is_gif;
 
-                    el->meta = res.embed_meta;
+                    el->meta = res->embed_meta;
                     if (!el->meta.thumb_url[0] && prev_thumb[0]) {
                         cstr_fmt(el->meta.thumb_url, (isize)sizeof(el->meta.thumb_url), "%s", prev_thumb);
                     }
@@ -753,12 +861,11 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                     if (el->meta.media_url[0]) {
                         el->media_hash = hash64_str(str_from_cstr(el->meta.media_url));
                     }
-                    el->meta_ready = 1;
-                    el->meta_failed = 0;
+                    el->meta_state = EMBED_META_READY;
                 } else {
-                    el->meta_failed = 1;
+                    el->meta_state = EMBED_META_FAILED;
                     cstr_fmt(el->meta_err, (isize)sizeof(el->meta_err), "%.95s",
-                             res.error[0] ? res.error : "Embed unavailable");
+                             res->error[0] ? res->error : "Embed unavailable");
                 }
                 BrowserTab *tab = app_find_tab_by_id(app, el->tab_id);
                 if (tab) {
@@ -767,44 +874,50 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                 break;
             }
         }
-        chan_http_result_free(&res);
+        chan_http_result_free(res);
     }
+    scratch_end(scratch);
     return any;
 }
 
 void app_handle_jump_submit(AppState *app) {
     Str raw = str_trim(textbox_str(&app->jump_box));
-    if (raw.len == 0) return;
+    if (raw.len == 0) {
+        app->focus = FOCUS_NONE;
+        app_sync_address_bar(app);
+        return;
+    }
 
     Str board = STR_EMPTY;
     i64 tno = 0;
     i64 pno = 0;
     if (!parse_4chan_ref(raw, 1, &board, &tno, &pno) || board.len == 0) {
-        app_set_status(app, "Invalid board or thread: %.*s", (i32)raw.len, raw.cdata);
+        app_set_status(app, "Invalid 4chan URL or board: %.*s", (i32)raw.len, raw.cdata);
+        textbox_select_all(&app->jump_box);
         return;
     }
 
     char board_c[NAV_BOARD_CAP];
     cstr_copy(board_c, (isize)sizeof(board_c), board);
+    app->focus = FOCUS_NONE;
     if (tno > 0) {
         tab_navigate_thread(app, app->active_tab, board_c, tno, STR_EMPTY, pno);
     } else {
         tab_navigate_catalog(app, app->active_tab, board_c, 0);
     }
-    textbox_clear(&app->jump_box);
-    app->focus = FOCUS_NONE;
+    app_sync_address_bar(app);
 }
 
 void app_note_hover_prefetch(AppState *app, const char *board, i64 thread_no, f64 now_sec) {
     if (!app || !board || !board[0]) return;
-    if (app->hover_pref_thread == thread_no &&
+    if (app->hover_pref_state != HOVER_PREF_IDLE && app->hover_pref_thread == thread_no &&
         str_eq_nocase(str_from_cstr(app->hover_pref_board), str_from_cstr(board))) {
         return;
     }
     cstr_copy_cstr(app->hover_pref_board, (isize)sizeof(app->hover_pref_board), board);
     app->hover_pref_thread = thread_no;
     app->hover_pref_since = now_sec;
-    app->hover_pref_fired = 0;
+    app->hover_pref_state = HOVER_PREF_ARMED;
 }
 
 void app_tick_background_tasks(AppState *app, f64 now_sec) {
@@ -827,10 +940,10 @@ void app_tick_background_tasks(AppState *app, f64 now_sec) {
         app->boards_req_id = chan_http_fetch_async(CHAN_HTTP_BOARDS, "https://a.4cdn.org/boards.json", 0, "", 0, IDX_NONE);
         app->last_api_req_t = now_sec;
     }
-    if (app->hover_pref_board[0] && !app->hover_pref_fired &&
+    if (app->hover_pref_state == HOVER_PREF_ARMED &&
         (now_sec - app->hover_pref_since) >= app->tw.hover_prefetch_sec &&
         (now_sec - app->last_api_req_t) >= app->tw.api_min_interval_sec) {
-        app->hover_pref_fired = 1;
+        app->hover_pref_state = HOVER_PREF_FIRED;
         char url[URL_CAP];
         if (app->hover_pref_thread > 0) {
             b32 have = 0;

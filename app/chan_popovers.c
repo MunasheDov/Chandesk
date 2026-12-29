@@ -111,6 +111,9 @@ enum {
     CTX_SAVE,
     CTX_OPEN_NEW_TAB,
     CTX_HIDE_THREAD,
+    CTX_ADDR_COPY,
+    CTX_ADDR_PASTE,
+    CTX_ADDR_PASTE_GO,
 };
 
 static i32 board_filter_tier(const AppState *app, const Board *b, Str q) {
@@ -176,27 +179,32 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
 
     Rect bounds = rect_make(0, 0, c->w, c->h);
     Rect pop_rect = {0};
+    i32 nav_bot = tabs_h + top_h;
     if (app->popover == POP_BOARDS) {
         i32 pw = i32_min(ui_sc(z, POP_BOARDS_W_DP, POP_BOARDS_MIN_W), i32_max(POP_BOARDS_MIN_W, c->w - POP_EDGE_PAD));
-        i32 ph = i32_min(ui_sc(z, POP_BOARDS_H_DP, POP_BOARDS_MIN_H), i32_max(POP_BOARDS_MIN_CL, c->h - top_h - ui_sc(z, POP_BOARDS_GAP_DP, POP_BOARDS_GAP_MIN)));
-        pop_rect = rect_clamp_in(rect_make(ca->boards_btn.x, top_h + 2, pw, ph), bounds, POP_CLAMP_MARGIN);
+        i32 ph = i32_min(ui_sc(z, POP_BOARDS_H_DP, POP_BOARDS_MIN_H), i32_max(POP_BOARDS_MIN_CL, c->h - nav_bot - ui_sc(z, POP_BOARDS_GAP_DP, POP_BOARDS_GAP_MIN)));
+        pop_rect = rect_clamp_in(rect_make(ca->boards_btn.x, nav_bot + 2, pw, ph), bounds, POP_CLAMP_MARGIN);
     } else if (app->popover == POP_SETTINGS) {
         i32 pw = i32_min(ui_sc(z, POP_SET_W_DP, POP_SET_MIN_W), i32_max(POP_SET_MIN_W, c->w - POP_EDGE_PAD));
-        i32 ph = i32_min(set_total_h, i32_max(POP_BOARDS_MIN_CL, c->h - top_h - POP_SET_BOT_PAD));
-        pop_rect = rect_clamp_in(rect_make(ca->settings_btn.x + ca->settings_btn.w - pw, top_h + 2, pw, ph), bounds, POP_CLAMP_MARGIN);
+        i32 ph = i32_min(set_total_h, i32_max(POP_BOARDS_MIN_CL, c->h - nav_bot - POP_SET_BOT_PAD));
+        pop_rect = rect_clamp_in(rect_make(ca->settings_btn.x + ca->settings_btn.w - pw, nav_bot + 2, pw, ph), bounds, POP_CLAMP_MARGIN);
     } else if (app->popover == POP_THEME) {
         i32 pw = i32_min(ui_sc(z, POP_THEME_W_DP, POP_THEME_MIN_W), i32_max(POP_THEME_MIN_W, c->w - POP_EDGE_PAD));
         i32 ph = THEME_COUNT * th_row_h + pop_pad_s * 2;
-        pop_rect = rect_clamp_in(rect_make(ca->theme_btn.x + ca->theme_btn.w - pw, top_h + 2, pw, ph), bounds, POP_CLAMP_MARGIN);
+        pop_rect = rect_clamp_in(rect_make(ca->theme_btn.x + ca->theme_btn.w - pw, nav_bot + 2, pw, ph), bounds, POP_CLAMP_MARGIN);
     } else if (app->popover == POP_SORT) {
         i32 pw = i32_min(ui_sc(z, POP_SORT_W_DP, POP_SORT_MIN_W), i32_max(POP_SORT_MIN_W, c->w - POP_EDGE_PAD));
         i32 ph = SORT_COUNT * sort_row_h + pop_pad_s * 2;
-        pop_rect = rect_clamp_in(rect_make(ca->sort_btn.x, top_h + tabs_h + tool_h + 2, pw, ph), bounds, POP_CLAMP_MARGIN);
+        pop_rect = rect_clamp_in(rect_make(ca->sort_btn.x, nav_bot + tool_h + 2, pw, ph), bounds, POP_CLAMP_MARGIN);
     } else if (app->popover == POP_CONTEXT) {
         i32 ctx_items = 0;
-        if (app->ctx_menu.is_thread_ctx) {
+        if (app->ctx_menu.kind == CTX_KIND_THREAD) {
             ctx_items = POP_CTX_ITEMS_BASE;
             if (app->ctx_menu.save_url[0]) ctx_items += app->ctx_menu.can_copy_image ? 2 : 1;
+        } else if (app->ctx_menu.kind == CTX_KIND_LINK) {
+            ctx_items = app->ctx_menu.can_open_new_tab ? POP_CTX_ITEMS_BASE : 2;
+        } else if (app->ctx_menu.kind == CTX_KIND_ADDR) {
+            ctx_items = POP_CTX_ITEMS_BASE;
         } else {
             ctx_items = app->ctx_menu.can_copy_image ? POP_CTX_ITEMS_FULL : POP_CTX_ITEMS_BASE;
         }
@@ -231,9 +239,9 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
     if (app->popover == POP_THEME) {
         const char *labels[THEME_COUNT];
         for (i32 i = 0; i < THEME_COUNT; ++i) labels[i] = kThemes[i].label;
-        i32 orig_idx = (i32)(app->has_preview_theme ? app->preview_orig_theme : app->theme_id);
+        i32 orig_idx = (i32)(app->preview_kind == PREVIEW_THEME ? app->preview_orig_theme : app->theme_id);
         UiMenuResult mr = ui_menu_list(&puf, pop_rect, pop_pad_s, th_row_h, f13, labels, THEME_COUNT, orig_idx, pop_allow_click);
-        if (app->has_preview_theme) {
+        if (app->preview_kind == PREVIEW_THEME) {
             ThemeId want = (mr.hovered_idx >= 0) ? kThemes[mr.hovered_idx].id
                                                  : (click_in_popover ? app->theme_id : app->preview_orig_theme);
             if (want != app->theme_id) {
@@ -244,14 +252,14 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
         }
         if (mr.clicked_idx >= 0) {
             app->theme_id = kThemes[mr.clicked_idx].id;
-            app->config_dirty = 1;
+            app->config_save_state = CFG_SAVE_IMMEDIATE;
             app_close_popover(app, tab, 1);
             *ui->f.needs_redraw = 1;
         }
     } else if (app->popover == POP_SORT && tab) {
-        i32 orig_idx = (i32)(app->has_preview_sort ? app->preview_orig_sort : tab->sort_mode);
+        i32 orig_idx = (i32)(app->preview_kind == PREVIEW_SORT ? app->preview_orig_sort : tab->sort_mode);
         UiMenuResult mr = ui_menu_list(&puf, pop_rect, pop_pad_s, sort_row_h, f12, kSortLabels, SORT_COUNT, orig_idx, pop_allow_click);
-        if (app->has_preview_sort) {
+        if (app->preview_kind == PREVIEW_SORT) {
             CatalogSort want = (mr.hovered_idx >= 0) ? (CatalogSort)mr.hovered_idx
                                                      : (click_in_popover ? tab->sort_mode : app->preview_orig_sort);
             if (want != tab->sort_mode) {
@@ -278,14 +286,14 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
 
         if (ui_checkbox(&puf, rect_make(px, py, pw, set_chk_h), STR("Smooth scrolling"), f13, app->scroll_smooth)) {
             app->scroll_smooth = !app->scroll_smooth;
-            app->config_dirty = 1;
+            app->config_save_state = CFG_SAVE_IMMEDIATE;
             *ui->f.needs_redraw = 1;
         }
         py += set_chk1_s;
 
         if (ui_checkbox(&puf, rect_make(px, py, pw, set_chk_h), STR("Override OS scroll speed"), f13, app->scroll_override)) {
             app->scroll_override = !app->scroll_override;
-            app->config_dirty = 1;
+            app->config_save_state = CFG_SAVE_IMMEDIATE;
             *ui->f.needs_redraw = 1;
         }
         py += set_chk2_s;
@@ -304,7 +312,7 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
             if (f32_abs(snapped - app->scroll_speed) > POP_EPS_TINY || !app->scroll_override) {
                 app->scroll_speed = snapped;
                 app->scroll_override = 1;
-                app->config_dirty = 1;
+                app->config_save_state = CFG_SAVE_IMMEDIATE;
                 *ui->f.needs_redraw = 1;
             }
         }
@@ -313,7 +321,7 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
         if (ui_button(&puf, rect_make(px, py, pw, set_btn_h), STR("Use OS Default"), f12, 1, 0, 0, 0).clicked) {
             app->scroll_override = 0;
             app->scroll_speed = 1.0f;
-            app->config_dirty = 1;
+            app->config_save_state = CFG_SAVE_IMMEDIATE;
             *ui->f.needs_redraw = 1;
         }
         py += set_btn_s;
@@ -325,7 +333,7 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
 
         if (ui_checkbox(&puf, rect_make(px, py, pw, set_chk_h), STR("Show video type"), f13, app->show_video_type)) {
             app->show_video_type = !app->show_video_type;
-            app->config_dirty = 1;
+            app->config_save_state = CFG_SAVE_IMMEDIATE;
             *ui->f.needs_redraw = 1;
         }
         if (app->hidden_thread_count > 0) {
@@ -347,7 +355,9 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
         i32 pw = pop_rect.w - bpad * 2;
         if (ui_textbox(&puf, rect_make(px, py, pw, sbox_h), &app->board_search_box, STR("Search boards…"),
                        app->focus == FOCUS_BOARD_SEARCH)) {
+            ca->textbox_clicked = 1;
             app->focus = FOCUS_BOARD_SEARCH;
+            *ui->f.needs_redraw = 1;
         }
 
         i32 list_y = py + sbox_h + list_gap;
@@ -371,6 +381,13 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
 
         b32 any_row_hot = rect_contains(list_r, inp->mouse_x, inp->mouse_y);
         canvas_push_clip(c, list_r);
+        if (app->board_count == 0) {
+            Str empty_s = (app->boards_req_id != 0 || app->boards_refresh_pending)
+                              ? STR("Loading boards…")
+                              : STR("No boards loaded (reopen to retry)");
+            draw_text(c, OS_FONT_REGULAR, f12, list_r.x + ui_sc(z, POP_ROW_PAD_DP, POP_ROW_PAD_MIN),
+                      list_r.y + (row_h - fm12.line_height) / 2, empty_s, th->muted_text);
+        }
         i32 draw_i = 0;
         for (i32 tier = 0; tier <= max_tier; ++tier) {
             for (isize i = 0; i < app->board_count; ++i) {
@@ -409,7 +426,7 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
         CtxAct acts[POP_CTX_ITEMS_MAX];
         const char *labels[POP_CTX_ITEMS_MAX];
         i32 ni = 0;
-        if (app->ctx_menu.is_thread_ctx) {
+        if (app->ctx_menu.kind == CTX_KIND_THREAD) {
             acts[ni] = CTX_OPEN_NEW_TAB;
             labels[ni++] = "Open in new tab";
             acts[ni] = CTX_HIDE_THREAD;
@@ -424,6 +441,22 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
                 acts[ni] = CTX_SAVE;
                 labels[ni++] = "Save As…";
             }
+        } else if (app->ctx_menu.kind == CTX_KIND_LINK) {
+            acts[ni] = CTX_COPY_LINK;
+            labels[ni++] = app->ctx_menu.is_post_link ? "Copy post link" : "Copy link";
+            if (app->ctx_menu.can_open_new_tab) {
+                acts[ni] = CTX_OPEN_NEW_TAB;
+                labels[ni++] = "Open in new tab";
+            }
+            acts[ni] = CTX_OPEN;
+            labels[ni++] = "Open in browser";
+        } else if (app->ctx_menu.kind == CTX_KIND_ADDR) {
+            acts[ni] = CTX_ADDR_COPY;
+            labels[ni++] = "Copy";
+            acts[ni] = CTX_ADDR_PASTE;
+            labels[ni++] = "Paste";
+            acts[ni] = CTX_ADDR_PASTE_GO;
+            labels[ni++] = "Paste & Go";
         } else {
             if (app->ctx_menu.can_copy_image) {
                 acts[ni] = CTX_COPY_IMG;
@@ -441,8 +474,9 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
         if (mr.clicked_idx >= 0) {
             CtxAct act = acts[mr.clicked_idx];
             if (act == CTX_OPEN_NEW_TAB) {
-                app_create_tab(app, VIEW_THREAD, app->ctx_menu.thread_board, app->ctx_menu.thread_no,
-                               STR_EMPTY, 0, 0, 1);
+                ViewKind vk = (app->ctx_menu.thread_no > 0) ? VIEW_THREAD : VIEW_CATALOG;
+                app_create_tab(app, vk, app->ctx_menu.thread_board, app->ctx_menu.thread_no,
+                               STR_EMPTY, app->ctx_menu.post_no, 0, 1);
             } else if (act == CTX_HIDE_THREAD) {
                 app_hide_thread(app, app->ctx_menu.thread_board, app->ctx_menu.thread_no);
             } else if (act == CTX_COPY_IMG) {
@@ -456,6 +490,32 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
             } else if (act == CTX_SAVE) {
                 chan_save_media_async(app->ctx_menu.save_url, app->ctx_menu.filename);
                 app_set_status(app, "Choosing save location for %s…", app->ctx_menu.filename);
+            } else if (act == CTX_ADDR_COPY) {
+                isize lo = 0;
+                isize hi = 0;
+                Str s = textbox_sel_range(&app->jump_box, &lo, &hi)
+                    ? str_make(app->jump_box.buf + lo, hi - lo)
+                    : textbox_str(&app->jump_box);
+                if (s.len > 0) {
+                    os_clipboard_set(s);
+                    app_set_status(app, "Copied %.*s", (i32)s.len, s.cdata);
+                }
+            } else if (act == CTX_ADDR_PASTE || act == CTX_ADDR_PASTE_GO) {
+                Str clip = os_clipboard_get(&app->frame);
+                app->popover = POP_NONE;
+                if (clip.len > 0) {
+                    if (act == CTX_ADDR_PASTE_GO) {
+                        textbox_clear(&app->jump_box);
+                        textbox_insert(&app->jump_box, clip.data, clip.len);
+                        app->focus = FOCUS_JUMP;
+                        app_handle_jump_submit(app);
+                    } else {
+                        if (app->focus != FOCUS_JUMP) textbox_select_all(&app->jump_box);
+                        textbox_insert(&app->jump_box, clip.data, clip.len);
+                        app->focus = FOCUS_JUMP;
+                        ca->textbox_clicked = 1;
+                    }
+                }
             }
             app->popover = POP_NONE;
             *ui->f.needs_redraw = 1;
@@ -493,18 +553,21 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
             draw_text(c, OS_FONT_REGULAR, f12, px, py, str_from_cstr(app->updater.notes), th->muted_text);
             py += set_spd_s;
         }
-        draw_text(c, OS_FONT_REGULAR, f12, px, py, STR("Update manifest URL / local path:"), th->muted_text);
+        draw_text(c, OS_FONT_REGULAR, f12, px, py, STR("Update URL, manifest, or directory:"), th->muted_text);
         py += set_spd_s;
         if (ui_textbox(&puf, rect_make(px, py, pw, set_sld_h), &app->updater_url_box,
-                       STR("https://…/manifest.ini or /path/to/manifest.ini"),
+                       STR("https://…/manifest.ini or /path/to/dir"),
                        app->focus == FOCUS_UPDATER_URL)) {
+            ca->textbox_clicked = 1;
             app->focus = FOCUS_UPDATER_URL;
+            *ui->f.needs_redraw = 1;
         }
         py += set_sld_s + set_div_s;
         i32 btn_w = ui_sc(z, POP_UPD_BTN_W_DP, POP_UPD_BTN_MIN_W);
         b32 busy = (app->updater.stage == UPD_STAGE_CHECKING || app->updater.stage == UPD_STAGE_DOWNLOADING);
         if (ui_button(&puf, rect_make(px, py, btn_w, set_btn_h), STR("Check Now"), f12, !busy, 0, 0, 0).clicked) {
-            chan_updater_check_async(app->update_url, CHAN_VERSION_STR);
+            const char *ref = app->update_url[0] ? app->update_url : CHAN_DEFAULT_UPDATE_URL;
+            chan_updater_check_async(ref, CHAN_VERSION_STR);
             *ui->f.needs_redraw = 1;
         }
         i32 ax = px + btn_w + set_div_s;
@@ -557,9 +620,17 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     b32 needs_redraw = 0;
     OS_Cursor cursor = OS_CURSOR_ARROW;
 
-    if (inp->win_w > 0 && inp->win_h > 0) {
-        app->saved_win_w = inp->win_w;
-        app->saved_win_h = inp->win_h;
+    OS_WindowPlacement wp = {0};
+    if (os_window_get_placement(&wp)) {
+        if (wp.w != app->saved_win.w || wp.h != app->saved_win.h ||
+            wp.x != app->saved_win.x || wp.y != app->saved_win.y ||
+            wp.has_pos != app->saved_win.has_pos || wp.maximized != app->saved_win.maximized) {
+            app->saved_win = wp;
+            app_mark_session_dirty(app, 0.5);
+        }
+    } else if (inp->win_w > 0 && inp->win_h > 0 && !os_window_is_fullscreen()) {
+        app->saved_win.w = inp->win_w;
+        app->saved_win.h = inp->win_h;
     }
 
     /* 1. Poll async HTTP completions, clipboard status, RSS & auto-refresh */
@@ -576,16 +647,37 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         app->last_rss_check_t = now_sec;
         app->rss_mb = os_rss_mb();
     }
-    for (i32 i = 0; i < app->tab_count; ++i) {
-        BrowserTab *t = &app->tabs[i];
-        if (t->auto_refresh && !t->loading && now_sec >= t->next_auto_refresh_t) {
-            t->next_auto_refresh_t = now_sec + app->tw.auto_refresh_sec;
-            tab_fetch_current(app, i, 0);
+    if (app->last_api_req_t <= 0.0 || (now_sec - app->last_api_req_t) >= app->tw.api_min_interval_sec) {
+        i32 due_idx = IDX_NONE;
+        f64 best_due = 0.0;
+        for (i32 i = 0; i < app->tab_count; ++i) {
+            BrowserTab *t = &app->tabs[i];
+            if (!tab_can_auto_refresh(t)) continue;
+            if (t->next_auto_refresh_t <= 0.0) {
+                t->next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, i);
+                continue;
+            }
+            if (now_sec >= t->next_auto_refresh_t) {
+                if (i == app->active_tab) {
+                    due_idx = i;
+                    break;
+                }
+                if (due_idx < 0 || t->next_auto_refresh_t < best_due) {
+                    due_idx = i;
+                    best_due = t->next_auto_refresh_t;
+                }
+            }
+        }
+        if (due_idx >= 0) {
+            app->tabs[due_idx].next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, due_idx);
+            tab_fetch_current(app, due_idx, 0);
+            app->last_api_req_t = now_sec;
         }
     }
 
     if (!inp->focused || !inp->mouse_in_window) {
         hover_media_stop(app);
+        app_clear_hover_prefetch(app);
         app->hover_quote.active = 0;
         app->hover_tooltip.active = 0;
     }
@@ -611,7 +703,14 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         }
     }
 
-    /* 3. Focused textbox input & global keyboard shortcuts */
+    /* 3. Focused textbox input & global keyboard shortcuts (enforce visibility invariant) */
+    if ((app->focus == FOCUS_BOARD_SEARCH && app->popover != POP_BOARDS) ||
+        (app->focus == FOCUS_UPDATER_URL && app->popover != POP_UPDATER) ||
+        ((app->focus == FOCUS_JUMP || app->focus == FOCUS_FILTER) && app->popover != POP_NONE)) {
+        b32 was_jump = (app->focus == FOCUS_JUMP);
+        app->focus = FOCUS_NONE;
+        if (was_jump && app->popover != POP_CONTEXT) app_sync_address_bar(app);
+    }
     b32 in_text_box = (app->focus != FOCUS_NONE);
     if (in_text_box) {
         b32 submit = 0;
@@ -620,9 +719,28 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
             if (submit) app_handle_jump_submit(app);
         } else if (app->focus == FOCUS_FILTER && tab) {
             if (textbox_handle_input(&tab->filter_box, inp, &app->frame, &submit)) {
-                tab->scroll.cur_y = 0.0f;
-                tab->scroll.target_y = 0.0f;
+                Str fq = str_trim(textbox_str(&tab->filter_box));
+                if (fq.len > 0) {
+                    if (!tab->has_filter_saved_scroll) {
+                        tab->has_filter_saved_scroll = 1;
+                        tab->filter_saved_scroll_y = tab->scroll.target_y;
+                    }
+                    tab->scroll.cur_y = 0.0f;
+                    tab->scroll.target_y = 0.0f;
+                } else if (tab->has_filter_saved_scroll) {
+                    tab->scroll.cur_y = tab->filter_saved_scroll_y;
+                    tab->scroll.target_y = tab->filter_saved_scroll_y;
+                    tab->has_filter_saved_scroll = 0;
+                } else {
+                    tab->scroll.cur_y = 0.0f;
+                    tab->scroll.target_y = 0.0f;
+                }
                 tab->layout_gen++;
+            }
+            if (submit) {
+                tab->has_filter_saved_scroll = 0;
+                app->focus = FOCUS_NONE;
+                needs_redraw = 1;
             }
         } else if (app->focus == FOCUS_BOARD_SEARCH) {
             if (textbox_handle_input(&app->board_search_box, inp, &app->frame, &submit)) {
@@ -642,10 +760,11 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         } else if (app->focus == FOCUS_UPDATER_URL) {
             if (textbox_handle_input(&app->updater_url_box, inp, &app->frame, &submit)) {
                 cstr_copy(app->update_url, (isize)sizeof(app->update_url), textbox_str(&app->updater_url_box));
-                app->config_dirty = 1;
+                app->config_save_state = CFG_SAVE_IMMEDIATE;
             }
             if (submit) {
-                chan_updater_check_async(app->update_url, CHAN_VERSION_STR);
+                const char *ref = app->update_url[0] ? app->update_url : CHAN_DEFAULT_UPDATE_URL;
+                chan_updater_check_async(ref, CHAN_VERSION_STR);
                 needs_redraw = 1;
             }
         }
@@ -660,12 +779,22 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         b32 shift = (m & OS_MOD_SHIFT) != 0;
 
         if (k == OS_KEY_ESCAPE) {
+            b32 was_jump = (app->focus == FOCUS_JUMP);
+            b32 was_filter = (app->focus == FOCUS_FILTER);
             app_close_popover(app, tab, 0);
             app->focus = FOCUS_NONE;
+            if (was_jump) app_sync_address_bar(app);
+            if (was_filter && tab && tab->has_filter_saved_scroll) {
+                textbox_clear(&tab->filter_box);
+                tab->scroll.cur_y = tab->filter_saved_scroll_y;
+                tab->scroll.target_y = tab->filter_saved_scroll_y;
+                tab->has_filter_saved_scroll = 0;
+                tab->layout_gen++;
+            }
             hover_media_stop(app);
             app->hover_quote.active = 0;
             app->hover_tooltip.active = 0;
-            app->selection.active = 0;
+            app->selection.state = SEL_IDLE;
             needs_redraw = 1;
         } else if (k == OS_KEY_RETURN && !ctrl && !alt && app->popover == POP_BOARDS && !in_text_box) {
             const Board *top = find_top_matching_board(app);
@@ -683,19 +812,24 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
             app_go_forward(app);
         } else if (k == OS_KEY_F5 || (ctrl && k == OS_KEY_R)) {
             tab_fetch_current(app, app->active_tab, cur_entry && cur_entry->kind == VIEW_CATALOG);
+        } else if (k == OS_KEY_F11 && !ctrl && !alt && !shift) {
+            os_window_toggle_fullscreen();
+            needs_redraw = 1;
         } else if (ctrl && k == OS_KEY_F) {
             app_close_popover(app, tab, 0);
             app->focus = FOCUS_FILTER;
+            if (tab) textbox_select_all(&tab->filter_box);
+            needs_redraw = 1;
         } else if (ctrl && k == OS_KEY_G) {
             app_close_popover(app, tab, 0);
-            textbox_clear(&app->board_search_box);
-            mem_zero(&app->board_pop_scroll, sizeof(app->board_pop_scroll));
-            app->popover = POP_BOARDS;
-            app->focus = FOCUS_BOARD_SEARCH;
+            app_toggle_popover(app, tab, POP_BOARDS);
             needs_redraw = 1;
         } else if (ctrl && k == OS_KEY_L) {
             app_close_popover(app, tab, 0);
+            if (app->focus != FOCUS_JUMP) app_sync_address_bar(app);
             app->focus = FOCUS_JUMP;
+            textbox_select_all(&app->jump_box);
+            needs_redraw = 1;
         } else if (ctrl && shift && k == OS_KEY_T) {
             if (app_reopen_closed_tab(app)) needs_redraw = 1;
         } else if (ctrl && !shift && k == OS_KEY_T) {
@@ -713,7 +847,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
             app_set_zoom(app, app->zoom - app->tw.zoom_step);
         } else if (ctrl && k == OS_KEY_ZERO) {
             app_set_zoom(app, 1.0f);
-        } else if (ctrl && k == OS_KEY_C && !in_text_box && app->selection.active && tab && tab->has_thread) {
+        } else if (ctrl && k == OS_KEY_C && !in_text_box && app->selection.state != SEL_IDLE && tab && tab->has_thread) {
             const Post *sp = thread_find_post(&tab->thread, app->selection.post_no);
             if (sp) {
                 Str sel = extract_selected_comment_text(&app->frame, sp, app->selection.start_idx, app->selection.end_idx);
@@ -759,13 +893,13 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     ca.content_y = ca.top_h + ca.tabs_h + ca.tool_h;
     ca.content_h = i32_max(POP_CONTENT_MIN_H, c->h - ca.content_y - ca.status_h);
 
-    /* 5. Chrome bars & active view (zero-overdraw: skip clearing bars & loaded thread cards) */
+    /* 5. Chrome bars (tabs on top + navigation bar below) & active view */
     PROF_BEGIN("draw_chrome");
-    draw_top_bar(&ui, tab, cur_entry, &ca);
     draw_tab_bar(&ui, cur_entry, &ca);
-    PROF_END();
     tab = app_cur_tab(app);
     cur_entry = tab_cur_entry_c(tab);
+    draw_top_bar(&ui, tab, cur_entry, &ca);
+    PROF_END();
 
     i32 tool_y = ca.top_h + ca.tabs_h;
     draw_rect_fill(c, rect_make(0, tool_y, c->w, ca.tool_h), ui.th->bar_bg);
@@ -794,6 +928,9 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         PROF_END();
     }
 
+    if (app->selection.state == SEL_DRAGGING && !inp->btn_down[OS_MBTN_LEFT]) {
+        app->selection.state = (app->selection.start_idx != app->selection.end_idx) ? SEL_ACTIVE : SEL_IDLE;
+    }
     if (!ca.hit_quote) app->hover_quote.active = 0;
     if (!ca.hit_media && app->hover_media.active) hover_media_stop(app);
     if (!ca.hit_tooltip) app->hover_tooltip.active = 0;
@@ -803,9 +940,14 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     draw_popovers(&ui, tab, &ca);
     PROF_END();
 
-    if (inp->btn_pressed[OS_MBTN_LEFT] && !ca.jump_clicked && app->popover == POP_NONE) {
-        if (app->focus == FOCUS_JUMP) app->focus = FOCUS_NONE;
-        if (app->focus == FOCUS_FILTER && inp->mouse_y > ca.content_y) app->focus = FOCUS_NONE;
+    if ((inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_RIGHT]) &&
+        !ca.textbox_clicked && !ca.clicked_chrome_toggle) {
+        if (app->focus != FOCUS_NONE) {
+            b32 was_jump = (app->focus == FOCUS_JUMP);
+            app->focus = FOCUS_NONE;
+            if (was_jump && !ca.opened_ctx) app_sync_address_bar(app);
+            needs_redraw = 1;
+        }
     }
 
     /* 6. Floating hover overlays */
@@ -816,9 +958,10 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     }
 
     os_set_cursor(cursor);
-    if (app->config_dirty || (app->config_save_at > 0.0 && now_sec >= app->config_save_at)) {
+    if (app->config_save_state == CFG_SAVE_IMMEDIATE ||
+        (app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0 && now_sec >= app->config_save_at)) {
         app_save_config(app);
-        app->config_dirty = 0;
+        app->config_save_state = CFG_SAVE_CLEAN;
         app->config_save_at = 0.0;
     }
 

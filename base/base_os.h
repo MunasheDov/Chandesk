@@ -26,6 +26,7 @@ enum {
     OS_KEY_PAGE_UP,
     OS_KEY_PAGE_DOWN,
     OS_KEY_F5,
+    OS_KEY_F11,
     OS_KEY_PLUS,
     OS_KEY_MINUS,
     OS_KEY_ZERO,
@@ -260,10 +261,29 @@ isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entrie
 
 /* ---- Windowing, Clipboard & Event Loop ---- */
 
+typedef struct {
+    i32 x;
+    i32 y;
+    i32 w;
+    i32 h;
+    b32 has_pos;
+    b32 maximized;
+} OS_WindowPlacement;
+
+void  os_window_set_initial_placement(const OS_WindowPlacement *placement);
+b32   os_window_get_placement(OS_WindowPlacement *out);
+void  os_window_set_custom_chrome(b32 enabled);
+b32   os_window_has_custom_chrome(void);
+void  os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h);
+void  os_window_minimize(void);
+void  os_window_toggle_maximize(void);
+b32   os_window_is_maximized(void);
 b32   os_window_init(i32 w, i32 h, const char *title);
 void  os_window_shutdown(void);
 b32   os_window_should_close(void);
 void  os_window_request_quit(void);
+void  os_window_toggle_fullscreen(void);
+b32   os_window_is_fullscreen(void);
 void  os_window_poll(OS_Input *inp);
 /* timeout_ms: <0 = infinite 0-wakeup sleep, 0 = no wait, >0 = wait up to timeout_ms */
 void  os_window_wait_event(i32 timeout_ms);
@@ -271,7 +291,14 @@ f32   os_window_refresh_hz(void);
 b32   os_window_wait_vsync(void);
 u32  *os_window_pixels(i32 *out_w, i32 *out_h);
 void  os_window_present(void);
+typedef struct {
+    const u32 *argb; /* 0xAARRGGBB */
+    i32        w;
+    i32        h;
+} OS_IconImage;
+
 void  os_set_window_title(const char *title);
+void  os_set_window_icon(const OS_IconImage *icons, isize count);
 void  os_set_cursor(OS_Cursor cursor);
 void  os_wake_event_loop(void);
 

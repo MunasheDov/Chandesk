@@ -255,7 +255,7 @@ static void test_app_state_space_navigation_and_interactions(void) {
         "]}";
     CHECK(boundary_parse_thread_json(&tab->thread, STR("g"), 100, str_from_cstr(th_json)));
     tab->has_thread = 1;
-    tab->loading = 0;
+    tab->fetch_state = TAB_FETCH_IDLE;
     tab->layout_gen++;
 
     /* Recursive inline nesting + expanded media + embed inside inline subtree, then cascade cleanup */
@@ -314,7 +314,7 @@ static void test_app_state_space_navigation_and_interactions(void) {
     /* Theme live preview revert on Escape */
     ThemeId orig_theme = app->theme_id;
     app->preview_orig_theme = orig_theme;
-    app->has_preview_theme = 1;
+    app->preview_kind = PREVIEW_THEME;
     app->theme_id = (orig_theme == THEME_TOMORROW) ? THEME_YOTSUBA : THEME_TOMORROW;
     app->popover = POP_THEME;
     inp.keys[0] = (OS_KeyEvent){ OS_KEY_ESCAPE, 0 };
@@ -322,7 +322,7 @@ static void test_app_state_space_navigation_and_interactions(void) {
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 11.7);
     inp.key_count = 0;
-    CHECK(app->popover == POP_NONE && app->theme_id == orig_theme && !app->has_preview_theme);
+    CHECK(app->popover == POP_NONE && app->theme_id == orig_theme && app->preview_kind == PREVIEW_NONE);
 
     /* All 5 catalog sort modes render cleanly */
     tab_navigate_catalog(app, 0, "g", 0);
@@ -340,7 +340,7 @@ static void test_app_state_space_navigation_and_interactions(void) {
     app->board_count = 2;
     i32 fixed_sort_x = 250 + 210 + os_text_width(OS_FONT_REGULAR, 12, STR("Sort:")) + 6;
     inp.mouse_x = fixed_sort_x + 20;
-    inp.mouse_y = 32 + 28 + 14;
+    inp.mouse_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h + 14;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 12.50);
@@ -379,6 +379,26 @@ static void test_app_state_space_navigation_and_interactions(void) {
     os_mem_free(app);
 }
 
+static void mock_deliver_thread(AppState *app, i32 tab_idx, const char *board,
+                                i64 base_no, i32 n_posts, i32 status, f64 now_s) {
+    mem_zero(&g_mock_poll_res, sizeof(g_mock_poll_res));
+    g_mock_poll_res.req_id = app->tabs[tab_idx].pending_req_id;
+    g_mock_poll_res.kind = CHAN_HTTP_THREAD;
+    g_mock_poll_res.tab_index = tab_idx;
+    g_mock_poll_res.status_code = status;
+    cstr_copy_cstr(g_mock_poll_res.board, (isize)sizeof(g_mock_poll_res.board), board);
+    g_mock_poll_res.thread_no = base_no;
+    if (status == HTTP_OK && n_posts > 0) {
+        g_mock_poll_res.parsed_ok = 1;
+        g_mock_poll_res.thread.arena = arena_create(KB(16));
+        g_mock_poll_res.thread.posts = arena_push(&g_mock_poll_res.thread.arena, Post, n_posts);
+        g_mock_poll_res.thread.post_count = n_posts;
+        for (i32 pi = 0; pi < n_posts; ++pi) g_mock_poll_res.thread.posts[pi].no = base_no + pi;
+    }
+    g_mock_has_poll_res = 1;
+    app_poll_http(app, now_s);
+}
+
 static void test_startup_scheduling_and_prefetch(void) {
     /* 1. Fresh boards.json (< 24h TTL) skips immediate boards fetch, schedules deferred prune */
     g_mock_config_len = 0;
@@ -413,7 +433,7 @@ static void test_startup_scheduling_and_prefetch(void) {
 
     tab_fetch_current(app, 0, 0);
     CHECK(cstr_eq(g_mock_last_ims, "Mon, 28 Dec 2026 12:00:00 GMT"));
-    CHECK(app->tabs[0].loading == 1);
+    CHECK(app->tabs[0].fetch_state == TAB_FETCH_LOADING);
 
     mem_zero(&g_mock_poll_res, sizeof(g_mock_poll_res));
     g_mock_poll_res.req_id = app->tabs[0].pending_req_id;
@@ -425,7 +445,7 @@ static void test_startup_scheduling_and_prefetch(void) {
     g_mock_has_poll_res = 1;
 
     CHECK(app_poll_http(app, 42.0) == 1);
-    CHECK(app->tabs[0].loading == 0);
+    CHECK(app->tabs[0].fetch_state == TAB_FETCH_IDLE);
     CHECK(slot->fetched_at >= 41.9);
 
     /* 3. Hover-intent prefetch populates pref_threads and click consumes it with 0 extra HTTP calls */
@@ -461,7 +481,7 @@ static void test_startup_scheduling_and_prefetch(void) {
     CHECK(g_mock_fetch_calls == before_nav);
     CHECK(app->tabs[0].has_thread == 1);
     CHECK(app->tabs[0].thread.op_no == 99999);
-    CHECK(app->tabs[0].loading == 0);
+    CHECK(app->tabs[0].fetch_state == TAB_FETCH_IDLE);
 
     app_shutdown(app);
     os_mem_free(app);
@@ -535,14 +555,14 @@ static void test_startup_scheduling_and_prefetch(void) {
     };
     chan_inline_video(&vui, rect_make(20, 20, 480, 280), 28, &em->vp, vp.media_url, STR("clip.webm"),
                       "Loading", "Failed", 0, 0, 0, 0);
-    CHECK(em->vp.scrubbing == 1);
+    CHECK(em->vp.scrub_state == VSCRUB_DRAGGING);
     CHECK(g_mock_vid_last_muted == 1);
     vinp.btn_pressed[OS_MBTN_LEFT] = 0;
     vinp.btn_down[OS_MBTN_LEFT] = 0;
     vui.now_sec = 10.2;
     chan_inline_video(&vui, rect_make(20, 20, 480, 280), 28, &em->vp, vp.media_url, STR("clip.webm"),
                       "Loading", "Failed", 0, 0, 0, 0);
-    CHECK(em->vp.scrubbing == 0);
+    CHECK(em->vp.scrub_state == VSCRUB_GRACE);
     CHECK(g_mock_vid_last_muted == 0);
     g_mock_vid_dur_sec = 0.0;
     os_mem_free(vfb);
@@ -644,7 +664,7 @@ static void test_startup_scheduling_and_prefetch(void) {
         tapp->tabs[t1].sort_mode = SORT_REPLIES;
         tab_navigate_thread(tapp, t1, "tv", 999888, STR("Film Thread"), 0);
         tapp->tabs[t1].has_pending_restore_scroll = 0;
-        tapp->tabs[t1].needs_fetch = 0;
+        tapp->tabs[t1].fetch_state = TAB_FETCH_IDLE;
         tapp->tabs[t1].scroll.cur_y = 420.0f;
         app_create_tab(tapp, VIEW_CATALOG, "v", 0, STR_EMPTY, 0, 1, 0);
         CHECK(tapp->tab_count == 3);
@@ -755,63 +775,148 @@ static void test_startup_scheduling_and_prefetch(void) {
         app_reorder_tab(uapp, 0, 1);
         CHECK(uapp->active_tab == 1 && cstr_eq(tab_cur_entry_c(&uapp->tabs[1])->board, "v"));
 
-        /* Unread count on background tab refresh & dead (404) stops auto-refresh */
+        /* Automatic thread refresh, unread tracking via viewport, and dead (404) stops refresh */
         app_switch_tab(uapp, 0);
         tab_navigate_thread(uapp, 1, "tv", 555000, STR("BG Thread"), 0);
-        uapp->tabs[1].auto_refresh = 1;
-        u64 r1 = uapp->tabs[1].pending_req_id;
-        mem_zero(&g_mock_poll_res, sizeof(g_mock_poll_res));
-        g_mock_poll_res.req_id = r1;
-        g_mock_poll_res.kind = CHAN_HTTP_THREAD;
-        g_mock_poll_res.tab_index = 1;
-        g_mock_poll_res.status_code = HTTP_OK;
-        g_mock_poll_res.parsed_ok = 1;
-        g_mock_poll_res.thread.arena = arena_create(KB(16));
-        g_mock_poll_res.thread.posts = arena_push(&g_mock_poll_res.thread.arena, Post, 2);
-        g_mock_poll_res.thread.post_count = 2;
-        g_mock_poll_res.thread.posts[0].no = 555000;
-        g_mock_poll_res.thread.posts[1].no = 555001;
-        g_mock_has_poll_res = 1;
-        app_poll_http(uapp, 10.0);
-        CHECK(uapp->tabs[1].has_thread && uapp->tabs[1].unread_count == 0);
+        mock_deliver_thread(uapp, 1, "tv", 555000, 2, HTTP_OK, 10.0);
+        CHECK(uapp->tabs[1].has_thread && tab_unread_count(&uapp->tabs[1]) == 0);
+        CHECK(tab_can_auto_refresh(&uapp->tabs[1]) && uapp->tabs[1].next_auto_refresh_t > 10.0);
 
-        /* Second refresh adds 3 new posts while tab 1 is in background -> unread_count == 3 */
+        /* Second refresh adds 3 new posts while tab 1 is in background -> unread == 3 */
         tab_fetch_current(uapp, 1, 0);
-        u64 r2 = uapp->tabs[1].pending_req_id;
-        mem_zero(&g_mock_poll_res, sizeof(g_mock_poll_res));
-        g_mock_poll_res.req_id = r2;
-        g_mock_poll_res.kind = CHAN_HTTP_THREAD;
-        g_mock_poll_res.tab_index = 1;
-        g_mock_poll_res.status_code = HTTP_OK;
-        g_mock_poll_res.parsed_ok = 1;
-        g_mock_poll_res.thread.arena = arena_create(KB(16));
-        g_mock_poll_res.thread.posts = arena_push(&g_mock_poll_res.thread.arena, Post, 5);
-        g_mock_poll_res.thread.post_count = 5;
-        for (i32 pi = 0; pi < 5; ++pi) g_mock_poll_res.thread.posts[pi].no = 555000 + pi;
-        g_mock_has_poll_res = 1;
-        app_poll_http(uapp, 15.0);
-        CHECK(uapp->tabs[1].unread_count == 3 && uapp->tabs[1].is_dead == 0);
+        mock_deliver_thread(uapp, 1, "tv", 555000, 5, HTTP_OK, 15.0);
+        CHECK(tab_unread_count(&uapp->tabs[1]) == 3 && uapp->tabs[1].is_dead == 0);
 
-        /* Switching to tab 1 clears unread_count */
+        /* Switching to tab 1 keeps unread until posts are actually rendered in viewport */
         app_switch_tab(uapp, 1);
-        CHECK(uapp->tabs[1].unread_count == 0);
+        CHECK(tab_unread_count(&uapp->tabs[1]) == 3);
+        u32 *ufb = (u32 *)os_mem_alloc((usize)800 * (usize)600 * 4);
+        SwCanvas ucv;
+        OS_Input uinp;
+        mem_zero(&uinp, sizeof(uinp));
+        canvas_init(&ucv, ufb, 800, 600);
+        app_update_and_render(uapp, &uinp, &ucv, 16.0);
+        CHECK(tab_unread_count(&uapp->tabs[1]) == 0 && app_find_thread_read_mark(uapp, "tv", 555000) == 555004);
+        os_mem_free(ufb);
 
         /* 404 marks tab dead and stops auto-refresh */
         tab_fetch_current(uapp, 1, 0);
-        u64 r3 = uapp->tabs[1].pending_req_id;
-        mem_zero(&g_mock_poll_res, sizeof(g_mock_poll_res));
-        g_mock_poll_res.req_id = r3;
-        g_mock_poll_res.kind = CHAN_HTTP_THREAD;
-        g_mock_poll_res.tab_index = 1;
-        g_mock_poll_res.status_code = HTTP_NOT_FOUND;
-        g_mock_has_poll_res = 1;
-        app_poll_http(uapp, 20.0);
-        CHECK(uapp->tabs[1].is_dead == 1 && uapp->tabs[1].auto_refresh == 0);
+        mock_deliver_thread(uapp, 1, "tv", 555000, 0, HTTP_NOT_FOUND, 20.0);
+        CHECK(uapp->tabs[1].is_dead == 1 && !tab_can_auto_refresh(&uapp->tabs[1]));
+        app_shutdown(uapp);
 
+        /* Reload saved config: reopening tv/555000 with 2 new posts jumps to first unread (555005) */
+        mem_zero(uapp, sizeof(*uapp));
+        app_init(uapp);
+        CHECK(app_find_thread_read_mark(uapp, "tv", 555000) == 555004);
+        tab_navigate_thread(uapp, 0, "tv", 555000, STR("Reopen"), 0);
+        mock_deliver_thread(uapp, 0, "tv", 555000, 7, HTTP_OK, 25.0);
+        CHECK(tab_unread_count(&uapp->tabs[0]) == 2 && uapp->tabs[0].thread.unread_from_idx == 5 && uapp->tabs[0].pending_scroll_post == 555005);
         app_shutdown(uapp);
         os_mem_free(uapp);
         g_mock_config_len = 0;
         g_mock_dpi_scale = 1.0f;
+    }
+
+    /* 13. TextBox word editing (Ctrl+Left/Right/Backspace/Delete/A/Shift+Sel) & strict focus hygiene */
+    {
+        Arena ta = arena_create(KB(16));
+        TextBox tb = {0};
+        textbox_set(&tb, STR("/home/munashe/Projects/Chan"));
+        OS_Input ki = {0};
+        b32 sub = 0;
+
+        /* Ctrl+Backspace deletes "Chan" */
+        ki.keys[0] = (OS_KeyEvent){ OS_KEY_BACKSPACE, OS_MOD_CTRL };
+        ki.key_count = 1;
+        CHECK(textbox_handle_input(&tb, &ki, &ta, &sub) == 1);
+        CHECK(str_eq(textbox_str(&tb), STR("/home/munashe/Projects/")));
+
+        /* Ctrl+Left skips "/" + "Projects" -> cursor before "Projects" */
+        ki.keys[0] = (OS_KeyEvent){ OS_KEY_LEFT, OS_MOD_CTRL };
+        textbox_handle_input(&tb, &ki, &ta, &sub);
+        CHECK(tb.cursor == 14);
+
+        /* Ctrl+Delete deletes "Projects" */
+        ki.keys[0] = (OS_KeyEvent){ OS_KEY_DELETE, OS_MOD_CTRL };
+        CHECK(textbox_handle_input(&tb, &ki, &ta, &sub) == 1);
+        CHECK(str_eq(textbox_str(&tb), STR("/home/munashe//")));
+
+        /* Ctrl+Right jumps to end */
+        ki.keys[0] = (OS_KeyEvent){ OS_KEY_HOME, 0 };
+        textbox_handle_input(&tb, &ki, &ta, &sub);
+        CHECK(tb.cursor == 0);
+        ki.keys[0] = (OS_KeyEvent){ OS_KEY_RIGHT, OS_MOD_CTRL };
+        textbox_handle_input(&tb, &ki, &ta, &sub);
+        CHECK(tb.cursor == 5); /* after "/home" */
+
+        /* Ctrl+Shift+Right selects "/munashe" and typing replaces selection */
+        ki.keys[0] = (OS_KeyEvent){ OS_KEY_RIGHT, OS_MOD_CTRL | OS_MOD_SHIFT };
+        textbox_handle_input(&tb, &ki, &ta, &sub);
+        CHECK(tb.has_sel == 1);
+        ki.keys[0] = (OS_KeyEvent){ OS_KEY_C, OS_MOD_CTRL };
+        textbox_handle_input(&tb, &ki, &ta, &sub);
+        CHECK(cstr_eq(g_last_clip_text, "/munashe"));
+        ki.key_count = 0;
+        ki.text_utf8[0] = '/';
+        ki.text_utf8[1] = 'u';
+        ki.text_len = 2;
+        CHECK(textbox_handle_input(&tb, &ki, &ta, &sub) == 1);
+        CHECK(str_eq(textbox_str(&tb), STR("/home/u//")));
+
+        /* Ctrl+A + Backspace clears entire box */
+        ki.text_len = 0;
+        ki.keys[0] = (OS_KeyEvent){ OS_KEY_A, OS_MOD_CTRL };
+        ki.keys[1] = (OS_KeyEvent){ OS_KEY_BACKSPACE, 0 };
+        ki.key_count = 2;
+        CHECK(textbox_handle_input(&tb, &ki, &ta, &sub) == 1);
+        CHECK(tb.len == 0 && tb.cursor == 0);
+        arena_destroy(&ta);
+
+        /* Focus hygiene: closing POP_UPDATER clears FOCUS_UPDATER_URL so typing never leaks */
+        AppState *fapp = (AppState *)os_mem_calloc(1, sizeof(AppState));
+        app_init(fapp);
+        u32 *ffb = (u32 *)os_mem_calloc(640u * 400u, sizeof(u32));
+        SwCanvas fcv = {0};
+        canvas_init(&fcv, ffb, 640, 400);
+        OS_Input finp = {0};
+        finp.win_w = 640;
+        finp.win_h = 400;
+        finp.visible = 1;
+        finp.focused = 1;
+
+        fapp->popover = POP_UPDATER;
+        fapp->focus = FOCUS_UPDATER_URL;
+        app_close_popover(fapp, app_cur_tab(fapp), 0);
+        CHECK(fapp->focus == FOCUS_NONE);
+
+        /* Default update URL points to GitHub Releases manifest */
+        CHECK(str_eq(str_from_cstr(fapp->update_url), STR(CHAN_DEFAULT_UPDATE_URL)));
+        CHECK(str_eq(textbox_str(&fapp->updater_url_box), STR(CHAN_DEFAULT_UPDATE_URL)));
+        isize orig_upd_len = fapp->updater_url_box.len;
+
+        /* Even if stale focus were present while popover closed, input must not reach hidden box */
+        fapp->popover = POP_NONE;
+        fapp->focus = FOCUS_UPDATER_URL;
+        finp.text_utf8[0] = 'x';
+        finp.text_len = 1;
+        app_update_and_render(fapp, &finp, &fcv, 40.0);
+        CHECK(fapp->focus == FOCUS_NONE && fapp->updater_url_box.len == orig_upd_len);
+
+        /* Clicking anywhere outside a focused textbox clears focus */
+        fapp->focus = FOCUS_FILTER;
+        finp.text_len = 0;
+        finp.mouse_x = 10;
+        finp.mouse_y = 10;
+        finp.btn_pressed[OS_MBTN_LEFT] = 1;
+        finp.btn_down[OS_MBTN_LEFT] = 1;
+        app_update_and_render(fapp, &finp, &fcv, 40.5);
+        CHECK(fapp->focus == FOCUS_NONE);
+
+        os_mem_free(ffb);
+        app_shutdown(fapp);
+        os_mem_free(fapp);
+        g_mock_config_len = 0;
     }
 
     app_shutdown(app);
@@ -819,4 +924,69 @@ static void test_startup_scheduling_and_prefetch(void) {
 
     g_mock_boards_count = 0;
     g_mock_boards_age_sec = 0;
+}
+
+static void test_explicit_state_machines(void) {
+    g_mock_config_len = 0;
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    u32 *fb = (u32 *)os_mem_calloc(640u * 400u, sizeof(u32));
+    SwCanvas cv = {0};
+    canvas_init(&cv, fb, 640, 400);
+    OS_Input inp = {0};
+    inp.win_w = 640;
+    inp.win_h = 400;
+    inp.visible = 1;
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+
+    /* 1. ConfigSaveState transitions: CLEAN -> DEBOUNCED -> IMMEDIATE -> CLEAN */
+    app->config_save_state = CFG_SAVE_CLEAN;
+    app->config_save_at = 0.0;
+    app_mark_session_dirty(app, 0.5);
+    CHECK(app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0);
+    app_mark_session_dirty(app, 0.0);
+    CHECK(app->config_save_state == CFG_SAVE_IMMEDIATE && app->config_save_at == 0.0);
+    app_update_and_render(app, &inp, &cv, 10.0);
+    CHECK(app->config_save_state == CFG_SAVE_CLEAN);
+
+    /* 2. TextSelState global mouse-up fallback when post is not drawn */
+    app->selection.state = SEL_DRAGGING;
+    app->selection.start_idx = 2;
+    app->selection.end_idx = 8;
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    app_update_and_render(app, &inp, &cv, 10.1);
+    CHECK(app->selection.state == SEL_ACTIVE);
+    app->selection.state = SEL_DRAGGING;
+    app->selection.end_idx = 2;
+    app_update_and_render(app, &inp, &cv, 10.2);
+    CHECK(app->selection.state == SEL_IDLE);
+
+    /* 3. TabDragState resets cleanly when tab_count == 1 */
+    app->tab_drag_state = TAB_DRAG_ACTIVE;
+    app->dragging_tab_idx = 0;
+    app->drag_tab_target_idx = 0;
+    app_update_and_render(app, &inp, &cv, 10.3);
+    CHECK(app->tab_drag_state == TAB_DRAG_IDLE && app->dragging_tab_idx == IDX_NONE);
+
+    /* 4. HoverPrefetchState clears on focus loss */
+    app_note_hover_prefetch(app, "g", 12345, 10.3);
+    CHECK(app->hover_pref_state == HOVER_PREF_ARMED);
+    inp.focused = 0;
+    app_update_and_render(app, &inp, &cv, 10.4);
+    CHECK(app->hover_pref_state == HOVER_PREF_IDLE);
+
+    /* 5. hover_media_take_video transfers ownership and zeroes source */
+    app->hover_media.active = 1;
+    app->hover_media.is_video = 1;
+    app->hover_media.media_hash = 0x1234u;
+    app->hover_media.video.id = 77u;
+    OS_VideoHandle taken = hover_media_take_video(app, 0x1234u);
+    CHECK(taken.id == 77u && app->hover_media.video.id == 0);
+    app->hover_media.active = 0;
+
+    os_mem_free(fb);
+    app_shutdown(app);
+    os_mem_free(app);
+    g_mock_config_len = 0;
 }

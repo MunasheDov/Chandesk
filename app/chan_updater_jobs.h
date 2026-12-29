@@ -16,7 +16,7 @@ enum {
 static b32 chan_cdn_pull_cb(OS_HttpBatchReq *out_req, void *ctx) {
     (void)ctx;
     os_mutex_lock(g_pool_mu);
-    while (g_cdn_count > 0 && !g_pool_stop) {
+    while (g_cdn_count > 0 && g_pool_state != POOL_STOPPING) {
         i32 best_pos = 0;
         u32 best_gen = 0;
         for (i32 k = 0; k < g_cdn_count; ++k) {
@@ -35,7 +35,7 @@ static b32 chan_cdn_pull_cb(OS_HttpBatchReq *out_req, void *ctx) {
 
         if ((i32)(job.req_gen - g_view_gen) < 0) {
             i32 slot = chan_img_ht_find_locked(job.id);
-            if (slot >= 0 && g_img_cache[slot].loading && !g_img_cache[slot].ready) {
+            if (slot >= 0 && g_img_cache[slot].state == IMG_SLOT_LOADING) {
                 chan_img_slot_clear_locked(&g_img_cache[slot]);
             }
             continue;
@@ -109,8 +109,7 @@ static void chan_cdn_done_cb(u64 user_id, b32 ok, i32 status, u8 *body, isize le
     os_mutex_lock(g_pool_mu);
     i32 slot = chan_img_ht_find_locked(user_id);
     if (slot >= 0) {
-        g_img_cache[slot].loading = 0;
-        g_img_cache[slot].failed = 1;
+        g_img_cache[slot].state = IMG_SLOT_FAILED;
         g_img_cache[slot].failed_at = os_now_sec();
     }
     g_jobs_wakeup_pending = 1;
@@ -126,10 +125,10 @@ static void chan_cdn_thread_main(void *arg) {
     PROF_END();
     for (;;) {
         os_mutex_lock(g_pool_mu);
-        while (g_cdn_count == 0 && !g_pool_stop) {
+        while (g_cdn_count == 0 && g_pool_state != POOL_STOPPING) {
             os_cond_wait(g_cdn_cv, g_pool_mu);
         }
-        if (g_pool_stop) {
+        if (g_pool_state == POOL_STOPPING) {
             os_mutex_unlock(g_pool_mu);
             break;
         }
@@ -197,21 +196,144 @@ static b32 chan_upd_read_ref(const char *ref, isize max_bytes, u8 **out_data, is
     return 1;
 }
 
+static b32 chan_upd_is_native_binary(const u8 *data, isize len) {
+    static const isize kMinExeBytes = 4096;
+    if (!data || len < kMinExeBytes) return 0;
+#ifdef _WIN32
+    return data[0] == 'M' && data[1] == 'Z';
+#else
+    static const u8 kElf0 = 0x7Fu;
+    return data[0] == kElf0 && data[1] == 'E' && data[2] == 'L' && data[CHAN_PNG_SIG_LEN - 1] == 'F';
+#endif
+}
+
+static b32 chan_upd_running_exe_sha(char out_hex[UPD_SHA256_HEX_CAP]) {
+    out_hex[0] = 0;
+    char exe_path[PATH_CAP] = {0};
+    if (!os_get_exe_path(exe_path, (isize)sizeof(exe_path)) || !exe_path[0]) return 0;
+    u8 *bytes = 0;
+    isize len = 0;
+    if (!os_fs_read_file(exe_path, MB(CHAN_UPD_ASSET_MAX_MB), &bytes, &len) || !bytes || len <= 0) {
+        os_mem_free(bytes);
+        return 0;
+    }
+    upd_sha256_hex(bytes, (usize)len, out_hex);
+    os_mem_free(bytes);
+    return 1;
+}
+
+static void chan_upd_trim_ref(const char *src, char *out, isize cap) {
+    Str s = str_trim(str_from_cstr(src));
+    while (s.len > 1 && (s.data[s.len - 1] == '/' || s.data[s.len - 1] == '\\')) {
+        s.len--;
+    }
+    cstr_copy(out, cap, s);
+}
+
+static void chan_upd_join_rel(const char *base, const char *rel, char *out, isize cap) {
+    if (!rel || !rel[0]) cstr_copy_cstr(out, cap, base);
+    else cstr_fmt(out, cap, "%s/%s", base, rel);
+}
+
+static b32 chan_upd_try_local_binary(const char *base_dir, const char *current_ver,
+                                     const char *running_sha) {
+#ifdef _WIN32
+    static const char *const kRelBins[] = {
+        "", "chandesk.exe", "chandesk-win64.exe", "bin/chandesk.exe",
+        "dist/chandesk-win64/chandesk.exe", "dist/chandesk-win64.exe",
+    };
+#else
+    static const char *const kRelBins[] = {
+        "", "chandesk", "chandesk-linux-x64", "bin/chandesk",
+        "dist/chandesk-linux/chandesk", "dist/chandesk-linux-x64",
+    };
+#endif
+    for (isize ci = 0; ci < countof(kRelBins); ++ci) {
+        char cand[UPD_URL_CAP];
+        chan_upd_join_rel(base_dir, kRelBins[ci], cand, (isize)sizeof(cand));
+        u8 *bytes = 0;
+        isize blen = 0;
+        if (!os_fs_read_file(cand, MB(CHAN_UPD_ASSET_MAX_MB), &bytes, &blen)) continue;
+        b32 valid_bin = chan_upd_is_native_binary(bytes, blen);
+        char cand_sha[UPD_SHA256_HEX_CAP] = {0};
+        if (valid_bin) upd_sha256_hex(bytes, (usize)blen, cand_sha);
+        os_mem_free(bytes);
+        if (!valid_bin) continue;
+
+        b32 differs = !running_sha[0] || !str_eq_nocase(str_from_cstr(cand_sha), str_from_cstr(running_sha));
+        os_mutex_lock(g_pool_mu);
+        cstr_copy_cstr(g_upd_info.current_version, (isize)sizeof(g_upd_info.current_version), current_ver);
+        cstr_copy_cstr(g_upd_info.available_version, (isize)sizeof(g_upd_info.available_version), "local");
+        cstr_copy_cstr(g_upd_info.download_url, (isize)sizeof(g_upd_info.download_url), cand);
+        cstr_copy_cstr(g_upd_info.expected_sha256, (isize)sizeof(g_upd_info.expected_sha256), cand_sha);
+        cstr_fmt(g_upd_info.notes, (isize)sizeof(g_upd_info.notes), "Local binary: %s", cand);
+        g_upd_info.expected_size = (i64)blen;
+        g_upd_info.error[0] = 0;
+        g_upd_info.stage = differs ? UPD_STAGE_AVAILABLE : UPD_STAGE_UP_TO_DATE;
+        g_upd_dirty = 1;
+        g_jobs_wakeup_pending = 1;
+        os_mutex_unlock(g_pool_mu);
+        os_wake_event_loop();
+        return 1;
+    }
+    return 0;
+}
+
 static void chan_exec_upd_check_job(const ChanWorkerJob *job) {
     u8 *data = 0;
     isize len = 0;
     char err[UPD_ERR_CAP] = {0};
-    if (!chan_upd_read_ref(job->url, CHAN_UPD_MANIFEST_MAX_BYTES, &data, &len, err, (isize)sizeof(err))) {
-        chan_upd_set_error_and_wake(err);
-        return;
-    }
-
+    char manifest_ref[UPD_URL_CAP] = {0};
     UpdateManifest m = {0};
-    b32 parsed = upd_manifest_parse(str_make(data, len), &m);
-    os_mem_free(data);
-    if (!parsed) {
-        chan_upd_set_error_and_wake("Invalid update manifest");
-        return;
+    b32 parsed = 0;
+    b32 is_http = str_url_is_http(job->url);
+
+    if (is_http) {
+        Str u = str_trim(str_from_cstr(job->url));
+        if (u.len > 0 && u.data[u.len - 1] == '/') {
+            cstr_fmt(manifest_ref, (isize)sizeof(manifest_ref), "%.*schandesk-manifest.ini", (i32)u.len, u.cdata);
+        } else {
+            cstr_copy(manifest_ref, (isize)sizeof(manifest_ref), u);
+        }
+        if (!chan_upd_read_ref(manifest_ref, CHAN_UPD_MANIFEST_MAX_BYTES, &data, &len, err, (isize)sizeof(err))) {
+            chan_upd_set_error_and_wake(err);
+            return;
+        }
+        parsed = upd_manifest_parse(str_make(data, len), &m);
+        os_mem_free(data);
+        if (!parsed) {
+            chan_upd_set_error_and_wake("Invalid update manifest");
+            return;
+        }
+    } else {
+        char clean_ref[UPD_URL_CAP];
+        chan_upd_trim_ref(job->url, clean_ref, (isize)sizeof(clean_ref));
+        if (!clean_ref[0]) {
+            chan_upd_set_error_and_wake("Empty update path");
+            return;
+        }
+        static const char *const kRelManifests[] = {
+            "", "chandesk-manifest.ini", "dist/chandesk-manifest.ini",
+        };
+        for (isize mi = 0; mi < countof(kRelManifests); ++mi) {
+            chan_upd_join_rel(clean_ref, kRelManifests[mi], manifest_ref, (isize)sizeof(manifest_ref));
+            if (os_fs_read_file(manifest_ref, CHAN_UPD_MANIFEST_MAX_BYTES, &data, &len) && data && len > 0) {
+                parsed = upd_manifest_parse(str_make(data, len), &m);
+                os_mem_free(data);
+                data = 0;
+                if (parsed) break;
+            } else {
+                os_mem_free(data);
+                data = 0;
+            }
+        }
+        if (!parsed) {
+            char running_sha[UPD_SHA256_HEX_CAP] = {0};
+            chan_upd_running_exe_sha(running_sha);
+            if (chan_upd_try_local_binary(clean_ref, job->save_name, running_sha)) return;
+            chan_upd_set_error_and_wake("No manifest or binary found at path");
+            return;
+        }
     }
 
 #ifdef _WIN32
@@ -225,7 +347,16 @@ static void chan_exec_upd_check_job(const ChanWorkerJob *job) {
 #endif
 
     char resolved_url[UPD_URL_CAP];
-    upd_resolve_asset_ref(job->url, raw_asset, resolved_url, (isize)sizeof(resolved_url));
+    upd_resolve_asset_ref(manifest_ref, raw_asset, resolved_url, (isize)sizeof(resolved_url));
+
+    b32 newer = (upd_semver_cmp(m.version, job->save_name) > 0);
+    if (!newer && !is_http && raw_sha[0]) {
+        char running_sha[UPD_SHA256_HEX_CAP] = {0};
+        if (chan_upd_running_exe_sha(running_sha) &&
+            !str_eq_nocase(str_from_cstr(raw_sha), str_from_cstr(running_sha))) {
+            newer = 1;
+        }
+    }
 
     os_mutex_lock(g_pool_mu);
     cstr_copy_cstr(g_upd_info.current_version, (isize)sizeof(g_upd_info.current_version), job->save_name);
@@ -236,7 +367,7 @@ static void chan_exec_upd_check_job(const ChanWorkerJob *job) {
     g_upd_info.expected_size = raw_size;
     g_upd_info.error[0] = 0;
 
-    if (upd_semver_cmp(m.version, job->save_name) > 0) {
+    if (newer) {
         if (!resolved_url[0]) {
             g_upd_info.stage = UPD_STAGE_ERROR;
             cstr_copy_cstr(g_upd_info.error, (isize)sizeof(g_upd_info.error), "No update binary for this platform");
@@ -305,7 +436,7 @@ void chan_updater_check_async(const char *manifest_ref, const char *current_ver)
         chan_upd_set_error_and_wake("Enter an update manifest URL or local path");
         return;
     }
-    if (!g_pool_started) chan_jobs_init();
+    if (g_pool_state == POOL_STOPPED) chan_jobs_init();
     os_mutex_lock(g_pool_mu);
     g_upd_info.stage = UPD_STAGE_CHECKING;
     g_upd_info.error[0] = 0;
@@ -325,7 +456,7 @@ void chan_updater_download_async(const char *asset_ref, const char *expected_sha
         chan_upd_set_error_and_wake("Missing update download URL");
         return;
     }
-    if (!g_pool_started) chan_jobs_init();
+    if (g_pool_state == POOL_STOPPED) chan_jobs_init();
     os_mutex_lock(g_pool_mu);
     g_upd_info.stage = UPD_STAGE_DOWNLOADING;
     g_upd_info.error[0] = 0;
@@ -342,7 +473,7 @@ void chan_updater_download_async(const char *asset_ref, const char *expected_sha
 }
 
 b32 chan_updater_poll(UpdaterInfo *out_info) {
-    if (!g_pool_started || !out_info) return 0;
+    if (g_pool_state == POOL_STOPPED || !out_info) return 0;
     b32 got = 0;
     os_mutex_lock(g_pool_mu);
     if (g_upd_dirty) {

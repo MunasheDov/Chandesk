@@ -19,12 +19,16 @@ enum {
     INI_TWEAKS_BUF    = 8192,
     INI_HIST_KEEP     = 16,
     INI_INST_ID_BASE  = 1000,
-    INI_WIN_MIN_W     = 640,
-    INI_WIN_MAX_W     = 3840,
-    INI_WIN_MIN_H     = 480,
-    INI_WIN_MAX_H     = 2160,
+    INI_WIN_MIN_W     = 320,
+    INI_WIN_MAX_W     = 7680,
+    INI_WIN_MIN_H     = 240,
+    INI_WIN_MAX_H     = 4320,
+    INI_WIN_MIN_POS   = -16384,
+    INI_WIN_MAX_POS   = 16384,
+    INI_WIN_POS_BOTH  = 3,
     INI_SETTINGS_HDR_LEN = 11,
     INI_HIDDEN_HDR_LEN   = 10,
+    INI_READ_HDR_LEN     = 8,
 };
 
 static i64 g_last_saved_cfg_mtime = 0;
@@ -68,11 +72,13 @@ static void ini_sanitized_cstr(IniOut *io, const char *s) {
 void app_mark_session_dirty(AppState *app, f64 delay_sec) {
     if (!app) return;
     if (delay_sec <= 0.0) {
-        app->config_dirty = 1;
+        app->config_save_state = CFG_SAVE_IMMEDIATE;
         app->config_save_at = 0.0;
     } else {
         f64 when = os_now_sec() + delay_sec;
-        if (!app->config_dirty && (app->config_save_at <= 0.0 || when < app->config_save_at)) {
+        if (app->config_save_state != CFG_SAVE_IMMEDIATE &&
+            (app->config_save_state == CFG_SAVE_CLEAN || when < app->config_save_at)) {
+            app->config_save_state = CFG_SAVE_DEBOUNCED;
             app->config_save_at = when;
         }
     }
@@ -89,7 +95,7 @@ static void ini_finalize_tab(AppState *app, BrowserTab *tmp_tab, i32 parsed_hidx
         HistoryEntry *ce = &tmp_tab->history[tmp_tab->history_idx];
         tmp_tab->pending_restore_scroll = f32_max(0.0f, ce->scroll_y);
         tmp_tab->has_pending_restore_scroll = (ce->scroll_y > 0.0f);
-        tmp_tab->needs_fetch = 1;
+        tmp_tab->fetch_state = TAB_FETCH_DEFERRED;
         app->tabs[app->tab_count++] = *tmp_tab;
         *restored_tabs = 1;
     }
@@ -102,9 +108,10 @@ enum {
     INI_SEC_TAB,
     INI_SEC_TWEAKS,
     INI_SEC_HIDDEN,
+    INI_SEC_READ,
 };
 
-static void ini_apply_setting_kv(AppState *app, Str key, Str val, i32 *out_active_tab) {
+static void ini_apply_setting_kv(AppState *app, Str key, Str val, i32 *out_active_tab, u32 *win_pos_mask) {
     i64 iv = 0;
     f32 fv = 0.0f;
     if (str_eq_nocase(key, STR("theme"))) {
@@ -132,15 +139,26 @@ static void ini_apply_setting_kv(AppState *app, Str key, Str val, i32 *out_activ
         app->scroll_speed = f32_clamp(app->tw.scroll_speed_min, fv, app->tw.scroll_speed_max);
     } else if (str_eq_nocase(key, STR("show_video_type")) && str_parse_i64(val, &iv)) {
         app->show_video_type = (iv != 0);
-    } else if (str_eq_nocase(key, STR("width")) && str_parse_i64(val, &iv)) {
-        app->saved_win_w = i32_clamp(INI_WIN_MIN_W, (i32)iv, INI_WIN_MAX_W);
-    } else if (str_eq_nocase(key, STR("height")) && str_parse_i64(val, &iv)) {
-        app->saved_win_h = i32_clamp(INI_WIN_MIN_H, (i32)iv, INI_WIN_MAX_H);
+    } else if (out_active_tab && str_eq_nocase(key, STR("width")) && str_parse_i64(val, &iv)) {
+        app->saved_win.w = i32_clamp(INI_WIN_MIN_W, (i32)iv, INI_WIN_MAX_W);
+    } else if (out_active_tab && str_eq_nocase(key, STR("height")) && str_parse_i64(val, &iv)) {
+        app->saved_win.h = i32_clamp(INI_WIN_MIN_H, (i32)iv, INI_WIN_MAX_H);
+    } else if (out_active_tab && str_eq_nocase(key, STR("win_x")) && str_parse_i64(val, &iv)) {
+        app->saved_win.x = i32_clamp(INI_WIN_MIN_POS, (i32)iv, INI_WIN_MAX_POS);
+        if (win_pos_mask) *win_pos_mask |= 1u;
+    } else if (out_active_tab && str_eq_nocase(key, STR("win_y")) && str_parse_i64(val, &iv)) {
+        app->saved_win.y = i32_clamp(INI_WIN_MIN_POS, (i32)iv, INI_WIN_MAX_POS);
+        if (win_pos_mask) *win_pos_mask |= 2u;
+    } else if (out_active_tab && str_eq_nocase(key, STR("maximized")) && str_parse_i64(val, &iv)) {
+        app->saved_win.maximized = (iv != 0);
     } else if (str_eq_nocase(key, STR("update_url"))) {
-        cstr_copy(app->update_url, (isize)sizeof(app->update_url), val);
-        cstr_copy(app->updater_url_box.buf, (isize)sizeof(app->updater_url_box.buf), val);
-        app->updater_url_box.len = cstr_len(app->updater_url_box.buf);
-        app->updater_url_box.cursor = app->updater_url_box.len;
+        Str v = str_trim(val);
+        if (v.len > 0) {
+            cstr_copy(app->update_url, (isize)sizeof(app->update_url), v);
+            cstr_copy(app->updater_url_box.buf, (isize)sizeof(app->updater_url_box.buf), v);
+            app->updater_url_box.len = cstr_len(app->updater_url_box.buf);
+            app->updater_url_box.cursor = app->updater_url_box.len;
+        }
     } else if (out_active_tab && str_eq_nocase(key, STR("active_tab")) && str_parse_i64(val, &iv)) {
         *out_active_tab = (i32)iv;
     }
@@ -157,20 +175,21 @@ b32 app_load_config(AppState *app) {
     app->scroll_speed    = 1.0f;
     app->os_scroll_mult  = os_detect_scroll_multiplier();
     app->show_video_type = 0;
-    app->saved_win_w     = app->tw.default_win_w;
-    app->saved_win_h     = app->tw.default_win_h;
+    app->saved_win       = (OS_WindowPlacement){ 0, 0, app->tw.default_win_w, app->tw.default_win_h, 0, 0 };
+    cstr_copy_cstr(app->update_url, (isize)sizeof(app->update_url), CHAN_DEFAULT_UPDATE_URL);
     app->next_tab_id     = 1;
     cstr_copy(app->initial_board, (isize)sizeof(app->initial_board), STR("g"));
 
     b32 restored_tabs = 0;
     i32 saved_active_tab = 0;
+    u32 win_pos_mask = 0;
 
-    ArenaTemp tmp = arena_temp_begin(&app->frame);
-    Str raw = chan_read_config_file(&app->frame);
+    ArenaTemp scratch = scratch_begin(0, 0);
+    Str raw = chan_read_config_file(scratch.arena);
     app->config_mtime_sec = chan_config_mtime_sec();
     if (raw.len > 0) {
         IniSectionKind sec = INI_SEC_NONE;
-        BrowserTab tmp_tab = {0};
+        BrowserTab *tmp_tab = arena_new(scratch.arena, BrowserTab);
         i32 parsed_hidx = IDX_NONE;
 
         Str rem = raw;
@@ -182,8 +201,8 @@ b32 app_load_config(AppState *app) {
 
             if (line.data[0] == '[' && line.data[line.len - 1] == ']') {
                 if (sec == INI_SEC_TAB) {
-                    ini_finalize_tab(app, &tmp_tab, parsed_hidx, &restored_tabs);
-                    mem_zero(&tmp_tab, sizeof(tmp_tab));
+                    ini_finalize_tab(app, tmp_tab, parsed_hidx, &restored_tabs);
+                    mem_zero(tmp_tab, sizeof(*tmp_tab));
                     parsed_hidx = IDX_NONE;
                 }
                 Str name = str_trim(str_slice(line, 1, line.len - 1));
@@ -193,11 +212,13 @@ b32 app_load_config(AppState *app) {
                     sec = INI_SEC_TWEAKS;
                 } else if (str_eq_nocase(name, STR("hidden"))) {
                     sec = INI_SEC_HIDDEN;
+                } else if (str_eq_nocase(name, STR("read"))) {
+                    sec = INI_SEC_READ;
                 } else if (str_starts_with_nocase(name, STR("tab."))) {
                     sec = INI_SEC_TAB;
-                    mem_zero(&tmp_tab, sizeof(tmp_tab));
-                    tmp_tab.used = 1;
-                    tmp_tab.next_instance_id = INI_INST_ID_BASE;
+                    mem_zero(tmp_tab, sizeof(*tmp_tab));
+                    tmp_tab->used = 1;
+                    tmp_tab->next_instance_id = INI_INST_ID_BASE;
                     parsed_hidx = IDX_NONE;
                 } else {
                     sec = INI_SEC_NONE;
@@ -213,7 +234,7 @@ b32 app_load_config(AppState *app) {
                           : str_trim(kv.tail);
 
             if (sec == INI_SEC_SETTINGS) {
-                ini_apply_setting_kv(app, key, val, &saved_active_tab);
+                ini_apply_setting_kv(app, key, val, &saved_active_tab, &win_pos_mask);
             } else if (sec == INI_SEC_TWEAKS) {
                 (void)chan_tweaks_apply_kv(&app->tw, key, val);
             } else if (sec == INI_SEC_HIDDEN) {
@@ -229,10 +250,29 @@ b32 app_load_config(AppState *app) {
                         ht->thread_no = htno;
                     }
                 }
+            } else if (sec == INI_SEC_READ) {
+                if (key.len >= 2 && (key.data[0] == 'r' || key.data[0] == 'R') &&
+                    ascii_is_digit(key.data[1]) && app->read_mark_count < MAX_READ_THREADS) {
+                    Cut rc1 = str_cut(val, '|');
+                    if (!rc1.ok) continue;
+                    Cut rc2 = str_cut(rc1.tail, '|');
+                    if (!rc2.ok) continue;
+                    Str rb = str_trim(rc1.head);
+                    i64 rtno = 0;
+                    i64 rpost = 0;
+                    if (str_is_board_code(rb) &&
+                        str_parse_i64(str_trim(rc2.head), &rtno) && rtno > 0 &&
+                        str_parse_i64(str_trim(rc2.tail), &rpost) && rpost > 0) {
+                        ThreadReadMark *rm = &app->read_marks[app->read_mark_count++];
+                        cstr_copy(rm->board, (isize)sizeof(rm->board), rb);
+                        rm->thread_no = rtno;
+                        rm->last_read_post_no = rpost;
+                    }
+                }
             } else if (sec == INI_SEC_TAB) {
                 i64 iv = 0;
                 if (str_eq_nocase(key, STR("sort_mode")) && str_parse_i64(val, &iv)) {
-                    tmp_tab.sort_mode = (CatalogSort)i32_clamp(0, (i32)iv, SORT_COUNT - 1);
+                    tmp_tab->sort_mode = (CatalogSort)i32_clamp(0, (i32)iv, SORT_COUNT - 1);
                 } else if (str_eq_nocase(key, STR("history_idx")) && str_parse_i64(val, &iv)) {
                     parsed_hidx = (i32)iv;
                 } else if (key.len >= 2 && (key.data[0] == 'h' || key.data[0] == 'H') &&
@@ -265,21 +305,22 @@ b32 app_load_config(AppState *app) {
                     cstr_copy(he.title, (isize)sizeof(he.title), s_title);
 
                     b32 valid_he = (he.board[0] != 0) && (he.kind == VIEW_CATALOG || he.thread_no > 0);
-                    if (valid_he && tmp_tab.history_len < MAX_HISTORY) {
-                        tmp_tab.history[tmp_tab.history_len++] = he;
+                    if (valid_he && tmp_tab->history_len < MAX_HISTORY) {
+                        tmp_tab->history[tmp_tab->history_len++] = he;
                     }
                 }
             }
         }
 
         if (sec == INI_SEC_TAB) {
-            ini_finalize_tab(app, &tmp_tab, parsed_hidx, &restored_tabs);
+            ini_finalize_tab(app, tmp_tab, parsed_hidx, &restored_tabs);
         }
     } else {
         app->zoom = f32_clamp(app->tw.zoom_min, os_detect_dpi_scale(), app->tw.zoom_max);
     }
-    arena_temp_end(tmp);
+    scratch_end(scratch);
 
+    if (win_pos_mask == (u32)INI_WIN_POS_BOTH) app->saved_win.has_pos = 1;
     if (restored_tabs && app->tab_count > 0) {
         app->active_tab = i32_clamp(0, saved_active_tab, app->tab_count - 1);
     }
@@ -323,7 +364,7 @@ b32 app_reload_config_if_changed(AppState *app, f64 now_sec) {
         if (!kv.ok) continue;
         Str key = str_trim(kv.head);
         Str val = str_trim(kv.tail);
-        if (sec == INI_SEC_SETTINGS) ini_apply_setting_kv(app, key, val, 0);
+        if (sec == INI_SEC_SETTINGS) ini_apply_setting_kv(app, key, val, 0, 0);
         else if (sec == INI_SEC_TWEAKS) (void)chan_tweaks_apply_kv(&app->tw, key, val);
     }
     arena_temp_end(tmp);
@@ -350,9 +391,14 @@ void app_save_config(const AppState *app) {
     ini_fmt(&io, "scroll_override=%d\n", app->scroll_override ? 1 : 0);
     ini_fmt(&io, "scroll_speed=%.2f\n", (f64)app->scroll_speed);
     ini_fmt(&io, "show_video_type=%d\n", app->show_video_type ? 1 : 0);
-    ini_fmt(&io, "width=%d\n", app->saved_win_w);
-    ini_fmt(&io, "height=%d\n", app->saved_win_h);
-    if (app->update_url[0]) {
+    ini_fmt(&io, "width=%d\n", app->saved_win.w);
+    ini_fmt(&io, "height=%d\n", app->saved_win.h);
+    if (app->saved_win.has_pos) {
+        ini_fmt(&io, "win_x=%d\n", app->saved_win.x);
+        ini_fmt(&io, "win_y=%d\n", app->saved_win.y);
+    }
+    ini_fmt(&io, "maximized=%d\n", app->saved_win.maximized ? 1 : 0);
+    if (app->update_url[0] && !cstr_eq(app->update_url, CHAN_DEFAULT_UPDATE_URL)) {
         ini_fmt(&io, "update_url=%s\n", app->update_url);
     }
     ini_fmt(&io, "active_tab=%d\n", i32_clamp(0, app->active_tab, i32_max(0, app->tab_count - 1)));
@@ -363,6 +409,16 @@ void app_save_config(const AppState *app) {
             const HiddenThread *ht = &app->hidden_threads[i];
             if (ht->board[0] && ht->thread_no > 0) {
                 ini_fmt(&io, "h%d=%s|%lld\n", i, ht->board, ht->thread_no);
+            }
+        }
+    }
+
+    if (app->read_mark_count > 0) {
+        ini_raw(&io, "\n[read]\n", INI_READ_HDR_LEN);
+        for (i32 i = 0; i < app->read_mark_count; ++i) {
+            const ThreadReadMark *rm = &app->read_marks[i];
+            if (rm->board[0] && rm->thread_no > 0 && rm->last_read_post_no > 0) {
+                ini_fmt(&io, "r%d=%s|%lld|%lld\n", i, rm->board, rm->thread_no, rm->last_read_post_no);
             }
         }
     }
@@ -385,7 +441,7 @@ void app_save_config(const AppState *app) {
             const HistoryEntry *he = &t->history[hi];
             f32 sy = he->scroll_y;
             if (hi == t->history_idx) {
-                if (!t->has_pending_restore_scroll && !t->needs_fetch) {
+                if (tab_can_save_scroll(t)) {
                     sy = f32_max(0.0f, t->scroll.target_y);
                 } else {
                     sy = f32_max(0.0f, t->pending_restore_scroll);

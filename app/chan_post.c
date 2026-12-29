@@ -109,7 +109,10 @@ static void draw_post_file_row(PostRenderCtx *ctx, const ChanUi *ui, const Post 
     b32 fn_hot = !ctx->is_preview && ctx->allow_input && rect_contains(fnr, inp->mouse_x, inp->mouse_y);
     if (fn_hot) {
         if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
-        if (inp->btn_pressed[OS_MBTN_LEFT] && p->media_url.len > 0) {
+        if (chan_ctx_menu_if_rclick(app, inp, p->media_url, p->media_url, p->media_url,
+                                    p->display_fname, !post_is_video(p), post_is_gif(p),
+                                    ctx->out_opened_ctx, ctx->out_needs_redraw)) {
+        } else if (inp->btn_pressed[OS_MBTN_LEFT] && p->media_url.len > 0) {
             char u[POST_URL_SHORT_CAP];
             cstr_copy(u, (isize)sizeof(u), p->media_url);
             os_open_url(u);
@@ -184,13 +187,17 @@ static void draw_post_header_row(PostRenderCtx *ctx, const ThemePalette *th, con
             }
             case HDR_NO: {
                 Rect nor = rect_make(sx, sy, hs->w, fm_txt.line_height);
-                b32 no_hot = ctx->is_inline && ctx->allow_input && rect_contains(nor, inp->mouse_x, inp->mouse_y);
+                b32 no_hot = !ctx->is_preview && ctx->allow_input && rect_contains(nor, inp->mouse_x, inp->mouse_y);
                 if (no_hot) {
                     if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
-                    if (inp->btn_pressed[OS_MBTN_LEFT]) ctx->jump_to_post = p->no;
+                    if (!chan_post_link_ctx_if_rclick(app, tab, inp, p->no, 0, ctx->out_opened_ctx, ctx->out_needs_redraw) &&
+                        ctx->is_inline && inp->btn_pressed[OS_MBTN_LEFT]) {
+                        ctx->jump_to_post = p->no;
+                    }
                 }
                 draw_text_deco(c, hs->style, hs->px, sx, sy, hs->text,
-                               no_hot ? th->quotelink : th->text, no_hot ? DECO_UNDERLINE : DECO_NONE);
+                               (no_hot && ctx->is_inline) ? th->quotelink : th->text,
+                               no_hot ? DECO_UNDERLINE : DECO_NONE);
                 break;
             }
         }
@@ -213,7 +220,8 @@ static void draw_post_header_row(PostRenderCtx *ctx, const ThemePalette *th, con
                 app->hover_quote.anchor_x = inp->mouse_x;
                 app->hover_quote.anchor_y = inp->mouse_y;
             }
-            if (inp->btn_pressed[OS_MBTN_MIDDLE]) {
+            if (chan_post_link_ctx_if_rclick(app, tab, inp, bl_pos[i].no, 1, ctx->out_opened_ctx, ctx->out_needs_redraw)) {
+            } else if (inp->btn_pressed[OS_MBTN_MIDDLE]) {
                 ctx->open_new_tab_post = bl_pos[i].no;
             } else if (inp->btn_pressed[OS_MBTN_LEFT]) {
                 if (inp->mods & (OS_MOD_SHIFT | OS_MOD_CTRL)) {
@@ -670,7 +678,9 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                         app->hover_quote.anchor_x = inp->mouse_x;
                         app->hover_quote.anchor_y = inp->mouse_y;
                     }
-                    if (inp->btn_pressed[OS_MBTN_MIDDLE]) {
+                    if (chan_post_link_ctx_if_rclick(app, tab, inp, tok->target_no, 1, ctx->out_opened_ctx, ctx->out_needs_redraw)) {
+                        link_clicked_this_frame = 1;
+                    } else if (inp->btn_pressed[OS_MBTN_MIDDLE]) {
                         ctx->open_new_tab_post = tok->target_no;
                         link_clicked_this_frame = 1;
                     } else if (inp->btn_pressed[OS_MBTN_LEFT]) {
@@ -688,7 +698,9 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                         link_clicked_this_frame = 1;
                     }
                 } else if (r->kind == TOK_CROSSLINK && tok->target_board.len > 0) {
-                    if (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE]) {
+                    if (chan_tok_link_ctx_if_rclick(app, inp, tok, ctx->out_opened_ctx, ctx->out_needs_redraw)) {
+                        link_clicked_this_frame = 1;
+                    } else if (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE]) {
                         ctx->has_crosslink = 1;
                         cstr_copy(ctx->cross_board, (isize)sizeof(ctx->cross_board), tok->target_board);
                         ctx->cross_thread = tok->target_thread;
@@ -697,7 +709,9 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                         link_clicked_this_frame = 1;
                     }
                 } else if (r->kind == TOK_URL && tok->url.len > 0) {
-                    if (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE]) {
+                    if (chan_tok_link_ctx_if_rclick(app, inp, tok, ctx->out_opened_ctx, ctx->out_needs_redraw)) {
+                        link_clicked_this_frame = 1;
+                    } else if (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE]) {
                         Str cb = STR_EMPTY;
                         i64 cth = 0, cpo = 0;
                         if (parse_4chan_ref(tok->url, 0, &cb, &cth, &cpo) && cb.len > 0) {
@@ -719,7 +733,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                 link_clicked_this_frame = 1;
             }
 
-            if (!ctx->is_preview && app->selection.active && app->selection.instance_id == ctx->instance_id) {
+            if (!ctx->is_preview && app->selection.state != SEL_IDLE && app->selection.instance_id == ctx->instance_id) {
                 i32 s0 = i32_min(app->selection.start_idx, app->selection.end_idx);
                 i32 s1 = i32_max(app->selection.start_idx, app->selection.end_idx);
                 if (s1 > s0 && r->char_end > s0 && r->char_start < s1) {
@@ -775,19 +789,17 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
         }
 
         if (over_com && !link_clicked_this_frame && inp->btn_pressed[OS_MBTN_LEFT]) {
-            app->selection.active = 1;
-            app->selection.dragging = 1;
+            app->selection.state = SEL_DRAGGING;
             app->selection.instance_id = ctx->instance_id;
             app->selection.post_no = p->no;
             app->selection.start_idx = comment_char_index_at_mouse(&cl, com_x0, com_y0, text_px, inp);
             app->selection.end_idx = app->selection.start_idx;
         }
-        if (app->selection.dragging && app->selection.instance_id == ctx->instance_id) {
+        if (app->selection.state == SEL_DRAGGING && app->selection.instance_id == ctx->instance_id) {
             if (inp->btn_down[OS_MBTN_LEFT]) {
                 app->selection.end_idx = comment_char_index_at_mouse(&cl, com_x0, com_y0, text_px, inp);
             } else {
-                app->selection.dragging = 0;
-                if (app->selection.start_idx == app->selection.end_idx) app->selection.active = 0;
+                app->selection.state = (app->selection.start_idx != app->selection.end_idx) ? SEL_ACTIVE : SEL_IDLE;
             }
         }
     } else if (p->filedeleted) {

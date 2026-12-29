@@ -67,6 +67,16 @@ void os_mem_free(void *ptr) {
     free(ptr);
 #endif
 }
+
+static Arena g_nob_scratch[BASE_SCRATCH_COUNT];
+
+Arena *os_scratch_pool(void) {
+    return g_nob_scratch;
+}
+
+void os_scratch_release(void) {
+    for (isize i = 0; i < BASE_SCRATCH_COUNT; ++i) arena_destroy(&g_nob_scratch[i]);
+}
 #endif
 
 static b32 g_nob_verbose = 0;

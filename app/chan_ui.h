@@ -22,6 +22,7 @@ enum {
     MAX_TABS            = 16,
     MAX_CLOSED_TABS     = 16,
     MAX_HIDDEN_THREADS  = 128,
+    MAX_READ_THREADS    = 256,
     MAX_HISTORY         = 64,
     MAX_CATALOG_CACHE   = 6,
     MAX_EXPANDED_MEDIA  = 32,
@@ -61,15 +62,72 @@ enum {
 
 /* ---- Unified Video Playback & Interactive Thread State ---- */
 
+typedef u8 VideoScrubState;
+enum {
+    VSCRUB_IDLE     = 0,
+    VSCRUB_DRAGGING = 1,
+    VSCRUB_GRACE    = 2,
+};
+
+typedef u8 EmbedMetaState;
+enum {
+    EMBED_META_IDLE    = 0,
+    EMBED_META_LOADING = 1,
+    EMBED_META_READY   = 2,
+    EMBED_META_FAILED  = 3,
+};
+
+typedef u8 TabFetchState;
+enum {
+    TAB_FETCH_IDLE     = 0,
+    TAB_FETCH_DEFERRED = 1,
+    TAB_FETCH_LOADING  = 2,
+};
+
+typedef u8 TextSelState;
+enum {
+    SEL_IDLE     = 0,
+    SEL_DRAGGING = 1,
+    SEL_ACTIVE   = 2,
+};
+
+typedef u8 TabDragState;
+enum {
+    TAB_DRAG_IDLE    = 0,
+    TAB_DRAG_PRESSED = 1,
+    TAB_DRAG_ACTIVE  = 2,
+};
+
+typedef u8 PreviewKind;
+enum {
+    PREVIEW_NONE  = 0,
+    PREVIEW_THEME = 1,
+    PREVIEW_SORT  = 2,
+};
+
+typedef u8 ConfigSaveState;
+enum {
+    CFG_SAVE_CLEAN     = 0,
+    CFG_SAVE_DEBOUNCED = 1,
+    CFG_SAVE_IMMEDIATE = 2,
+};
+
+typedef u8 HoverPrefetchState;
+enum {
+    HOVER_PREF_IDLE  = 0,
+    HOVER_PREF_ARMED = 1,
+    HOVER_PREF_FIRED = 2,
+};
+
 typedef struct {
-    OS_VideoHandle video;
-    b32            playing;
-    b32            loop;
-    b32            muted;
-    b32            scrubbing;
-    f64            scrub_val_sec;
-    f64            seek_grace_until;
-    f64            last_seek_t;
+    OS_VideoHandle  video;
+    b32             playing;
+    b32             loop;
+    b32             muted;
+    VideoScrubState scrub_state;
+    f64             scrub_val_sec;
+    f64             seek_grace_until;
+    f64             last_seek_t;
 } VideoPlayerState;
 
 typedef struct {
@@ -105,9 +163,7 @@ typedef struct {
     u64              thumb_hash;
 
     u64              meta_req_id;
-    b32              meta_loading;
-    b32              meta_ready;
-    b32              meta_failed;
+    EmbedMetaState   meta_state;
     char             meta_err[EMBED_ERR_CAP];
     EmbedMeta        meta;
 
@@ -115,23 +171,40 @@ typedef struct {
     VideoPlayerState vp;
 } EmbeddedLink;
 
+typedef i32 CtxMenuKind;
+enum {
+    CTX_KIND_MEDIA  = 0,
+    CTX_KIND_THREAD = 1,
+    CTX_KIND_LINK   = 2,
+    CTX_KIND_ADDR   = 3,
+};
+
 typedef struct {
-    i32  x, y;
-    char copy_img_url[EMBED_URL_CAP];
-    char link_url[EMBED_URL_CAP];
-    char save_url[EMBED_URL_CAP];
-    char filename[CTX_FILENAME_CAP];
-    b32  can_copy_image;
-    b32  is_gif;
-    b32  is_thread_ctx;
-    char thread_board[BOARD_CODE_CAP];
-    i64  thread_no;
+    i32         x, y;
+    CtxMenuKind kind;
+    char        copy_img_url[EMBED_URL_CAP];
+    char        link_url[EMBED_URL_CAP];
+    char        save_url[EMBED_URL_CAP];
+    char        filename[CTX_FILENAME_CAP];
+    b32         can_copy_image;
+    b32         is_gif;
+    b32         can_open_new_tab;
+    b32         is_post_link;
+    char        thread_board[BOARD_CODE_CAP];
+    i64         thread_no;
+    i64         post_no;
 } MediaContextMenu;
 
 typedef struct {
     char board[BOARD_CODE_CAP];
     i64  thread_no;
 } HiddenThread;
+
+typedef struct {
+    char board[BOARD_CODE_CAP];
+    i64  thread_no;
+    i64  last_read_post_no;
+} ThreadReadMark;
 
 typedef struct {
     b32          used;
@@ -143,12 +216,13 @@ typedef struct {
     ScrollState  scroll;
     CatalogSort  sort_mode;
     TextBox      filter_box;
+    b32          has_filter_saved_scroll;
+    f32          filter_saved_scroll_y;
 
-    ThreadData   thread;
-    b32          has_thread;
-    b32          loading;
-    b32          needs_fetch;
-    u64          pending_req_id;
+    ThreadData    thread;
+    b32           has_thread;
+    TabFetchState fetch_state;
+    u64           pending_req_id;
     char         error_msg[TAB_ERR_CAP];
 
     i32         *post_heights;
@@ -162,9 +236,8 @@ typedef struct {
     f32          pending_restore_scroll;
     b32          has_pending_restore_scroll;
 
-    b32          auto_refresh;
     f64          next_auto_refresh_t;
-    i32          unread_count;
+    i32          read_post_count;
     b32          is_dead;
 
     ExpandedMedia expanded[MAX_EXPANDED_MEDIA];
@@ -212,12 +285,11 @@ typedef struct {
 } HoverMediaState;
 
 typedef struct {
-    b32 active;
-    b32 dragging;
-    u64 instance_id;
-    i64 post_no;
-    i32 start_idx;
-    i32 end_idx;
+    TextSelState state;
+    u64          instance_id;
+    i64          post_no;
+    i32          start_idx;
+    i32          end_idx;
 } TextSelection;
 
 typedef struct {
@@ -232,9 +304,8 @@ typedef struct {
     f32           scroll_speed;
     f32           os_scroll_mult;
     b32           show_video_type;
-    char          initial_board[BOARD_CODE_CAP];
-    i32           saved_win_w;
-    i32           saved_win_h;
+    char               initial_board[BOARD_CODE_CAP];
+    OS_WindowPlacement saved_win;
 
     Arena         boards_arena;
     Board        *boards;
@@ -253,7 +324,7 @@ typedef struct {
     i32           hidden_thread_count;
     i32           dragging_tab_idx;
     i32           drag_tab_start_x;
-    b32           drag_tab_active;
+    TabDragState  tab_drag_state;
     i32           drag_tab_target_idx;
     u64           next_tab_id;
     EmbeddedLink  embeds[MAX_EMBEDDED_LINKS];
@@ -268,9 +339,8 @@ typedef struct {
     ActivePopover popover;
     FocusedInput  focus;
     b32           dragging_scroll_slider;
-    b32           has_preview_theme;
+    PreviewKind   preview_kind;
     ThemeId       preview_orig_theme;
-    b32           has_preview_sort;
     CatalogSort   preview_orig_sort;
     char          status_msg[STATUS_MSG_CAP];
     f64           last_rss_check_t;
@@ -283,28 +353,31 @@ typedef struct {
     TextSelection     selection;
     MediaContextMenu  ctx_menu;
 
-    b32           config_dirty;
-    f64           config_save_at;
-    f64           last_time_sec;
-    ChanTweaks    tw;
-    i64           config_mtime_sec;
-    f64           last_cfg_poll_t;
+    ConfigSaveState    config_save_state;
+    f64                config_save_at;
+    f64                last_time_sec;
+    ChanTweaks         tw;
+    i64                config_mtime_sec;
+    f64                last_cfg_poll_t;
 
     /* Deferred startup maintenance & polite rate-limited hover-intent prefetch */
-    b32           prune_done;
-    f64           prune_at_sec;
-    f64           mem_trim_at_sec;
-    b32           boards_refresh_pending;
-    f64           boards_refresh_at_sec;
-    f64           last_api_req_t;
+    b32                prune_done;
+    f64                prune_at_sec;
+    f64                mem_trim_at_sec;
+    b32                boards_refresh_pending;
+    f64                boards_refresh_at_sec;
+    f64                last_api_req_t;
 
-    char          hover_pref_board[BOARD_CODE_CAP];
-    i64           hover_pref_thread;
-    f64           hover_pref_since;
-    b32           hover_pref_fired;
+    char               hover_pref_board[BOARD_CODE_CAP];
+    i64                hover_pref_thread;
+    f64                hover_pref_since;
+    HoverPrefetchState hover_pref_state;
     ThreadData    pref_threads[2];
     f64           pref_threads_at[2];
     i32           pref_thread_next;
+
+    ThreadReadMark read_marks[MAX_READ_THREADS];
+    i32            read_mark_count;
 } AppState;
 
 /* ---- Inline Helpers on AppState / BrowserTab ---- */
@@ -332,6 +405,29 @@ static inline const HistoryEntry *tab_cur_entry_c(const BrowserTab *tab) {
 
 static inline b32 tab_can_back(const BrowserTab *tab) { return tab && tab->history_idx > 0; }
 static inline b32 tab_can_fwd(const BrowserTab *tab)  { return tab && tab->history_idx >= 0 && tab->history_idx < tab->history_len - 1; }
+static inline b32 tab_can_save_scroll(const BrowserTab *tab) {
+    return tab && tab->fetch_state != TAB_FETCH_DEFERRED && !tab->has_pending_restore_scroll;
+}
+static inline b32 tab_can_auto_refresh(const BrowserTab *tab) {
+    if (!tab || tab->is_dead || tab->fetch_state != TAB_FETCH_IDLE || !tab->has_thread) return 0;
+    const HistoryEntry *e = tab_cur_entry_c(tab);
+    return e && e->kind == VIEW_THREAD;
+}
+static inline i32 tab_unread_count(const BrowserTab *tab) {
+    if (!tab || !tab->has_thread) return 0;
+    const HistoryEntry *e = tab_cur_entry_c(tab);
+    if (!e || e->kind != VIEW_THREAD) return 0;
+    i32 total = (i32)tab->thread.post_count;
+    return (total > tab->read_post_count) ? (total - tab->read_post_count) : 0;
+}
+enum {
+    AUTO_REFRESH_FALLBACK_SEC = 30,
+    AUTO_REFRESH_BG_MULT      = 2,
+};
+static inline f64 tab_auto_refresh_interval(const AppState *app, i32 tab_idx) {
+    f64 base = app ? app->tw.auto_refresh_sec : (f64)AUTO_REFRESH_FALLBACK_SEC;
+    return (app && tab_idx == app->active_tab) ? base : (base * (f64)AUTO_REFRESH_BG_MULT);
+}
 
 static inline CatalogData *app_find_catalog(AppState *app, const char *board) {
     Str b = str_from_cstr(board);

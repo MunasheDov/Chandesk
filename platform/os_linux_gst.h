@@ -113,16 +113,26 @@ static b32 gst_load_syms(void) {
     return ok;
 }
 
+typedef u8 GstSlotState;
+enum {
+    GST_SLOT_FREE        = 0,
+    GST_SLOT_DOWNLOADING = 1,
+    GST_SLOT_PLAYING     = 2,
+    GST_SLOT_PAUSED      = 3,
+    GST_SLOT_FAILED      = 4,
+};
+
 typedef struct {
-    u32   gen;
-    b32   used, downloading, cancelled, failed, playing, loop, muted, owns_temp_file, has_audio;
-    f32   volume;
-    char  url[URL_CAP];
-    char  local_path[MEDIA_VID_LOCAL_CAP];
-    void *playbin, *appsink, *bus;
-    u32  *frame_pixels;
-    i32   w, h;
-    f64   pos_sec, dur_sec;
+    u32          gen;
+    GstSlotState state;
+    b32          loop, muted, owns_temp_file, has_audio;
+    f32          volume;
+    char         url[URL_CAP];
+    char         local_path[MEDIA_VID_LOCAL_CAP];
+    void        *playbin, *appsink, *bus;
+    u32         *frame_pixels;
+    i32          w, h;
+    f64          pos_sec, dur_sec;
 } VideoSlot;
 
 static VideoSlot       g_videos[VIDEO_SLOTS] = {0};
@@ -134,7 +144,7 @@ static VideoSlot *video_resolve_locked(OS_VideoHandle h) {
     u32 gen = (h.id - 1u) >> 8;
     if (idx >= VIDEO_SLOTS) return 0;
     VideoSlot *s = &g_videos[idx];
-    return (s->used && s->gen == gen) ? s : 0;
+    return (s->state != GST_SLOT_FREE && s->gen == gen) ? s : 0;
 }
 
 static void video_extract_ext(const char *url, char out_ext[MEDIA_VID_EXT_CAP]) {
@@ -161,7 +171,7 @@ static void video_extract_ext(const char *url, char out_ext[MEDIA_VID_EXT_CAP]) 
 
 static void video_start_pipeline_locked(VideoSlot *s) {
     if (!gst_load_syms() || !s->local_path[0]) {
-        s->failed = 1;
+        s->state = GST_SLOT_FAILED;
         return;
     }
     void *pb = g_gst.element_factory_make("playbin", 0);
@@ -169,7 +179,7 @@ static void video_start_pipeline_locked(VideoSlot *s) {
     if (!pb || !as) {
         if (pb) g_gst.object_unref(pb);
         if (as) g_gst.object_unref(as);
-        s->failed = 1;
+        s->state = GST_SLOT_FAILED;
         return;
     }
     void *caps = g_gst.caps_from_string("video/x-raw,format=BGRA");
@@ -190,7 +200,7 @@ static void video_start_pipeline_locked(VideoSlot *s) {
     s->playbin = pb;
     s->appsink = as;
     s->bus = g_gst.element_get_bus(pb);
-    s->playing = 1;
+    s->state = GST_SLOT_PLAYING;
     g_gst.element_set_state(pb, OS_GST_STATE_PLAYING);
 }
 
@@ -226,15 +236,14 @@ static void *video_dl_thread(void *argp) {
     os_mem_free(body);
     pthread_mutex_lock(&g_vid_mu);
     VideoSlot *s = video_resolve_locked(arg->h);
-    if (s && !s->cancelled) {
-        s->downloading = 0;
+    if (s && s->state == GST_SLOT_DOWNLOADING) {
         if (wrote) {
             cstr_fmt(s->local_path, (isize)sizeof(s->local_path), "%s", tmp_path);
             s->owns_temp_file = 1;
             video_start_pipeline_locked(s);
         } else {
             if (tmp_path[0]) os_fs_remove(tmp_path);
-            s->failed = 1;
+            s->state = GST_SLOT_FAILED;
         }
     } else if (wrote && tmp_path[0]) {
         os_fs_remove(tmp_path);
@@ -254,7 +263,7 @@ OS_VideoHandle os_video_open(const char *url, f32 volume, b32 loop) {
     pthread_mutex_lock(&g_vid_mu);
     i32 free_i = -1;
     for (i32 i = 0; i < VIDEO_SLOTS; ++i) {
-        if (!g_videos[i].used) {
+        if (g_videos[i].state == GST_SLOT_FREE) {
             free_i = i;
             break;
         }
@@ -268,8 +277,7 @@ OS_VideoHandle os_video_open(const char *url, f32 volume, b32 loop) {
     VideoSlot z = {0};
     *s = z;
     s->gen = gen;
-    s->used = 1;
-    s->downloading = 1;
+    s->state = GST_SLOT_DOWNLOADING;
     s->volume = f32_clamp(0.0f, volume, 1.0f);
     s->muted = (s->volume <= MEDIA_VID_MUTE_EPS) ? 1 : 0;
     s->loop = loop;
@@ -278,7 +286,6 @@ OS_VideoHandle os_video_open(const char *url, f32 volume, b32 loop) {
 #ifdef CHANDESK_BENCH
     if (cstr_starts_with(url, "file://") || url[0] == '/') {
         const char *lpath = cstr_starts_with(url, "file://") ? (url + MEDIA_VID_FILE_SCHEME_LEN) : url;
-        s->downloading = 0;
         cstr_fmt(s->local_path, (isize)sizeof(s->local_path), "%s", lpath);
         video_start_pipeline_locked(s);
         pthread_mutex_unlock(&g_vid_mu);
@@ -304,8 +311,7 @@ OS_VideoHandle os_video_open(const char *url, f32 volume, b32 loop) {
         pthread_mutex_lock(&g_vid_mu);
         VideoSlot *slot = video_resolve_locked(h);
         if (slot) {
-            slot->downloading = 0;
-            slot->failed = 1;
+            slot->state = GST_SLOT_FAILED;
         }
         pthread_mutex_unlock(&g_vid_mu);
     }
@@ -326,7 +332,7 @@ OS_VideoFrame os_video_poll(OS_VideoHandle h, b32 *out_new_frame) {
         if (s->bus) {
             void *err = g_gst.bus_pop_filtered(s->bus, OS_GST_MSG_ERROR);
             if (err) {
-                s->failed = 1;
+                s->state = GST_SLOT_FAILED;
                 g_gst.element_set_state(s->playbin, OS_GST_STATE_NULL);
                 g_gst.mini_object_unref(err);
             }
@@ -336,7 +342,7 @@ OS_VideoFrame os_video_poll(OS_VideoHandle h, b32 *out_new_frame) {
                     g_gst.element_seek_simple(s->playbin, OS_GST_FORMAT_TIME, OS_GST_SEEK_FLUSH | OS_GST_SEEK_KEY_UNIT, 0);
                 } else {
                     g_gst.element_set_state(s->playbin, OS_GST_STATE_PAUSED);
-                    s->playing = 0;
+                    s->state = GST_SLOT_PAUSED;
                 }
                 g_gst.mini_object_unref(eos);
             }
@@ -395,9 +401,9 @@ OS_VideoFrame os_video_poll(OS_VideoHandle h, b32 *out_new_frame) {
     out.pos_sec = s->pos_sec;
     out.dur_sec = s->dur_sec;
     out.has_audio = s->has_audio;
-    out.playing = s->playing;
+    out.playing = (s->state == GST_SLOT_PLAYING);
     out.ready = (s->frame_pixels != 0) ? 1 : 0;
-    out.failed = s->failed;
+    out.failed = (s->state == GST_SLOT_FAILED);
     pthread_mutex_unlock(&g_vid_mu);
     return out;
 }
@@ -405,8 +411,8 @@ OS_VideoFrame os_video_poll(OS_VideoHandle h, b32 *out_new_frame) {
 void os_video_set_playing(OS_VideoHandle h, b32 playing) {
     pthread_mutex_lock(&g_vid_mu);
     VideoSlot *s = video_resolve_locked(h);
-    if (s && s->playbin && g_gst.ok) {
-        s->playing = playing ? 1 : 0;
+    if (s && s->playbin && g_gst.ok && s->state != GST_SLOT_FAILED) {
+        s->state = playing ? GST_SLOT_PLAYING : GST_SLOT_PAUSED;
         g_gst.element_set_state(s->playbin, playing ? OS_GST_STATE_PLAYING : OS_GST_STATE_PAUSED);
     }
     pthread_mutex_unlock(&g_vid_mu);
@@ -454,7 +460,6 @@ void os_video_close(OS_VideoHandle h) {
     pthread_mutex_lock(&g_vid_mu);
     VideoSlot *s = video_resolve_locked(h);
     if (s) {
-        s->cancelled = 1;
         if (s->playbin && g_gst.ok) {
             g_gst.element_set_state(s->playbin, OS_GST_STATE_NULL);
             if (s->bus) g_gst.object_unref(s->bus);
