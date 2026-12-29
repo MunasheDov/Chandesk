@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches CHAN_VERSION_STR
+        id: ver
+        run: |
+          ver=$(sed -n 's/^#define CHAN_VERSION_STR[[:space:]]*"\([^"]*\)".*/\1/p' app/chan_version.h)
+          test -n "$ver"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "v$ver" ]; then
+            echo "Tag '$GITHUB_REF_NAME' does not match CHAN_VERSION_STR 'v$ver' in app/chan_version.h" >&2
+            exit 1
+          fi
+
+      - name: Install build headers and MinGW cross-compiler
+        run: |
+          pkgs=()
+          for p in libx11-dev libxext-dev libfreetype-dev libjpeg-dev libpng-dev gcc-mingw-w64-x86-64; do
+            if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
+              pkgs+=("$p")
+            fi
+          done
+          if ((${#pkgs[@]})); then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+          fi
+
+      - name: Build, test, lint, and package dist
+        run: |
+          cc -std=c11 -O2 -I. -o nob nob.c
+          ./nob test
+          ./nob kit-check win
+          ./nob dist
+          ls -lh dist/chandesk-manifest.ini dist/chandesk-linux-x64 dist/chandesk-win64.exe
+          cat dist/chandesk-manifest.ini
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          assets=(
+            dist/chandesk-manifest.ini
+            dist/chandesk-win64.exe
+            dist/chandesk-linux-x64
+          )
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber "${assets[@]}"
+          else
+            gh release create "$tag" "${assets[@]}" \
+              --title "ChanDesk $tag" \
+              --latest \
+              --generate-notes
+          fi

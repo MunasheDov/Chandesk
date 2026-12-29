@@ -722,7 +722,7 @@ static b32 run_dist(i32 jobs) {
     char manifest[1024];
     isize mlen = cstr_fmt(manifest, (isize)sizeof(manifest),
         "version = %s\n"
-        "notes = Local build v%s\n"
+        "notes = ChanDesk v%s\n"
         "linux_url = chandesk-linux-x64\n"
         "linux_sha256 = %s\n"
         "linux_size = %lld\n"
