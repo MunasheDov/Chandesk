@@ -13,6 +13,8 @@ enum {
     UI_FONT_PX_MIN       = 8,
     UI_FONT_PX_MAX       = 44,
     UI_BTN_DISABLED_A    = 110,
+    UI_TOGGLE_OFF_A      = 105,
+    UI_TOGGLE_DIS_A      = 60,
     UI_BTN_PAD_X_MIN     = 3,
     UI_ICON_MIN_PX       = 8,
     UI_ICON_PAD_PX       = 4,
@@ -436,6 +438,23 @@ static inline UiBtnResult ui_icon_button(const UiFrame *ui, Rect r, DrawIconId i
     const UiStyle *st = ui->style;
     Color fg = (accent && active) ? st->accent_fg : st->text;
     if (!enabled) fg.a = UI_BTN_DISABLED_A;
+    i32 min_d = i32_min(r.w, r.h);
+    i32 max_isz = i32_max(UI_ICON_MIN_PX, min_d - UI_ICON_PAD_PX);
+    i32 isz = i32_clamp(UI_ICON_MIN_PX, (i32)((f32)min_d * UI_ICON_RATIO + UI_ICON_ROUND), max_isz);
+    Rect ir = rect_make(r.x + (r.w - isz) / 2, r.y + (r.h - isz) / 2, isz, isz);
+    canvas_push_clip(ui->c, r);
+    draw_icon_aa(ui->c, ir, icon, fg);
+    canvas_pop_clip(ui->c);
+    return res;
+}
+
+static inline UiBtnResult ui_icon_toggle_button(const UiFrame *ui, Rect r, DrawIconId icon,
+                                                b32 enabled, b32 on) {
+    UiBtnResult res = ui_button(ui, r, STR_EMPTY, UI_FONT_PX_MIN, enabled, 0, 0, 0);
+    const UiStyle *st = ui->style;
+    Color fg = on ? st->text : st->muted;
+    if (!enabled) fg.a = UI_TOGGLE_DIS_A;
+    else if (!on) fg.a = UI_TOGGLE_OFF_A;
     i32 min_d = i32_min(r.w, r.h);
     i32 max_isz = i32_max(UI_ICON_MIN_PX, min_d - UI_ICON_PAD_PX);
     i32 isz = i32_clamp(UI_ICON_MIN_PX, (i32)((f32)min_d * UI_ICON_RATIO + UI_ICON_ROUND), max_isz);

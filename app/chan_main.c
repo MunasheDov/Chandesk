@@ -74,6 +74,10 @@ static f64 chan_next_timer_deadline(const AppState *app) {
             next_t = pref_at;
         }
     }
+    if (app->page_cat_pending_board[0]) {
+        f64 p_at = app->last_api_req_t + app->tw.api_min_interval_sec;
+        if (next_t <= 0.0 || p_at < next_t) next_t = p_at;
+    }
     return next_t;
 }
 
@@ -195,7 +199,8 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
                 app->config_save_at = 0.0;
             }
             if ((!app->prune_done && app->prune_at_sec > 0.0 && now >= app->prune_at_sec) ||
-                (app->mem_trim_at_sec > 0.0 && now >= app->mem_trim_at_sec)) {
+                (app->mem_trim_at_sec > 0.0 && now >= app->mem_trim_at_sec) ||
+                app->page_cat_pending_board[0]) {
                 app_tick_background_tasks(app, now);
             }
         }

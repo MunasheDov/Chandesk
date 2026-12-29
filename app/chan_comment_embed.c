@@ -420,6 +420,8 @@ void tab_toggle_embed(AppState *app, BrowserTab *tab, i32 tab_idx, u64 instance_
         el->meta_state = EMBED_META_LOADING;
         el->meta_req_id = chan_http_fetch_async(CHAN_HTTP_EMBED_X, api_url, 0, "", 0, tab_idx);
     }
+    tab->pending_scroll_media_inst = instance_id;
+    tab->pending_scroll_embed_tok = tok_idx;
     tab->layout_gen++;
 }
 
@@ -477,6 +479,7 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
     for (i32 ei = 0; ei < MAX_EMBEDDED_LINKS; ++ei) {
         EmbeddedLink *el = &app->embeds[ei];
         if (!el->used || el->tab_id != tab->tab_id || el->instance_id != ctx->instance_id) continue;
+        i32 item_y = cur_y;
 
         if (el->kind == EMBED_IMAGE) {
             i32 max_mw = i32_max(EMBED_IMG_MIN_MAX_W, i32_min(max_w, ui_sc(z, kEmbedImgMaxW, EMBED_IMG_MAX_W_MIN)));
@@ -755,6 +758,12 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
             }
             if (card_w > widest) widest = card_w;
             cur_y += total_h + gap_v;
+        }
+        if (!draw && ctx->out_media_found && ctx->find_media_inst != 0 &&
+            ctx->find_media_inst == ctx->instance_id && ctx->find_embed_tok == el->tok_idx) {
+            *ctx->out_media_found = 1;
+            *ctx->out_media_rel_y = item_y;
+            *ctx->out_media_h = i32_max(1, cur_y - item_y - gap_v);
         }
     }
 

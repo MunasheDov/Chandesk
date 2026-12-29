@@ -48,8 +48,6 @@ static i32 settings_popover_calc_h(const AppState *app, const BrowserTab *tab,
     /* Divider + Boards & Display */
     h += set_div_s + set_hdr_s + set_chk1_s + set_chk2_s + set_spd_s + set_btn_s;
     if (tab != 0) h += set_row_s;
-    /* Divider + Thread */
-    h += set_div_s + set_hdr_s + set_btn_s;
     if (app->hidden_thread_count > 0) h += set_btn_s;
     /* Divider + Scrolling */
     h += set_div_s + set_hdr_s + set_chk1_s + set_chk2_s + set_spd_s + set_sld_s + set_btn_s;
@@ -258,25 +256,7 @@ static void draw_settings_popover(ChanUi *ui, BrowserTab *tab, const HistoryEntr
         py += set_row_s;
     }
 
-    /* ---- Thread ---- */
-    draw_rect_fill(c, rect_make(px, py, pw, 1), th->bar_border);
-    py += set_div_s;
-    draw_text(c, OS_FONT_BOLD, f14, px, py, STR("Thread"), th->subject);
-    py += set_hdr_s;
-
-    b32 in_thread = (tab && cur_entry && cur_entry->kind == VIEW_THREAD && tab->has_thread);
-    i32 col_w = (pw - gap_s) / 2;
-    if (ui_button(&base_puf, rect_make(px, py, col_w, set_btn_h), STR("Expand Images"), f12, in_thread, 0, 0, 0).clicked) {
-        tab_expand_all_images(app, tab);
-        *ui->f.needs_redraw = 1;
-    }
-    if (ui_button(&base_puf, rect_make(px + col_w + gap_s, py, pw - col_w - gap_s, set_btn_h),
-                  STR("Collapse All"), f12, in_thread, 0, 0, 0).clicked) {
-        tab_collapse_all_media(app, tab);
-        *ui->f.needs_redraw = 1;
-    }
-    py += set_btn_s;
-
+    (void)cur_entry;
     if (app->hidden_thread_count > 0) {
         Str unhid_lbl = str_fmt(&app->frame, "Unhide all threads (%d)", app->hidden_thread_count);
         if (ui_button(&base_puf, rect_make(px, py, pw, set_btn_h), unhid_lbl, f12, 1, 0, 0, 0).clicked) {

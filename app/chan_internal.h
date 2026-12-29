@@ -83,6 +83,11 @@ typedef struct {
     i64             cross_post;
     b32             cross_new_tab;
     b32             close_this_inline;
+    u64             find_media_inst;
+    i32             find_embed_tok;
+    b32            *out_media_found;
+    i32            *out_media_rel_y;
+    i32            *out_media_h;
 } PostRenderCtx;
 
 typedef struct {

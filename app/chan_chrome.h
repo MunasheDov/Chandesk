@@ -5,6 +5,17 @@
  * Included by app/chan_views.c so each file stays well under 1,000 LOC.
  */
 
+static inline void top_bar_set_tooltip(ChanUi *ui, ChromeAnchors *ca, Rect r, Str tip) {
+    AppState *app = ui->app;
+    if (app->popover != POP_NONE || !tip.len) return;
+    app->hover_tooltip.active = 1;
+    app->hover_tooltip.anchor_x = r.x + r.w / 2;
+    app->hover_tooltip.anchor_y = r.y + r.h;
+    app->hover_tooltip.place_below = 1;
+    cstr_copy(app->hover_tooltip.text, (isize)sizeof(app->hover_tooltip.text), tip);
+    ca->hit_tooltip = 1;
+}
+
 void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, ChromeAnchors *ca) {
     AppState *app = ui->app;
     app_tick_background_tasks(app, ui->now_sec);
@@ -24,38 +35,129 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
     UiFrame top_f = ui->f;
     top_f.allow_input = !ca->autoscroll_swallow;
 
-    i32 bx = 0;
     i32 pad_y = ui_sc(z, VW_BAR_PAD_Y_DP, VW_MIN_BAR_PAD_Y);
     i32 by = top_y + pad_y;
     i32 bh = i32_max(VW_MIN_BTN_H, top_h - pad_y * 2);
-    i32 seg_y = top_y;
-    i32 seg_h = i32_max(VW_MIN_BTN_H, top_h - 1);
     i32 nav_w = ui_sc(z, VW_NAV_W_DP, VW_MIN_NAV_W);
+    i32 gap_s = ui_sc(z, VW_GAP_S_DP, VW_MIN_GAP_S);
     i32 gap_l = ui_sc(z, VW_GAP_L_DP, VW_MIN_GAP_L);
+    i32 bx = gap_l;
 
-    if (ui_icon_seg_button(&top_f, rect_make(bx, seg_y, nav_w, seg_h), DRAW_ICON_ARROW_LEFT,
-                           tab_can_back(tab), 0, 0, 1).clicked)
+    if (ui_icon_button(&top_f, rect_make(bx, by, nav_w, bh), DRAW_ICON_ARROW_LEFT,
+                       tab_can_back(tab), 0, 0, 0).clicked)
         app_go_back(app);
-    bx += nav_w;
-    if (ui_icon_seg_button(&top_f, rect_make(bx, seg_y, nav_w, seg_h), DRAW_ICON_ARROW_RIGHT,
-                           tab_can_fwd(tab), 0, 0, 1).clicked)
+    bx += nav_w + gap_s;
+
+    if (ui_icon_button(&top_f, rect_make(bx, by, nav_w, bh), DRAW_ICON_ARROW_RIGHT,
+                       tab_can_fwd(tab), 0, 0, 0).clicked)
         app_go_forward(app);
-    bx += nav_w;
-    if (ui_icon_seg_button(&top_f, rect_make(bx, seg_y, nav_w, seg_h), DRAW_ICON_REFRESH,
-                           cur_entry != 0 && tab->fetch_state != TAB_FETCH_LOADING, 0, 0, 1).clicked) {
+    bx += nav_w + gap_s;
+
+    if (ui_icon_button(&top_f, rect_make(bx, by, nav_w, bh), DRAW_ICON_REFRESH,
+                       cur_entry != 0 && tab->fetch_state != TAB_FETCH_LOADING, 0, 0, 0).clicked) {
         tab_fetch_current(app, app->active_tab, (cur_entry && cur_entry->kind == VIEW_CATALOG) ? 1 : 0);
     }
     bx += nav_w + gap_l;
 
-    /* Right-aligned settings gear button */
+    /* Right-aligned controls (left to right): [Stats] [Expand] [Prefetch] [Settings] */
     i32 rx = c->w - gap_l;
-    i32 gear_w = nav_w;
-    rx -= gear_w;
-    ca->settings_btn = rect_make(rx, by, gear_w, bh);
+    i32 icon_w = nav_w;
+
+    rx -= icon_w;
+    ca->settings_btn = rect_make(rx, by, icon_w, bh);
     if (ui_icon_button(&top_f, ca->settings_btn, DRAW_ICON_GEAR, 1, app->popover == POP_SETTINGS, 0, 0).clicked) {
         app_toggle_popover(app, tab, POP_SETTINGS);
         ca->clicked_chrome_toggle = 1;
         *ui->f.needs_redraw = 1;
+    }
+    if (top_f.allow_input && rect_contains(ca->settings_btn, inp->mouse_x, inp->mouse_y))
+        top_bar_set_tooltip(ui, ca, ca->settings_btn, STR("Settings"));
+
+    b32 in_thread = (tab && cur_entry && cur_entry->kind == VIEW_THREAD && tab->has_thread);
+
+    rx -= (icon_w + gap_s);
+    Rect pref_r = rect_make(rx, by, icon_w, bh);
+    b32 pref_on = (in_thread && tab->prefetch_images);
+    if (ui_icon_toggle_button(&top_f, pref_r, DRAW_ICON_BOLT, in_thread, pref_on).clicked && in_thread) {
+        tab->prefetch_images = !tab->prefetch_images;
+        if (tab->prefetch_images) {
+            chan_prefetch_thread_images(&tab->thread, VW_PREF_IMG_W, VW_PREF_IMG_H, VW_PREF_IMG_MAX);
+            app_set_status(app, "Prefetching thread images…");
+        } else {
+            app_set_status(app, "Image prefetch off");
+        }
+        *ui->f.needs_redraw = 1;
+    }
+    if (top_f.allow_input && rect_contains(pref_r, inp->mouse_x, inp->mouse_y)) {
+        Str ptip = !in_thread ? STR("Prefetch thread images (open a thread)")
+                              : (pref_on ? STR("Prefetch thread images: On (click to disable)")
+                                         : STR("Prefetch thread images: Off (preload full images)"));
+        top_bar_set_tooltip(ui, ca, pref_r, ptip);
+    }
+
+    rx -= (icon_w + gap_s);
+    Rect exp_r = rect_make(rx, by, icon_w, bh);
+    b32 expand_on = (in_thread && (tab->images_expanded || tab->expanded_count > 0));
+    if (ui_icon_toggle_button(&top_f, exp_r, DRAW_ICON_EXPAND, in_thread, expand_on).clicked && in_thread) {
+        if (expand_on) {
+            tab_collapse_all_media(app, tab);
+            tab->images_expanded = 0;
+        } else {
+            tab_expand_all_images(app, tab);
+            tab->images_expanded = 1;
+        }
+        *ui->f.needs_redraw = 1;
+    }
+    if (top_f.allow_input && rect_contains(exp_r, inp->mouse_x, inp->mouse_y)) {
+        Str etip = !in_thread ? STR("Expand all images (open a thread)")
+                              : (expand_on ? STR("Collapse all expanded images")
+                                           : STR("Expand all images in thread"));
+        top_bar_set_tooltip(ui, ca, exp_r, etip);
+    }
+
+    /* Thread/Catalog stats immediately to the left of Expand / Prefetch / Settings */
+    Str stats_s = STR_EMPTY;
+    Str stats_tip = STR_EMPTY;
+    if (in_thread && tab->thread.post_count > 0) {
+        i32 posts = (i32)tab->thread.post_count;
+        i32 files = 0;
+        for (isize pi = 0; pi < tab->thread.post_count; ++pi) {
+            if (post_has_media(&tab->thread.posts[pi])) files++;
+        }
+        i32 ips = tab->thread.posts[0].unique_ips;
+        i32 page_no = 0;
+        CatalogData *cat = app_find_catalog(app, cur_entry->board);
+        if (cat) {
+            for (isize ci = 0; ci < cat->thread_count; ++ci) {
+                if (cat->threads[ci].no == cur_entry->thread_no) {
+                    page_no = cat->threads[ci].page_no;
+                    break;
+                }
+            }
+        }
+        Str ips_s  = (ips > 0) ? str_fmt(&app->frame, "%d", ips) : STR("?");
+        Str page_s = (page_no > 0) ? str_fmt(&app->frame, "%d", page_no) : STR("?");
+        stats_s = str_fmt(&app->frame, "%d / %d / %.*s / %.*s",
+                          posts, files, (i32)ips_s.len, ips_s.cdata, (i32)page_s.len, page_s.cdata);
+        stats_tip = STR("Posts / Files / IPs / Page");
+    } else if (cur_entry && cur_entry->kind == VIEW_CATALOG) {
+        CatalogData *cat = app_find_catalog(app, cur_entry->board);
+        if (cat && cat->thread_count > 0) {
+            stats_s = str_fmt(&app->frame, "%lld threads", (i64)cat->thread_count);
+            stats_tip = STR("Threads in catalog");
+        }
+    }
+    if (stats_s.len > 0) {
+        i32 st_w = os_text_width(OS_FONT_REGULAR, f12, stats_s);
+        if (rx - gap_l - st_w > bx + VW_MIN_JUMP_W) {
+            rx -= (st_w + gap_l);
+            i32 st_ty = by + (bh - fm12.line_height) / 2;
+            draw_text(c, OS_FONT_REGULAR, f12, rx, st_ty, stats_s, th->muted_text);
+            Rect st_r = rect_make(rx, by, st_w, bh);
+            if (top_f.allow_input && rect_contains(st_r, inp->mouse_x, inp->mouse_y)) {
+                top_bar_set_tooltip(ui, ca, st_r, stats_tip);
+            }
+        }
     }
 
     i32 boards_btn_w = ui_sc(z, VW_SET_W_DP, VW_MIN_SET_W);
@@ -135,7 +237,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
     }
 
     ca->boards_btn = rect_make(i32_min(bx, rx - boards_btn_w - gap_l), by, boards_btn_w, bh);
-    i32 min_boards_x = nav_w * VW_TOP_NAV_COUNT + gap_l;
+    i32 min_boards_x = nav_w * VW_TOP_NAV_COUNT + gap_s * (VW_TOP_NAV_COUNT - 1) + gap_l * 2;
     if (ca->boards_btn.x < min_boards_x) ca->boards_btn.x = min_boards_x;
     if (ui_button(&top_f, ca->boards_btn, STR("Boards"), f12, 1, app->popover == POP_BOARDS, 0, 0).clicked) {
         app_toggle_popover(app, tab, POP_BOARDS);
@@ -231,7 +333,7 @@ void draw_tab_bar(ChanUi *ui, const HistoryEntry *cur_entry, ChromeAnchors *ca) 
     i32 gap_m = ui_sc(z, VW_GAP_M_DP, VW_MIN_GAP_M);
     i32 tab_start_x = flush_top ? 0 : gap_m;
     i32 tab_top_pad = flush_top ? 0 : ui_sc(z, VW_TAB_TOP_PAD_DP, VW_MIN_TAB_TOP_PAD);
-    i32 win_btn_w = ui_sc(z, VW_WIN_BTN_W_DP, VW_MIN_WIN_BTN_W);
+    i32 win_btn_w = tabs_h;
     i32 win_ctrl_w = custom_chrome ? (win_btn_w * VW_WIN_BTN_COUNT) : 0;
     i32 win_ctrl_x0 = c->w - win_ctrl_w;
     i32 drag_min_w = custom_chrome ? ui_sc(z, VW_WIN_DRAG_MIN_DP, VW_MIN_WIN_DRAG_W) : 0;

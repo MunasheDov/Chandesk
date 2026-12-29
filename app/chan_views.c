@@ -29,9 +29,10 @@ enum {
     VW_DRAG_TAB_THRESH = 6, VW_TAB_DEAD_R = 220, VW_TAB_DEAD_G = 75, VW_TAB_DEAD_B = 75,
     VW_ST_VER_MIN_W = 48, VW_TAB_IND_W = 3, VW_TAB_IND_CAP_W = 7, VW_TAB_IND_CAP_H = 3,
     VW_TAB_DRAG_SHADOW_A = 55, VW_TAB_DRAG_GHOST_A = 235, VW_TAB_DRAG_DIM_A = 110, VW_TAB_STRIPE_H = 2,
-    VW_MIN_WIN_BTN_W = 30, VW_MIN_WIN_DRAG_W = 24, VW_MIN_WIN_ICON = 7, VW_MIN_TAB_TOP_PAD = 2,
+    VW_MIN_WIN_DRAG_W = 24, VW_MIN_WIN_ICON = 7, VW_MIN_TAB_TOP_PAD = 2,
     VW_WIN_BTN_COUNT = 3, VW_WIN_RESTORE_OFF = 2, VW_WIN_UNFOCUSED_A = 155,
     VW_WIN_CLOSE_HEX = 0xE81123, VW_WIN_CLOSE_FG_HEX = 0xFFFFFF,
+    VW_PREF_IMG_W = 1920, VW_PREF_IMG_H = 1080, VW_PREF_IMG_MAX = 64,
 };
 
 static const f32 VW_PCT_SCALE = 100.0f;
@@ -46,7 +47,7 @@ static const f32 VW_TITLE_X_DP = 10.0f, VW_REF_W_DP = 68.0f;
 static const f32 VW_EMPTY_PAD_DP = 24.0f, VW_CNT_PAD_DP = 12.0f;
 static const f32 VW_FIND_W_DP = 320.0f, VW_FIND_H_DP = 28.0f, VW_FIND_BTN_W_DP = 22.0f, VW_FIND_ANIM_EPS = 0.005f;
 static const f32 VW_TH_UNREAD_DP = 28.0f, VW_GAP_XS_DP = 2.0f;
-static const f32 VW_WIN_BTN_W_DP = 42.0f, VW_WIN_DRAG_MIN_DP = 40.0f, VW_WIN_ICON_DP = 9.0f;
+static const f32 VW_WIN_DRAG_MIN_DP = 40.0f, VW_WIN_ICON_DP = 9.0f;
 static const f32 VW_TAB_TOP_PAD_DP = 3.0f, VW_BAR_PAD_Y_DP = 3.0f, VW_WIN_STROKE_BIAS = 0.25f, VW_WIN_CLOSE_THICK = 1.1f;
 
 #include "app/chan_chrome.h"
@@ -338,10 +339,17 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
         tab->cached_layout_w = -1;
     }
     i32 zoom_pct = (i32)(z * VW_PCT_SCALE + 0.5f);
-    if (tab->cached_layout_w != viewport.w || tab->cached_zoom_pct != zoom_pct || tab->layout_gen > 0) {
+    b32 media_found = 0;
+    i32 media_rel_y = 0;
+    i32 media_h = 0;
+    isize media_post_idx = IDX_NONE;
+    if (tab->cached_layout_w != viewport.w || tab->cached_zoom_pct != zoom_pct ||
+        tab->layout_gen > 0 || tab->pending_scroll_media_inst != 0) {
         PROF_BEGIN("thread_measure_heights");
         PostRenderCtx mctx = {
             .app = app, .tab = tab, .tab_idx = app->active_tab, .canvas = c, .inp = inp, .now_sec = ui->now_sec,
+            .find_media_inst = tab->pending_scroll_media_inst, .find_embed_tok = tab->pending_scroll_embed_tok,
+            .out_media_found = &media_found, .out_media_rel_y = &media_rel_y, .out_media_h = &media_h,
         };
         for (isize i = 0; i < n; ++i) {
             const Post *p = &tab->thread.posts[i];
@@ -350,10 +358,12 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
                 continue;
             }
             ArenaTemp mt = arena_temp_begin(&app->frame);
+            b32 was_found = media_found;
             mctx.instance_id = (u64)(i + 1);
             i32 mw = (i == 0 && post_is_op(p)) ? op_max_w : reply_max_w;
             PostGeom pg = render_or_measure_post(&mctx, p, 0, 0, mw, 0);
             tab->post_heights[i] = pg.h;
+            if (!was_found && media_found) media_post_idx = i;
             arena_temp_end(mt);
         }
         tab->cached_layout_w = viewport.w;
@@ -390,6 +400,26 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
             app_set_status(app, "Post >>%lld not found in this thread", tab->pending_scroll_post);
         }
         tab->pending_scroll_post = 0;
+    }
+
+    if (tab->pending_scroll_media_inst != 0) {
+        if (media_found && media_post_idx >= 0 && media_post_idx < n) {
+            f32 m_top = (f32)(post_y[media_post_idx] + media_rel_y);
+            f32 m_bot = m_top + (f32)media_h;
+            f32 vp_h  = (f32)viewport.h;
+            f32 cur_y = tab->scroll.cur_y;
+            f32 dest_y = cur_y;
+            if ((f32)media_h >= vp_h || m_top < cur_y) {
+                dest_y = m_top;
+            } else if (m_bot > cur_y + vp_h) {
+                dest_y = m_bot - vp_h;
+            }
+            if (f32_abs(dest_y - cur_y) > 0.5f) {
+                smooth_scroll_jump(&tab->scroll, dest_y, max_scroll, 0);
+            }
+        }
+        tab->pending_scroll_media_inst = 0;
+        tab->pending_scroll_embed_tok = IDX_NONE;
     }
 
     b32 under_find = (ca->find_rect.w > 0 && rect_contains(ca->find_rect, inp->mouse_x, inp->mouse_y));

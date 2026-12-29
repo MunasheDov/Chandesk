@@ -843,6 +843,32 @@ void chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max
     os_mutex_unlock(g_pool_mu);
 }
 
+void chan_prefetch_thread_images(const ThreadData *td, i32 max_w, i32 max_h, i32 max_count) {
+    if (!td || !td->posts || td->post_count <= 0) return;
+    if (g_pool_state == POOL_STOPPED) chan_jobs_init();
+    i32 added = 0;
+    f64 now_sec = os_now_sec();
+    os_mutex_lock(g_pool_mu);
+    for (isize i = 0; i < td->post_count && added < max_count && g_job_count < CHAN_JOB_QUEUE_CAP; ++i) {
+        const Post *p = &td->posts[i];
+        if (!post_has_media(p) || post_is_video(p) || p->media_url.len <= 0 || p->media_hash == 0) continue;
+        if (chan_img_ht_find_locked(p->media_hash) >= 0) continue;
+        if (!chan_img_alloc_slot_locked(p->media_hash, 0, now_sec)) break;
+
+        ChanWorkerJob j = {0};
+        j.kind = CHAN_JOB_IMAGE;
+        j.id = p->media_hash;
+        j.req_gen = g_view_gen;
+        cstr_copy(j.url, (isize)sizeof(j.url), p->media_url);
+        j.max_w = max_w;
+        j.max_h = max_h;
+        j.is_thumb = 0;
+        if (chan_job_push_locked(&j)) added++;
+    }
+    if (added > 0) os_cond_broadcast(g_pool_cv);
+    os_mutex_unlock(g_pool_mu);
+}
+
 void chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_idle_sec) {
     if (g_pool_state == POOL_STOPPED) return;
     b32 freed_any = 0;

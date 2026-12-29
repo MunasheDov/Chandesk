@@ -24,12 +24,16 @@ enum {
     NAV_DAYS_PER_2MONTH = 60,
     NAV_DAYS_PER_YEAR   = 365,
     NAV_DAYS_PER_2YEAR  = 730,
+    NAV_PREF_IMG_W      = 1920,
+    NAV_PREF_IMG_H      = 1080,
+    NAV_PREF_IMG_MAX    = 64,
 };
 
 static const f32 NAV_PCT_SCALE   = 100.0f;
 static const f32 NAV_EPS_TINY    = 0.001f;
 static const f64 NAV_BOARDS_CACHED_DEFER_SEC = 1.2;
 static const f64 NAV_BOARDS_MIN_INTERVAL_SEC = 1.1;
+static void app_schedule_page_catalog(AppState *app, const char *board);
 
 void app_set_status(AppState *app, const char *fmt, ...) {
     va_list ap;
@@ -56,8 +60,7 @@ void app_evict_unused_catalogs(AppState *app, f64 now_sec, f64 max_age_sec) {
         b32 in_use = 0;
         for (i32 t = 0; t < app->tab_count; ++t) {
             const HistoryEntry *e = tab_cur_entry_c(&app->tabs[t]);
-            if (e && e->kind == VIEW_CATALOG &&
-                str_eq_nocase(str_from_cstr(e->board), str_from_cstr(cat->board))) {
+            if (e && str_eq_nocase(str_from_cstr(e->board), str_from_cstr(cat->board))) {
                 in_use = 1;
                 break;
             }
@@ -130,6 +133,7 @@ void tab_collapse_all_media(AppState *app, BrowserTab *tab) {
         }
     }
     tab->expanded_count = 0;
+    tab->images_expanded = 0;
     tab_collapse_all_embeds(app, tab);
     tab->layout_gen++;
     app_schedule_mem_trim(app, app->tw.mem_trim_delay_sec);
@@ -340,10 +344,14 @@ void tab_clear_thread_state(AppState *app, BrowserTab *tab) {
     tab->inline_count = 0;
     tab->spoiler_count = 0;
     tab->highlighted_post_no = 0;
+    tab->pending_scroll_media_inst = 0;
+    tab->pending_scroll_embed_tok = IDX_NONE;
     tab->error_msg[0] = 0;
     tab->next_auto_refresh_t = 0.0;
     tab->read_post_count = 0;
     tab->is_dead = 0;
+    tab->images_expanded = 0;
+    tab->prefetch_images = 0;
     tab->has_filter_saved_scroll = 0;
     tab->filter_saved_scroll_y = 0.0f;
     if (tab->has_thread) {
@@ -451,6 +459,7 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
             if (tab_idx == app->active_tab) app_set_status(app, "Loading /%s/ catalog…", e->board);
         }
     } else {
+        app_schedule_page_catalog(app, e->board);
         if (!tab->has_thread) {
             f64 now_s = os_now_sec();
             if (app->last_time_sec > now_s) now_s = app->last_time_sec;
@@ -753,7 +762,10 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
             }
             if (tab && tab->pending_req_id == res->req_id) tab->fetch_state = TAB_FETCH_IDLE;
         } else if (res->kind == CHAN_HTTP_PREFETCH_CATALOG) {
-            if (res->status_code == HTTP_OK && res->parsed_ok) {
+            if (res->not_modified) {
+                CatalogData *slot = app_find_catalog(app, res->board);
+                if (slot) slot->fetched_at = now_sec;
+            } else if (res->status_code == HTTP_OK && res->parsed_ok) {
                 CatalogData *slot = app_alloc_catalog_slot(app, res->board);
                 *slot = res->catalog;
                 mem_zero(&res->catalog, sizeof(res->catalog));
@@ -809,6 +821,10 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                                        res->board, res->thread_no, (i64)tab->thread.post_count);
                     }
                     tab_apply_pending_scroll(tab);
+                    if (tab->prefetch_images) {
+                        chan_prefetch_thread_images(&tab->thread, NAV_PREF_IMG_W, NAV_PREF_IMG_H, NAV_PREF_IMG_MAX);
+                    }
+                    if (tab->images_expanded) tab_expand_all_images(app, tab);
                 } else if (res->status_code == HTTP_OK && !res->parsed_ok) {
                     if (!tab->is_dead) {
                         tab->next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, matched_idx);
@@ -941,6 +957,7 @@ void app_tick_background_tasks(AppState *app, f64 now_sec) {
         app->boards_req_id = chan_http_fetch_async(CHAN_HTTP_BOARDS, "https://a.4cdn.org/boards.json", 0, "", 0, IDX_NONE);
         app->last_api_req_t = now_sec;
     }
+    app_tick_page_catalog(app, now_sec);
     if (app->hover_pref_state == HOVER_PREF_ARMED &&
         (now_sec - app->hover_pref_since) >= app->tw.hover_prefetch_sec &&
         (now_sec - app->last_api_req_t) >= app->tw.api_min_interval_sec) {
@@ -965,21 +982,4 @@ void app_tick_background_tasks(AppState *app, f64 now_sec) {
             }
         }
     }
-}
-
-Str format_time_delta(Arena *a, i64 now_unix, i64 post_unix) {
-    i64 d = now_unix - post_unix;
-    if (d <= 0) return STR("just now");
-    if (d == 1) return STR("1 second ago");
-    if (d < NAV_SEC_PER_MIN) return str_fmt(a, "%lld seconds ago", d);
-    if (d < NAV_SEC_PER_2MIN) return STR("1 minute ago");
-    if (d < NAV_SEC_PER_HOUR) return str_fmt(a, "%lld minutes ago", d / NAV_SEC_PER_MIN);
-    if (d < NAV_SEC_PER_2HOUR) return STR("1 hour ago");
-    if (d < NAV_SEC_PER_DAY) return str_fmt(a, "%lld hours ago", d / NAV_SEC_PER_HOUR);
-    if (d < NAV_SEC_PER_2DAY) return STR("yesterday");
-    if (d < NAV_DAYS_PER_MONTH * NAV_SEC_PER_DAY) return str_fmt(a, "%lld days ago", d / NAV_SEC_PER_DAY);
-    if (d < NAV_DAYS_PER_2MONTH * NAV_SEC_PER_DAY) return STR("1 month ago");
-    if (d < NAV_DAYS_PER_YEAR * NAV_SEC_PER_DAY) return str_fmt(a, "%lld months ago", d / (NAV_DAYS_PER_MONTH * NAV_SEC_PER_DAY));
-    if (d < NAV_DAYS_PER_2YEAR * NAV_SEC_PER_DAY) return STR("1 year ago");
-    return str_fmt(a, "%lld years ago", d / (NAV_DAYS_PER_YEAR * NAV_SEC_PER_DAY));
 }

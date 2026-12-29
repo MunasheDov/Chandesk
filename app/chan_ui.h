@@ -268,12 +268,16 @@ typedef struct {
 
     i64          highlighted_post_no;
     i64          pending_scroll_post;
+    u64          pending_scroll_media_inst;
+    i32          pending_scroll_embed_tok;
     f32          pending_restore_scroll;
     b32          has_pending_restore_scroll;
 
     f64          next_auto_refresh_t;
     i32          read_post_count;
     b32          is_dead;
+    b32          images_expanded;
+    b32          prefetch_images;
 
     ExpandedMedia expanded[MAX_EXPANDED_MEDIA];
     i32           expanded_count;
@@ -295,6 +299,7 @@ typedef struct {
 typedef struct {
     b32  active;
     i32  anchor_x, anchor_y;
+    b32  place_below;
     char text[TOOLTIP_TEXT_CAP];
 } HoverTooltipState;
 
@@ -434,6 +439,7 @@ typedef struct {
     b32                boards_refresh_pending;
     f64                boards_refresh_at_sec;
     f64                last_api_req_t;
+    char               page_cat_pending_board[BOARD_CODE_CAP];
 
     char               hover_pref_board[BOARD_CODE_CAP];
     i64                hover_pref_thread;

@@ -419,6 +419,164 @@ static void test_settings_quick_boards_and_find_overlay(void) {
     CHECK(app_update_and_render(app, &inp, &cv, 2.25) == 1 && app->tabs[0].sort_mode == SORT_REPLIES);
     CHECK(app->settings_sub_open == SETTINGS_SUB_NONE);
 
+    /* Close Settings, load catalog with page=2 + thread with images & unique_ips */
+    app_close_popover(app, &app->tabs[0], 0);
+    CatalogData *cat = app_alloc_catalog_slot(app, "g");
+    cat->arena = arena_create(KB(32));
+    Str cjson = STR("[{\"page\":2,\"threads\":[{\"no\":900,\"resto\":0,\"time\":1,\"now\":\"01/01\",\"sub\":\"S\",\"com\":\"OP\",\"replies\":1,\"images\":1}]}]");
+    CHECK(boundary_parse_catalog_json(cat, STR("g"), cjson));
+    CHECK(cat->thread_count == 1 && cat->threads[0].page_no == 2);
+
+    BrowserTab *tt = &app->tabs[0];
+    tt->history[0].kind = VIEW_THREAD;
+    cstr_copy_cstr(tt->history[0].board, (isize)sizeof(tt->history[0].board), "g");
+    tt->history[0].thread_no = 900;
+    tt->thread.arena = arena_create(KB(32));
+    Str tjson = STR("{\"posts\":["
+                    "{\"no\":900,\"resto\":0,\"time\":1000,\"now\":\"01/01\",\"unique_ips\":17,\"tim\":111,\"filename\":\"a\",\"ext\":\".jpg\",\"w\":400,\"h\":300,\"tn_w\":125,\"tn_h\":90},"
+                    "{\"no\":901,\"resto\":900,\"time\":1005,\"now\":\"01/01\",\"tim\":222,\"filename\":\"b\",\"ext\":\".png\",\"w\":500,\"h\":400,\"tn_w\":125,\"tn_h\":100}]}");
+    CHECK(boundary_parse_thread_json(&tt->thread, STR("g"), 900, tjson));
+    tt->has_thread = 1;
+
+    i32 pref_x = gear_x - 26 - 3;
+    i32 exp_x  = pref_x - 26 - 3;
+    i32 btn_y  = (i32)app->tw.tab_bar_h + 14;
+
+    /* Hover Settings gear -> tooltip below top bar */
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.mouse_x = gear_x + 13;
+    inp.mouse_y = btn_y;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.30);
+    CHECK(app->hover_tooltip.active && app->hover_tooltip.place_below);
+    CHECK(str_eq(str_from_cstr(app->hover_tooltip.text), STR("Settings")));
+
+    /* Hover & click Expand toggle -> ON (expands images), click again -> OFF (collapses) */
+    inp.mouse_x = exp_x + 13;
+    inp.mouse_y = btn_y;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.35);
+    CHECK(app->hover_tooltip.active && str_contains_nocase(str_from_cstr(app->hover_tooltip.text), STR("Expand")));
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.40);
+    CHECK(tt->images_expanded == 1 && tt->expanded_count == 2);
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.45);
+    CHECK(str_contains_nocase(str_from_cstr(app->hover_tooltip.text), STR("Collapse")));
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.50);
+    CHECK(tt->images_expanded == 0 && tt->expanded_count == 0);
+
+    /* Click Prefetch lightning toggle -> ON (calls chan_prefetch_thread_images), click again -> OFF */
+    g_mock_prefetch_thread_imgs_calls = 0;
+    inp.mouse_x = pref_x + 13;
+    inp.mouse_y = btn_y;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.55);
+    CHECK(tt->prefetch_images == 1 && g_mock_prefetch_thread_imgs_calls == 1);
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.60);
+    CHECK(str_contains_nocase(str_from_cstr(app->hover_tooltip.text), STR("Prefetch")));
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.65);
+    CHECK(tt->prefetch_images == 0);
+
+    /* Hover stats string to the left of Expand -> tooltip explains Posts / Files / IPs / Page */
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.mouse_x = exp_x - 20;
+    inp.mouse_y = btn_y;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.70);
+    CHECK(app->hover_tooltip.active && str_eq(str_from_cstr(app->hover_tooltip.text), STR("Posts / Files / IPs / Page")));
+
+    /* Expanding media adjusts scroll instantly with minimal motion (or top-aligned if taller than viewport) */
+    {
+        Arena *ma = &tt->thread.arena;
+        arena_destroy(ma);
+        *ma = arena_create(KB(64));
+        StrBuf sb = sb_from_buf(arena_push_raw(ma, char, KB(16)), KB(16));
+        sb_cstr(&sb, "{\"posts\":[{\"no\":1000,\"resto\":0,\"time\":1000,\"now\":\"01/01\",\"com\":\"OP text\"}");
+        for (i32 pi = 1; pi <= 10; ++pi) {
+            i32 mh = (pi == 9) ? 1400 : 300;
+            sb_fmt(&sb, ",{\"no\":%d,\"resto\":1000,\"time\":%d,\"now\":\"01/01\",\"com\":\"reply %d\",\"tim\":%d,\"filename\":\"f\",\"ext\":\".jpg\",\"w\":400,\"h\":%d,\"tn_w\":125,\"tn_h\":90}",
+                   1000 + pi, 1000 + pi, pi, 5000 + pi, mh);
+        }
+        sb_cstr(&sb, "]}");
+        tab_collapse_all_media(app, tt);
+        CHECK(boundary_parse_thread_json(&tt->thread, STR("g"), 1000, str_make(sb.buf, sb.len)));
+        tt->has_thread = 1;
+        tt->scroll.cur_y = 0.0f;
+        tt->scroll.target_y = 0.0f;
+        tt->layout_gen++;
+        i32 sh = 420; /* viewport_h = 420 - 26 - 27 - 21 = 346 */
+        inp.win_h = sh;
+        canvas_init(&cv, fb, W, sh);
+        app_update_and_render(app, &inp, &cv, 2.75);
+
+        /* Case 1: Image fits in viewport (h=300 < 346) and is already fully visible -> 0 motion */
+        tab_expand_instance_media(app, tt, 2, &tt->thread.posts[1]);
+        tt->pending_scroll_media_inst = 2;
+        tt->pending_scroll_embed_tok = IDX_NONE;
+        tt->scroll.cur_y = 100.0f;
+        tt->scroll.target_y = 100.0f;
+        canvas_init(&cv, fb, W, sh);
+        app_update_and_render(app, &inp, &cv, 2.80);
+        CHECK(tt->scroll.cur_y == tt->scroll.target_y && f32_abs(tt->scroll.cur_y - 100.0f) < 1.0f);
+
+        /* Case 2: Image fits in viewport (h=300 < 346) but bottom extends below viewport -> minimal downward shift */
+        tab_collapse_all_media(app, tt);
+        tt->scroll.cur_y = 0.0f;
+        tt->scroll.target_y = 0.0f;
+        canvas_init(&cv, fb, W, sh);
+        app_update_and_render(app, &inp, &cv, 2.85);
+        tab_expand_instance_media(app, tt, 4, &tt->thread.posts[3]);
+        tt->pending_scroll_media_inst = 4;
+        tt->pending_scroll_embed_tok = IDX_NONE;
+        canvas_init(&cv, fb, W, sh);
+        app_update_and_render(app, &inp, &cv, 2.90);
+        CHECK(tt->scroll.cur_y == tt->scroll.target_y && tt->scroll.cur_y > 0.0f);
+        /* Scroll moved by less than jumping m_top to 0 (m_bot - vp_h < m_top) */
+        i32 p3_y = 6 + tt->post_heights[0] + 6 + tt->post_heights[1] + 6 + tt->post_heights[2] + 6;
+        CHECK(tt->scroll.cur_y < (f32)(p3_y + 40));
+
+        /* Case 3: Image fits in viewport but top is clipped above viewport -> minimal upward shift to m_top */
+        tt->scroll.cur_y = (f32)(p3_y + 120);
+        tt->scroll.target_y = tt->scroll.cur_y;
+        tt->pending_scroll_media_inst = 4;
+        tt->pending_scroll_embed_tok = IDX_NONE;
+        canvas_init(&cv, fb, W, sh);
+        app_update_and_render(app, &inp, &cv, 2.95);
+        CHECK(tt->scroll.cur_y == tt->scroll.target_y && tt->scroll.cur_y > (f32)p3_y && tt->scroll.cur_y < (f32)(p3_y + 80));
+
+        /* Case 4: Media taller than viewport (post 9: h=1400 -> scaled to 700 > 346) -> snaps top of media to top of viewport */
+        tab_collapse_all_media(app, tt);
+        tt->scroll.cur_y = 0.0f;
+        tt->scroll.target_y = 0.0f;
+        tab_expand_instance_media(app, tt, 10, &tt->thread.posts[9]);
+        tt->pending_scroll_media_inst = 10;
+        tt->pending_scroll_embed_tok = IDX_NONE;
+        canvas_init(&cv, fb, W, sh);
+        app_update_and_render(app, &inp, &cv, 3.00);
+        i32 p9_y = 6;
+        for (i32 k = 0; k < 9; ++k) p9_y += tt->post_heights[k] + 6;
+        CHECK(tt->scroll.cur_y == tt->scroll.target_y && tt->scroll.cur_y > (f32)p9_y && tt->scroll.cur_y < (f32)(p9_y + 80));
+        inp.win_h = H;
+    }
+
     os_mem_free(fb);
     app_shutdown(app);
     os_mem_free(app);

@@ -425,7 +425,7 @@ static void test_sort_dropdown_and_hovercard(void) {
     CHECK(nr_settings == 1);
     i32 sp_x = i32_clamp(6, settings_btn_x + nav_w - 270, i32_max(6, W - 270 - 6));
     CHECK(fb[(nav_bot + 2) * W + sp_x + 10] == border_px);            /* top border of Settings popover */
-    CHECK(fb[(nav_bot + 2 + 416 - 1) * W + sp_x + 10] == border_px);  /* bottom border of Settings popover */
+    CHECK(fb[(nav_bot + 2 + 363 - 1) * W + sp_x + 10] == border_px);  /* bottom border of Settings popover */
 
     /* Verify whole-UI scale at 150% zoom (chrome bars + Settings popover all scale proportionally!) */
     app->zoom = 1.5f;

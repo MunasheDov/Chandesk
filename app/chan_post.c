@@ -180,6 +180,7 @@ static void draw_post_header_row(PostRenderCtx *ctx, const ThemePalette *th, con
                     app->hover_tooltip.active = 1;
                     app->hover_tooltip.anchor_x = inp->mouse_x;
                     app->hover_tooltip.anchor_y = sy;
+                    app->hover_tooltip.place_below = 0;
                     Str delta = format_time_delta(&app->frame, os_unix_time_sec(), p->time);
                     cstr_copy(app->hover_tooltip.text, (isize)sizeof(app->hover_tooltip.text), delta);
                 }
@@ -457,14 +458,23 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
     i32 embed_max_w = 0;
     i32 embed_indent = bq_l;
     i32 embed_avail_w = i32_max(POST_EMBED_AVAIL_MIN_W, inner_max_w - embed_indent - POST_EMBED_PAD_R);
-    i32 embed_total_h = render_or_measure_embeds(ctx, 0, 0, embed_avail_w, 0, &embed_max_w);
+    i32 embed_y0 = origin_y + pad_top + hdr_h + file_h + body_h;
+    i32 embed_total_h = render_or_measure_embeds(ctx, 0, embed_y0, embed_avail_w, 0, &embed_max_w);
     if (embed_max_w > 0) embed_max_w += embed_indent;
 
     /* 5. Recursively inlined replies */
     i32 inline_max_w = 0;
     i32 inline_indent = i32_max(POST_INLINE_INDENT_MIN, (i32)(kPostInlineIndent * z));
     i32 child_max_w = i32_max(POST_INLINE_CHILD_MIN_W, max_card_w - pad_h * 2 - inline_indent - POST_INLINE_GAP);
-    i32 inline_total_h = process_inlined_replies(ctx, p, 0, 0, child_max_w, inline_indent, 0, &inline_max_w);
+    i32 inline_y0 = embed_y0 + embed_total_h;
+    i32 inline_total_h = process_inlined_replies(ctx, p, 0, inline_y0, child_max_w, inline_indent, 0, &inline_max_w);
+
+    if (!draw && has_file && expanded && ctx->out_media_found &&
+        ctx->find_media_inst != 0 && ctx->find_media_inst == ctx->instance_id && ctx->find_embed_tok < 0) {
+        *ctx->out_media_found = 1;
+        *ctx->out_media_rel_y = origin_y + pad_top + hdr_h + file_h + POST_THUMB_PAD_Y;
+        *ctx->out_media_h = media_h + ctrl_h;
+    }
 
     i32 content_w = i32_max(i32_max(hdr_w, file_w), i32_max(i32_max(body_w, embed_max_w), inline_max_w));
     i32 card_w = (post_is_op(p) && !ctx->is_preview && !ctx->is_inline)
@@ -567,6 +577,8 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                                             ctx->out_opened_ctx, ctx->out_needs_redraw)) {
                 } else if (inp->btn_pressed[OS_MBTN_LEFT]) {
                     tab_expand_instance_media(app, tab, ctx->instance_id, p);
+                    tab->pending_scroll_media_inst = ctx->instance_id;
+                    tab->pending_scroll_embed_tok = IDX_NONE;
                     hover_media_stop(app);
                 } else if (inp->btn_pressed[OS_MBTN_MIDDLE] && p->media_url.len > 0) {
                     hover_media_stop(app);

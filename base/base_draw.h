@@ -758,6 +758,8 @@ typedef enum {
     DRAW_ICON_REFRESH,
     DRAW_ICON_GEAR,
     DRAW_ICON_CLOSE,
+    DRAW_ICON_EXPAND,
+    DRAW_ICON_BOLT,
 } DrawIconId;
 
 enum {
@@ -789,6 +791,14 @@ static const f32 DRAW_GEAR_SIN[DRAW_GEAR_TEETH] = {
     0.0f, 0.70710678f, 1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f
 };
 static const f32 DRAW_CLOSE_EXTENT  =  0.48f;
+static const f32 DRAW_EXP_IN        =  0.14f;
+static const f32 DRAW_EXP_OUT       =  0.62f;
+static const f32 DRAW_EXP_WING      =  0.20f;
+static const f32 DRAW_BOLT_TIP_X    =  0.20f;
+static const f32 DRAW_BOLT_TIP_Y    =  0.82f;
+static const f32 DRAW_BOLT_OUT_X    =  0.54f;
+static const f32 DRAW_BOLT_IN_X     =  0.14f;
+static const f32 DRAW_BOLT_WAIST_Y  =  0.12f;
 
 static inline f32 draw_sdf_seg(f32 px, f32 py, f32 ax, f32 ay, f32 bx, f32 by) {
     f32 pax = px - ax;
@@ -866,6 +876,26 @@ static inline f32 draw_sdf_icon(f32 u, f32 v, DrawIconId icon, f32 sw) {
             f32 d1 = draw_sdf_seg(u, v, DRAW_CLOSE_EXTENT, -DRAW_CLOSE_EXTENT,
                                   -DRAW_CLOSE_EXTENT, DRAW_CLOSE_EXTENT);
             return f32_min(d0, d1) - sw;
+        }
+        case DRAW_ICON_EXPAND: {
+            f32 da0 = draw_sdf_seg(u, v, DRAW_EXP_IN, -DRAW_EXP_IN, DRAW_EXP_OUT, -DRAW_EXP_OUT);
+            f32 da1 = draw_sdf_seg(u, v, DRAW_EXP_WING, -DRAW_EXP_OUT, DRAW_EXP_OUT, -DRAW_EXP_OUT);
+            f32 da2 = draw_sdf_seg(u, v, DRAW_EXP_OUT, -DRAW_EXP_OUT, DRAW_EXP_OUT, -DRAW_EXP_WING);
+            f32 db0 = draw_sdf_seg(-u, -v, DRAW_EXP_IN, -DRAW_EXP_IN, DRAW_EXP_OUT, -DRAW_EXP_OUT);
+            f32 db1 = draw_sdf_seg(-u, -v, DRAW_EXP_WING, -DRAW_EXP_OUT, DRAW_EXP_OUT, -DRAW_EXP_OUT);
+            f32 db2 = draw_sdf_seg(-u, -v, DRAW_EXP_OUT, -DRAW_EXP_OUT, DRAW_EXP_OUT, -DRAW_EXP_WING);
+            f32 da = f32_min(da0, f32_min(da1, da2));
+            f32 db = f32_min(db0, f32_min(db1, db2));
+            return f32_min(da, db) - sw;
+        }
+        case DRAW_ICON_BOLT: {
+            f32 t0 = draw_sdf_tri(u, v, DRAW_BOLT_TIP_X, -DRAW_BOLT_TIP_Y,
+                                  -DRAW_BOLT_OUT_X, DRAW_BOLT_WAIST_Y,
+                                  DRAW_BOLT_IN_X, DRAW_BOLT_WAIST_Y);
+            f32 t1 = draw_sdf_tri(u, v, -DRAW_BOLT_TIP_X, DRAW_BOLT_TIP_Y,
+                                  DRAW_BOLT_OUT_X, -DRAW_BOLT_WAIST_Y,
+                                  -DRAW_BOLT_IN_X, -DRAW_BOLT_WAIST_Y);
+            return f32_min(t0, t1);
         }
         default: return 1.0f;
     }

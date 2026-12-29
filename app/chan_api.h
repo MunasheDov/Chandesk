@@ -149,12 +149,17 @@ static inline b32 boundary_parse_catalog_json(CatalogData *cat, Str board_code, 
         while (json_arr_next(&r)) {
             if (json_obj_begin(&r)) {
                 Str key = STR_EMPTY;
+                i32 page_no = 0;
+                isize page_start = threads.len;
                 while (json_obj_next(&r, &key)) {
-                    if (str_eq(key, STR("threads")) && json_arr_begin(&r)) {
+                    if (str_eq(key, STR("page"))) {
+                        page_no = (i32)json_read_i64(&r);
+                    } else if (str_eq(key, STR("threads")) && json_arr_begin(&r)) {
                         while (json_arr_next(&r)) {
                             Post p = {0};
                             if (boundary_parse_post_object(&r, a, &p)) {
                                 p.bump_index = bump_idx++;
+                                p.page_no = page_no;
                                 if (p.last_modified == 0) p.last_modified = p.time;
                                 post_finalize(a, &p, bcode, p.no, 0);
                                 post_slice_append(a, &threads, p);
@@ -162,6 +167,11 @@ static inline b32 boundary_parse_catalog_json(CatalogData *cat, Str board_code, 
                         }
                     } else {
                         json_skip_value(&r);
+                    }
+                }
+                if (page_no > 0) {
+                    for (isize pi = page_start; pi < threads.len; ++pi) {
+                        threads.data[pi].page_no = page_no;
                     }
                 }
             }

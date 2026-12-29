@@ -562,8 +562,16 @@ void draw_hover_tooltip(ChanUi *ui) {
     i32 tw = os_text_width(OS_FONT_REGULAR, f12, tip) + tpad_x * 2;
     i32 th_box = fm12.line_height + tpad_y * 2;
     i32 tx = app->hover_tooltip.anchor_x - tw / 2;
-    i32 ty = app->hover_tooltip.anchor_y - th_box - ui_sc(z, POP_TIP_Y_OFF_DP, POP_TIP_MIN_Y_OFF);
-    if (ty < POP_CLAMP_MARGIN) ty = app->hover_tooltip.anchor_y + ui_sc(z, POP_TIP_BELOW_DP, POP_TIP_BELOW_MIN);
+    i32 ty = 0;
+    if (app->hover_tooltip.place_below) {
+        ty = app->hover_tooltip.anchor_y + ui_sc(z, POP_TIP_Y_OFF_DP, POP_TIP_MIN_Y_OFF);
+        if (ty + th_box > c->h - POP_CLAMP_MARGIN) {
+            ty = app->hover_tooltip.anchor_y - th_box - ui_sc(z, POP_TIP_Y_OFF_DP, POP_TIP_MIN_Y_OFF);
+        }
+    } else {
+        ty = app->hover_tooltip.anchor_y - th_box - ui_sc(z, POP_TIP_Y_OFF_DP, POP_TIP_MIN_Y_OFF);
+        if (ty < POP_CLAMP_MARGIN) ty = app->hover_tooltip.anchor_y + ui_sc(z, POP_TIP_BELOW_DP, POP_TIP_BELOW_MIN);
+    }
     Rect box = rect_clamp_in(rect_make(tx, ty, tw, th_box), rect_make(0, 0, c->w, c->h), POP_CLAMP_MARGIN);
     draw_rect_fill(c, rect_make(box.x + 2, box.y + 2, box.w, box.h), rgba(0, 0, 0, POP_TIP_ALPHA));
     draw_rect_fill(c, box, th->bar_bg);
@@ -931,7 +939,10 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         app->hover_quote.active = 0;
     }
     if (!ca.hit_media && app->hover_media.active) hover_media_stop(app);
-    if (!ca.hit_tooltip) app->hover_tooltip.active = 0;
+    if (!ca.hit_tooltip) {
+        app->hover_tooltip.active = 0;
+        app->hover_tooltip.place_below = 0;
+    }
 
     PROF_BEGIN("draw_status_and_popovers");
     draw_status_bar(&ui, &ca);

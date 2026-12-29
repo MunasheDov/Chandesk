@@ -199,10 +199,18 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
     return (ChanImageView){0};
 }
 void chan_image_bump_view_gen(void) {}
+static i32 g_mock_prefetch_thread_imgs_calls = 0;
 void chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max_count) {
     (void)cat;
     (void)thumb_max;
     (void)max_count;
+}
+void chan_prefetch_thread_images(const ThreadData *td, i32 max_w, i32 max_h, i32 max_count) {
+    (void)td;
+    (void)max_w;
+    (void)max_h;
+    (void)max_count;
+    g_mock_prefetch_thread_imgs_calls++;
 }
 void chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_idle_sec) {
     (void)now_sec;

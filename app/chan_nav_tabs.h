@@ -16,6 +16,61 @@ OS_VideoHandle hover_media_take_video(AppState *app, u64 media_hash) {
     return out;
 }
 
+static void app_schedule_page_catalog(AppState *app, const char *board) {
+    if (!app || !board || !board[0]) return;
+    CatalogData *cat = app_find_catalog(app, board);
+    if (!cat || cat->thread_count == 0) {
+        CatalogData disk_cat = {0};
+        char disk_lm[LM_CAP] = {0};
+        if (chan_load_cached_catalog(board, &disk_cat, disk_lm)) {
+            CatalogData *slot = app_alloc_catalog_slot(app, board);
+            *slot = disk_cat;
+            if (disk_lm[0]) cstr_copy_cstr(slot->last_modified, (isize)sizeof(slot->last_modified), disk_lm);
+            cat = slot;
+        }
+    }
+    f64 now_s = (app->last_time_sec > 0.0) ? app->last_time_sec : os_now_sec();
+    b32 fresh = (cat && cat->thread_count > 0 && cat->fetched_at > 0.0 &&
+                 (now_s - cat->fetched_at) < app->tw.catalog_ttl_sec);
+    if (!fresh) {
+        cstr_copy_cstr(app->page_cat_pending_board, (isize)sizeof(app->page_cat_pending_board), board);
+    }
+}
+
+static void app_tick_page_catalog(AppState *app, f64 now_sec) {
+    if (!app || !app->page_cat_pending_board[0]) return;
+    if (app->last_api_req_t > 0.0 && (now_sec - app->last_api_req_t) < app->tw.api_min_interval_sec) return;
+    char b[BOARD_CODE_CAP];
+    cstr_copy_cstr(b, (isize)sizeof(b), app->page_cat_pending_board);
+    app->page_cat_pending_board[0] = 0;
+    CatalogData *cat = app_find_catalog(app, b);
+    b32 fresh = (cat && cat->thread_count > 0 && cat->fetched_at > 0.0 &&
+                 (now_sec - cat->fetched_at) < app->tw.catalog_ttl_sec);
+    if (fresh) return;
+    char url[URL_CAP];
+    cstr_fmt(url, (isize)sizeof(url), "https://a.4cdn.org/%s/catalog.json", b);
+    const char *ims = (cat && cat->last_modified[0]) ? cat->last_modified : 0;
+    (void)chan_http_fetch_async(CHAN_HTTP_PREFETCH_CATALOG, url, ims, b, 0, IDX_NONE);
+    app->last_api_req_t = now_sec;
+}
+
+Str format_time_delta(Arena *a, i64 now_unix, i64 post_unix) {
+    i64 d = now_unix - post_unix;
+    if (d <= 0) return STR("just now");
+    if (d == 1) return STR("1 second ago");
+    if (d < NAV_SEC_PER_MIN) return str_fmt(a, "%lld seconds ago", d);
+    if (d < NAV_SEC_PER_2MIN) return STR("1 minute ago");
+    if (d < NAV_SEC_PER_HOUR) return str_fmt(a, "%lld minutes ago", d / NAV_SEC_PER_MIN);
+    if (d < NAV_SEC_PER_2HOUR) return STR("1 hour ago");
+    if (d < NAV_SEC_PER_DAY) return str_fmt(a, "%lld hours ago", d / NAV_SEC_PER_HOUR);
+    if (d < NAV_SEC_PER_2DAY) return STR("yesterday");
+    if (d < NAV_DAYS_PER_MONTH * NAV_SEC_PER_DAY) return str_fmt(a, "%lld days ago", d / NAV_SEC_PER_DAY);
+    if (d < NAV_DAYS_PER_2MONTH * NAV_SEC_PER_DAY) return STR("1 month ago");
+    if (d < NAV_DAYS_PER_YEAR * NAV_SEC_PER_DAY) return str_fmt(a, "%lld months ago", d / (NAV_DAYS_PER_MONTH * NAV_SEC_PER_DAY));
+    if (d < NAV_DAYS_PER_2YEAR * NAV_SEC_PER_DAY) return STR("1 year ago");
+    return str_fmt(a, "%lld years ago", d / (NAV_DAYS_PER_YEAR * NAV_SEC_PER_DAY));
+}
+
 void app_clear_hover_prefetch(AppState *app) {
     if (!app) return;
     app->hover_pref_state = HOVER_PREF_IDLE;

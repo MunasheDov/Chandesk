@@ -135,6 +135,7 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
                                  b32 is_thumb, f64 now_sec, b32 *out_needs_redraw);
 void          chan_image_bump_view_gen(void);
 void          chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max_count);
+void          chan_prefetch_thread_images(const ThreadData *td, i32 max_w, i32 max_h, i32 max_count);
 void          chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_idle_sec);
 void          chan_image_flush_retired(void);
 void          chan_image_clear_ram_cache(void);

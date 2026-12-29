@@ -228,6 +228,7 @@ typedef struct {
     i32 images;
     i32 unique_ips;
     i32 bump_index;
+    i32 page_no;
     i64 last_modified;
 
     CommentToken *tokens;
