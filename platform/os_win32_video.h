@@ -8,6 +8,7 @@
  */
 
 #include "platform/os_win32_video_dec.h"
+#include "platform/os_win32_vstream.h"
 
 typedef u8 WinVidPhase;
 enum {
@@ -81,6 +82,7 @@ typedef struct {
     u32        *front_pixels;
     i32         front_w;
     i32         front_h;
+    WinVidStream *stream;
     SRWLOCK     lock;
 } WinVidState;
 
@@ -91,10 +93,27 @@ typedef struct {
 } WinVideoSlot;
 
 static WinVideoSlot g_videos[WIN_VIDEO_SLOTS] = {0};
+static char         g_vid_cache_dir[PATH_CAP] = {0};
 static SRWLOCK      g_vid_mu = SRWLOCK_INIT;
+
+void os_video_prewarm(void) {
+    (void)mf_load_syms();
+}
+
+void os_video_set_cache_dir(const char *dir) {
+    AcquireSRWLockExclusive(&g_vid_mu);
+    if (dir && dir[0]) {
+        cstr_copy_cstr(g_vid_cache_dir, (isize)sizeof(g_vid_cache_dir), dir);
+        os_fs_mkdir_p(g_vid_cache_dir);
+    } else {
+        g_vid_cache_dir[0] = 0;
+    }
+    ReleaseSRWLockExclusive(&g_vid_mu);
+}
 
 static void win_vid_state_release(WinVidState *st) {
     if (st && InterlockedDecrement(&st->ref_count) == 0) {
+        win_vstream_unref(st->stream);
         os_mem_free(st->pixels);
         os_mem_free(st->front_pixels);
         os_mem_free(st);
@@ -194,120 +213,87 @@ static void win_vid_pause_on_eos(WinVidState *s) {
 
 #include "platform/os_win32_webm.h"
 
+static b32 win32_bytes_are_ebml(const u8 *hdr, i32 len) {
+    return (hdr && len >= WIN_MAGIC_FOURCC_LEN &&
+            hdr[0] == WIN_EBML_B0 && hdr[1] == WIN_EBML_B1 &&
+            hdr[2] == WIN_EBML_B2 && hdr[WIN_FTYP_OFF - 1] == WIN_EBML_B3) ? 1 : 0;
+}
+
 static b32 win32_file_is_ebml(const wchar_t *cpath) {
     HANDLE hf = CreateFileW(cpath, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     if (hf == INVALID_HANDLE_VALUE) return 0;
     u8 hdr[WIN_MAGIC_FOURCC_LEN] = {0};
     DWORD got = 0;
-    b32 ok = ReadFile(hf, hdr, WIN_MAGIC_FOURCC_LEN, &got, 0) && got == WIN_MAGIC_FOURCC_LEN &&
-             hdr[0] == WIN_EBML_B0 && hdr[1] == WIN_EBML_B1 &&
-             hdr[2] == WIN_EBML_B2 && hdr[WIN_FTYP_OFF - 1] == WIN_EBML_B3;
+    b32 ok = ReadFile(hf, hdr, WIN_MAGIC_FOURCC_LEN, &got, 0) &&
+             win32_bytes_are_ebml(hdr, (i32)got);
     CloseHandle(hf);
     return ok ? 1 : 0;
 }
 
-/* ---- URL Download & Container Extension Sniffing ---- */
-
-static b32 win32_ext_is_known_video(const char *ext) {
-    Str s = str_from_cstr(ext);
-    return str_eq_nocase(s, STR(".mp4")) || str_eq_nocase(s, STR(".webm")) ||
-           str_eq_nocase(s, STR(".mkv")) || str_eq_nocase(s, STR(".mov"))  ||
-           str_eq_nocase(s, STR(".m4v")) || str_eq_nocase(s, STR(".ogv"))  ||
-           str_eq_nocase(s, STR(".avi"));
-}
-
-static const char *win32_sniff_video_ext(const u8 *data, isize len) {
-    if (data && len >= WIN_SNIFF_MIN_BYTES) {
-        if (data[0] == WIN_EBML_B0 && data[1] == WIN_EBML_B1 &&
-            data[2] == WIN_EBML_B2 && data[WIN_FTYP_OFF - 1] == WIN_EBML_B3) {
-            return ".webm";
-        }
-        if (mem_eq(data + WIN_FTYP_OFF, "ftyp", WIN_MAGIC_FOURCC_LEN)) return ".mp4";
-        if (mem_eq(data, "OggS", WIN_MAGIC_FOURCC_LEN)) return ".ogv";
-        if (mem_eq(data, "RIFF", WIN_MAGIC_FOURCC_LEN) &&
-            mem_eq(data + WIN_AVI_OFF, "AVI ", WIN_MAGIC_FOURCC_LEN)) {
-            return ".avi";
-        }
+static b32 win32_url_is_mf_streamable(const char *url) {
+    const char *end = url + cstr_len(url);
+    const char *q = cstr_find_char(url, '?');
+    const char *h = cstr_find_char(url, '#');
+    if (q && q < end) end = q;
+    if (h && h < end) end = h;
+    const char *dot = 0;
+    const char *sl = 0;
+    for (const char *p = url; p < end; ++p) {
+        if (*p == '/') sl = p;
+        else if (*p == '.') dot = p;
     }
-    return ".mp4";
+    if (!dot || (sl && dot <= sl)) return 0;
+    Str ext = str_make(dot, (isize)(end - dot));
+    return str_eq_nocase(ext, STR(".mp4")) || str_eq_nocase(ext, STR(".m4v")) ||
+           str_eq_nocase(ext, STR(".mov"));
 }
 
-static b32 win32_video_resolve_source(const char *url, wchar_t *out_path, i32 out_cap, b32 *out_is_temp) {
-    *out_is_temp = 0;
+static b32 win32_vstream_write_temp(const WinVidStream *st, wchar_t *out_path, i32 out_cap) {
     out_path[0] = 0;
-
-    if (cstr_starts_with(url, "file://")) {
-        const char *p = url + WIN_FILE_PREFIX_LEN;
-        if (p[0] == '/' && ascii_is_alpha((u8)p[1]) && p[2] == ':') p++;
-        win32_utf8_to_wide(p, cstr_len(p), out_path, out_cap);
-        return out_path[0] != 0;
+    if (!st || !st->data || st->len <= 0) return 0;
+    const char *ext = ".mp4";
+    if (win32_bytes_are_ebml(st->data, (i32)isize_min(st->len, WIN_VSTREAM_HDR_BYTES))) {
+        ext = ".webm";
+    } else if (st->len >= WIN_SNIFF_MIN_BYTES && mem_eq(st->data, "OggS", WIN_MAGIC_FOURCC_LEN)) {
+        ext = ".ogv";
+    } else if (st->len >= WIN_SNIFF_MIN_BYTES && mem_eq(st->data, "RIFF", WIN_MAGIC_FOURCC_LEN) &&
+               mem_eq(st->data + WIN_AVI_OFF, "AVI ", WIN_MAGIC_FOURCC_LEN)) {
+        ext = ".avi";
     }
-
-    if (cstr_starts_with(url, "http://") || cstr_starts_with(url, "https://")) {
-        u8 *body = 0;
-        isize len = 0;
-        i32 status = 0;
-        char lm[LM_CAP];
-        char err[ERR_CAP];
-        if (!os_http_get_sync(url, 0, MB(WIN_VIDEO_MAX_MB), &body, &len, &status, lm, err) ||
-            status != HTTP_OK || !body || len <= 0) {
-            os_mem_free(body);
-            return 0;
-        }
-
-        const char *q = cstr_find_char(url, '?');
-        const char *hash = cstr_find_char(url, '#');
-        isize ulen = cstr_len(url);
-        if (q && (isize)(q - url) < ulen) ulen = (isize)(q - url);
-        if (hash && (isize)(hash - url) < ulen) ulen = (isize)(hash - url);
-
-        char clean_ext[WIN_EXT_BUF_CAP] = {0};
-        for (isize i = ulen - 1; i >= 0 && i >= ulen - WIN_EXT_SCAN_MAX; --i) {
-            if (url[i] == '/') break;
-            if (url[i] == '.') {
-                isize ei = 0;
-                for (isize j = i; j < ulen && ei < WIN_EXT_COPY_MAX; ++j) {
-                    if (ascii_is_alnum((u8)url[j]) || url[j] == '.') clean_ext[ei++] = url[j];
-                }
-                clean_ext[ei] = 0;
-                break;
-            }
-        }
-        if (!win32_ext_is_known_video(clean_ext)) {
-            cstr_copy_cstr(clean_ext, (isize)sizeof(clean_ext), win32_sniff_video_ext(body, len));
-        }
-
-        wchar_t tdir[WIN32_PATH_CAP];
-        DWORD tn = GetTempPathW(WIN32_PATH_CAP, tdir);
-        if (tn == 0 || tn >= WIN32_PATH_CAP) {
-            os_mem_free(body);
-            return 0;
-        }
+    ArenaTemp sc = scratch_begin(0, 0);
+    wchar_t *tdir = arena_push(sc.arena, wchar_t, WIN32_PATH_CAP);
+    DWORD tn = GetTempPathW(WIN32_PATH_CAP, tdir);
+    b32 ok = 0;
+    if (tn > 0 && tn < WIN32_PATH_CAP) {
         char fname[WIN_TEMP_NAME_CAP];
-        u64 h = hash64_str(str_from_cstr(url));
-        cstr_fmt(fname, (isize)sizeof(fname), "osvid_%016llx_%u%s", h, (u32)GetCurrentThreadId(), clean_ext);
+        u64 h = hash64_str(str_from_cstr(st->url));
+        cstr_fmt(fname, (isize)sizeof(fname), "osvid_%016llx_%u%s", h, (u32)GetCurrentThreadId(), ext);
         wstr_copy(out_path, out_cap, tdir);
         wstr_append_ascii(out_path, out_cap, fname);
-
         HANDLE wf = CreateFileW(out_path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-        b32 wrote_ok = 0;
         if (wf != INVALID_HANDLE_VALUE) {
             DWORD wr = 0;
-            wrote_ok = (WriteFile(wf, body, (DWORD)len, &wr, 0) && wr == (DWORD)len) ? 1 : 0;
+            ok = (WriteFile(wf, st->data, (DWORD)st->len, &wr, 0) && wr == (DWORD)st->len) ? 1 : 0;
             CloseHandle(wf);
         }
-        os_mem_free(body);
-        if (!wrote_ok) {
+        if (!ok) {
             DeleteFileW(out_path);
             out_path[0] = 0;
-            return 0;
         }
-        *out_is_temp = 1;
-        return 1;
     }
+    scratch_end(sc);
+    return ok;
+}
 
-    win32_utf8_to_wide(url, cstr_len(url), out_path, out_cap);
-    return out_path[0] != 0;
+static void win32_video_set_stream(WinVidState *s, WinVidStream *st) {
+    AcquireSRWLockExclusive(&s->lock);
+    WinVidStream *prev = s->stream;
+    s->stream = st;
+    if (st) win_vstream_ref(st);
+    b32 already_stopping = (s->phase == WINVID_STOPPING) ? 1 : 0;
+    ReleaseSRWLockExclusive(&s->lock);
+    if (prev) win_vstream_unref(prev);
+    if (already_stopping && st) win_vstream_cancel(st);
 }
 
 /* ---- Media Foundation Reader & Stream Setup ---- */
@@ -564,43 +550,113 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
     ReleaseSRWLockExclusive(&s->lock);
 
     wchar_t *cpath = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+    char *cache_u8 = arena_push(scratch.arena, char, PATH_CAP);
     WavePlayer *wp = arena_new(scratch.arena, WavePlayer);
     b32 is_temp = 0;
+    b32 from_disk_cache = 0;
+    WinVidStream *vstream = 0;
     IMFSourceReader *reader = 0;
     DWORD video_stream_idx = WIN_STREAM_NONE;
     DWORD audio_stream_idx = WIN_STREAM_NONE;
     WinMfVidFmt vfmt = {0};
 
-    if (!win32_video_resolve_source(url, cpath, WIN32_PATH_CAP, &is_temp)) {
-        goto fail_open;
-    }
+    cpath[0] = 0;
+    cache_u8[0] = 0;
 
-    if (win32_file_is_ebml(cpath)) {
-        if (win32_webm_play_file(s, cpath, wp)) {
-            if (is_temp) DeleteFileW(cpath);
-            scratch_end(scratch);
-            os_scratch_release();
-            if (com_ok) CoUninitialize();
-            win_vid_state_release(s);
-            return 0;
+    if (cstr_starts_with(url, "file://")) {
+        const char *p = url + WIN_FILE_PREFIX_LEN;
+        if (p[0] == '/' && ascii_is_alpha((u8)p[1]) && p[2] == ':') p++;
+        win32_utf8_to_wide(p, cstr_len(p), cpath, WIN32_PATH_CAP);
+    } else if (str_url_is_http(url)) {
+        char cdir[PATH_CAP];
+        cdir[0] = 0;
+        AcquireSRWLockShared(&g_vid_mu);
+        cstr_copy_cstr(cdir, (isize)sizeof(cdir), g_vid_cache_dir);
+        ReleaseSRWLockShared(&g_vid_mu);
+        if (cdir[0] && base_url_cache_path(cdir, url, cache_u8, PATH_CAP)) {
+            win32_utf8_to_wide(cache_u8, cstr_len(cache_u8), cpath, WIN32_PATH_CAP);
+            if (win32_file_exists_nonempty_w(cpath)) {
+                os_fs_touch(cache_u8);
+                from_disk_cache = 1;
+            } else {
+                cpath[0] = 0;
+            }
         }
+
+        if (!from_disk_cache) {
+            if (win32_url_is_mf_streamable(url) && mf_load_syms()) {
+                wchar_t *wurl = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
+                win32_utf8_to_wide(url, cstr_len(url), wurl, WIN32_PATH_CAP);
+                reader = win32_mf_open_reader(wurl, &video_stream_idx, &audio_stream_idx, &vfmt);
+            }
+            if (!reader) {
+                vstream = win_vstream_create(url, cache_u8);
+                if (!vstream) goto fail_open;
+                win32_video_set_stream(s, vstream);
+                if (!win_vstream_start_download(vstream)) goto fail_open;
+
+                u8 hdr[WIN_VSTREAM_HDR_BYTES] = {0};
+                i32 got_hdr = 0;
+                if (!win_vstream_wait_header(vstream, WIN_VSTREAM_HDR_BYTES, hdr, &got_hdr)) {
+                    goto fail_open;
+                }
+                if (win32_bytes_are_ebml(hdr, got_hdr)) {
+                    if (win32_webm_play_source(s, 0, vstream, wp)) {
+                        win_vstream_cancel(vstream);
+                        win_vstream_unref(vstream);
+                        scratch_end(scratch);
+                        os_scratch_release();
+                        if (com_ok) CoUninitialize();
+                        win_vid_state_release(s);
+                        return 0;
+                    }
+                }
+                if (!win_vstream_wait_eof(vstream)) goto fail_open;
+                if (cache_u8[0] && os_fs_write_file_atomic(cache_u8, vstream->data, vstream->len)) {
+                    win32_utf8_to_wide(cache_u8, cstr_len(cache_u8), cpath, WIN32_PATH_CAP);
+                } else if (win32_vstream_write_temp(vstream, cpath, WIN32_PATH_CAP)) {
+                    is_temp = 1;
+                } else {
+                    goto fail_open;
+                }
+            }
+        }
+    } else {
+        win32_utf8_to_wide(url, cstr_len(url), cpath, WIN32_PATH_CAP);
     }
 
-    if (!mf_load_syms()) {
-        goto fail_open;
-    }
-
-    reader = win32_mf_open_reader(cpath, &video_stream_idx, &audio_stream_idx, &vfmt);
     if (!reader) {
-        if (win32_webm_play_file(s, cpath, wp)) {
-            if (is_temp) DeleteFileW(cpath);
-            scratch_end(scratch);
-            os_scratch_release();
-            if (com_ok) CoUninitialize();
-            win_vid_state_release(s);
-            return 0;
+        if (!cpath[0]) goto fail_open;
+        if (win32_file_is_ebml(cpath)) {
+            if (win32_webm_play_source(s, cpath, 0, wp)) {
+                if (is_temp) DeleteFileW(cpath);
+                if (vstream) win_vstream_unref(vstream);
+                scratch_end(scratch);
+                os_scratch_release();
+                if (com_ok) CoUninitialize();
+                win_vid_state_release(s);
+                return 0;
+            }
         }
-        goto fail_open;
+
+        if (!mf_load_syms()) {
+            goto fail_open;
+        }
+
+        reader = win32_mf_open_reader(cpath, &video_stream_idx, &audio_stream_idx, &vfmt);
+        if (!reader) {
+            if (win32_webm_play_source(s, cpath, 0, wp)) {
+                if (is_temp) DeleteFileW(cpath);
+                if (vstream) win_vstream_unref(vstream);
+                scratch_end(scratch);
+                os_scratch_release();
+                if (com_ok) CoUninitialize();
+                win_vid_state_release(s);
+                return 0;
+            }
+            if (from_disk_cache && cpath[0]) DeleteFileW(cpath);
+            goto fail_open;
+        }
     }
 
     f64 dur_sec = 0.0;
@@ -699,6 +755,10 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
     wave_player_close(wp);
     IMFSourceReader_Release(reader);
     if (is_temp) DeleteFileW(cpath);
+    if (vstream) {
+        win_vstream_cancel(vstream);
+        win_vstream_unref(vstream);
+    }
     scratch_end(scratch);
     os_scratch_release();
     if (com_ok) CoUninitialize();
@@ -707,8 +767,12 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
 
 fail_open:
     if (is_temp && cpath[0]) DeleteFileW(cpath);
+    if (vstream) {
+        win_vstream_cancel(vstream);
+        win_vstream_unref(vstream);
+    }
     AcquireSRWLockExclusive(&s->lock);
-    s->phase = WINVID_FAILED;
+    if (s->phase != WINVID_STOPPING) s->phase = WINVID_FAILED;
     ReleaseSRWLockExclusive(&s->lock);
     os_wake_event_loop();
     scratch_end(scratch);
@@ -873,7 +937,13 @@ void os_video_close(OS_VideoHandle h) {
     if (st) {
         AcquireSRWLockExclusive(&st->lock);
         st->phase = WINVID_STOPPING;
+        WinVidStream *vst = st->stream;
+        if (vst) win_vstream_ref(vst);
         ReleaseSRWLockExclusive(&st->lock);
+        if (vst) {
+            win_vstream_cancel(vst);
+            win_vstream_unref(vst);
+        }
         win_vid_state_release(st);
     }
 }
@@ -906,6 +976,9 @@ u64 os_video_ram_bytes(i32 *out_active_count) {
         }
         if (st->front_pixels && st->front_w > 0 && st->front_h > 0) {
             total += (u64)st->front_w * (u64)st->front_h * (u64)sizeof(u32);
+        }
+        if (st->stream) {
+            total += win_vstream_ram_bytes(st->stream);
         }
         ReleaseSRWLockShared(&st->lock);
     }

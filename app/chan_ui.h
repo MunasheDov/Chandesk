@@ -373,6 +373,10 @@ typedef struct {
     OS_VideoHandle video;
     b32            has_audio;
     f64            hud_until;
+    f64            started_at;
+    b32            vid_ready;
+    i32            vid_w, vid_h;
+    f64            vid_pos;
 } HoverMediaState;
 
 typedef struct {

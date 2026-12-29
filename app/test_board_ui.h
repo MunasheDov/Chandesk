@@ -594,3 +594,28 @@ static void test_chrome_dirty_overlap_cleanup(void) {
     os_mem_free(clean_chrome);
     os_mem_free(media_px);
 }
+
+static void test_url_cache_path(void) {
+    char p1[256] = {0};
+    char p2[256] = {0};
+    char p3[256] = {0};
+
+    CHECK(!base_url_cache_path("", "https://i.4cdn.org/g/123.webm", p1, (isize)sizeof(p1)));
+    CHECK(!base_url_cache_path("/tmp/cache", "", p1, (isize)sizeof(p1)));
+    CHECK(base_url_cache_path("/tmp/cache", "https://i.4cdn.org/g/123.webm", p1, (isize)sizeof(p1)));
+    CHECK(base_url_cache_path("/tmp/cache", "https://i.4cdn.org/g/123.webm", p2, (isize)sizeof(p2)));
+    CHECK(str_eq(str_from_cstr(p1), str_from_cstr(p2)));
+    CHECK(str_starts_with(str_from_cstr(p1), STR("/tmp/cache/")));
+    CHECK(str_ends_with(str_from_cstr(p1), STR(".webm")));
+
+    /* Query string and fragment stripped for extension detection while URL hash stays unique */
+    CHECK(base_url_cache_path("/tmp/cache", "https://i.4cdn.org/g/123.mp4?tag=1#top", p3, (isize)sizeof(p3)));
+    CHECK(str_ends_with(str_from_cstr(p3), STR(".mp4")));
+    CHECK(!str_eq(str_from_cstr(p1), str_from_cstr(p3)));
+
+    /* Extensionless or unsafe extension falls back cleanly to .bin */
+    CHECK(base_url_cache_path("/tmp/cache", "https://cdn.example/video/12345", p3, (isize)sizeof(p3)));
+    CHECK(str_ends_with(str_from_cstr(p3), STR(".bin")));
+    CHECK(base_url_cache_path("/tmp/cache", "https://cdn.example/video/a.toolongext", p3, (isize)sizeof(p3)));
+    CHECK(str_ends_with(str_from_cstr(p3), STR(".bin")));
+}

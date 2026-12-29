@@ -555,10 +555,14 @@ typedef struct {
 typedef b32  (*OS_HttpBatchPullFn)(OS_HttpBatchReq *out_req, void *ctx);
 typedef void (*OS_HttpBatchDoneFn)(u64 user_id, b32 ok, i32 status_code,
                                    u8 *body, isize len, void *ctx);
+typedef b32  (*OS_HttpStreamChunkFn)(const u8 *chunk, isize len, isize content_length, void *ctx);
 
 b32  os_http_get_sync(const char *url, const char *if_modified_since, isize max_bytes,
                       u8 **out_body, isize *out_len, i32 *out_status,
                       char out_lm[LM_CAP], char out_err[ERR_CAP]);
+b32  os_http_get_stream(const char *url, isize max_bytes,
+                        OS_HttpStreamChunkFn on_chunk, void *ctx,
+                        i32 *out_status, char out_err[ERR_CAP]);
 void os_http_preconnect(const char *origin_url);
 void os_http_get_batch(OS_HttpBatchPullFn pull_fn, OS_HttpBatchDoneFn done_fn, void *ctx);
 void os_http_batch_wake(void);
@@ -567,6 +571,8 @@ b32  os_decode_image(const u8 *data, isize len, i32 max_w, i32 max_h, OS_Decoded
 void os_decoded_image_free(OS_DecodedImage *img);
 b32  os_encode_png(const u32 *pixels, i32 w, i32 h, u8 **out_data, isize *out_len);
 
+void           os_video_prewarm(void);
+void           os_video_set_cache_dir(const char *dir);
 OS_VideoHandle os_video_open(const char *url, f32 volume, b32 loop);
 OS_VideoFrame  os_video_poll(OS_VideoHandle h, b32 *out_new_frame);
 void           os_video_set_playing(OS_VideoHandle h, b32 playing);

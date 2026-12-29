@@ -8,6 +8,7 @@
 
 #include "platform/os_linux_internal.h"
 #include "base/base_dl.h"
+#include "base/base_prof.h"
 
 #include <pthread.h>
 
@@ -24,6 +25,9 @@ enum {
     OS_CURLOPT_LOW_SPEED_LIMIT   = 19,
     OS_CURLOPT_LOW_SPEED_TIME    = 20,
     OS_CURLOPT_FOLLOWLOCATION    = 52,
+    OS_CURLOPT_NOPROGRESS        = 43,
+    OS_CURLOPT_XFERINFODATA      = 10057,
+    OS_CURLOPT_XFERINFOFUNCTION  = 20219,
     OS_CURLOPT_MAXREDIRS         = 68,
     OS_CURLOPT_NOBODY            = 44,
     OS_CURLOPT_HTTP_VERSION      = 84,
@@ -70,6 +74,7 @@ enum {
     OS_CURL_MAX_HOST_CONNS       = 2L,
     OS_CURL_MAX_TOTAL_CONNS      = 8L,
     OS_CURL_POLL_MS              = 50,
+    OS_CURL_STREAM_POOL_CAP      = 4,
 };
 
 typedef struct {
@@ -114,6 +119,10 @@ static struct {
 
 static pthread_mutex_t g_h2_mu = PTHREAD_MUTEX_INITIALIZER;
 static void *g_h2_multi = 0;
+
+static pthread_mutex_t g_stream_pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static void *g_stream_pool[OS_CURL_STREAM_POOL_CAP];
+static i32 g_stream_pool_count = 0;
 
 static pthread_mutex_t g_curl_init_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_curl_share_mu[OS_CURL_SHARE_MU_COUNT] = {
@@ -420,6 +429,164 @@ b32 os_http_get_sync(const char *url, const char *if_modified_since, isize max_b
     return 1;
 }
 
+typedef struct {
+    OS_HttpStreamChunkFn on_chunk;
+    void                *ctx;
+    isize                max_bytes;
+    isize                received;
+    isize                content_length;
+    b32                  aborted;
+    b32                  oom;
+    b32                  got_first_byte;
+} CurlStreamCtx;
+
+static void *curl_acquire_stream_handle(void) {
+    pthread_mutex_lock(&g_stream_pool_mu);
+    void *eh = 0;
+    if (g_stream_pool_count > 0) {
+        eh = g_stream_pool[--g_stream_pool_count];
+    }
+    pthread_mutex_unlock(&g_stream_pool_mu);
+    if (!eh) {
+        eh = g_curl.easy_init();
+    }
+    return eh;
+}
+
+static void curl_release_stream_handle(void *eh, b32 keep_warm) {
+    if (!eh) return;
+    if (keep_warm && g_curl.easy_reset) {
+        pthread_mutex_lock(&g_stream_pool_mu);
+        if (g_stream_pool_count < OS_CURL_STREAM_POOL_CAP) {
+            g_curl.easy_reset(eh);
+            g_stream_pool[g_stream_pool_count++] = eh;
+            eh = 0;
+        }
+        pthread_mutex_unlock(&g_stream_pool_mu);
+    }
+    if (eh && g_curl.easy_cleanup) {
+        g_curl.easy_cleanup(eh);
+    }
+}
+
+static usize curl_stream_header_cb(char *ptr, usize size, usize nmemb, void *userdata) {
+    if (size > 0 && nmemb > ((usize)~(usize)0) / size) {
+        return 0;
+    }
+    usize n = size * nmemb;
+    CurlStreamCtx *s = (CurlStreamCtx *)userdata;
+    Str line = str_trim(str_make(ptr, (isize)n));
+    if (str_starts_with_nocase(line, STR("http/"))) {
+        s->content_length = -1;
+    } else if (str_starts_with_nocase(line, STR("content-length:"))) {
+        i64 cl = 0;
+        if (str_parse_i64(str_trim(str_slice(line, OS_CURL_HDR_CL_LEN, line.len)), &cl) && cl >= 0) {
+            s->content_length = (isize)cl;
+        }
+    }
+    return n;
+}
+
+static usize curl_stream_write_cb(char *ptr, usize size, usize nmemb, void *userdata) {
+    if (size > 0 && nmemb > ((usize)~(usize)0) / size) {
+        return 0;
+    }
+    usize n = size * nmemb;
+    if (n == 0) {
+        return 0;
+    }
+    CurlStreamCtx *s = (CurlStreamCtx *)userdata;
+    isize limit = s->max_bytes > 0 ? s->max_bytes : MB(OS_CURL_MAX_BODY_MB);
+    if (s->received >= limit || n > (usize)(limit - s->received)) {
+        s->oom = 1;
+        return 0;
+    }
+    if (!s->got_first_byte) {
+        s->got_first_byte = 1;
+        PROF_END(); /* http_stream_ttfb */
+    }
+    if (!s->on_chunk((const u8 *)ptr, (isize)n, s->content_length, s->ctx)) {
+        s->aborted = 1;
+        return 0;
+    }
+    s->received += (isize)n;
+    return n;
+}
+
+static int curl_stream_xfer_cb(void *clientp, i64 dltotal, i64 dlnow, i64 ultotal, i64 ulnow) {
+    (void)dltotal;
+    (void)dlnow;
+    (void)ultotal;
+    (void)ulnow;
+    CurlStreamCtx *s = (CurlStreamCtx *)clientp;
+    if (!s->on_chunk(0, 0, s->content_length, s->ctx)) {
+        s->aborted = 1;
+        return 1;
+    }
+    return 0;
+}
+
+b32 os_http_get_stream(const char *url, isize max_bytes,
+                       OS_HttpStreamChunkFn on_chunk, void *ctx,
+                       i32 *out_status, char out_err[ERR_CAP]) {
+    if (out_status) *out_status = 0;
+    if (out_err) out_err[0] = 0;
+    if (!on_chunk || !str_url_is_http(url)) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "invalid stream args");
+        return 0;
+    }
+    if (!curl_ensure_loaded()) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "libcurl.so.4 unavailable");
+        return 0;
+    }
+    void *eh = curl_acquire_stream_handle();
+    if (!eh) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "curl_easy_init failed");
+        return 0;
+    }
+    if (g_curl.easy_reset) {
+        g_curl.easy_reset(eh);
+    }
+
+    CurlStreamCtx s = { 0 };
+    s.on_chunk = on_chunk;
+    s.ctx = ctx;
+    s.max_bytes = max_bytes;
+    s.content_length = -1;
+
+    curl_apply_common_opts(eh, url, OS_CURL_BATCH_BUFSIZE, OS_CURL_CONN_TIMEOUT_MS, 0L);
+    g_curl.easy_setopt(eh, OS_CURLOPT_WRITEFUNCTION, curl_stream_write_cb);
+    g_curl.easy_setopt(eh, OS_CURLOPT_WRITEDATA, &s);
+    g_curl.easy_setopt(eh, OS_CURLOPT_HEADERFUNCTION, curl_stream_header_cb);
+    g_curl.easy_setopt(eh, OS_CURLOPT_HEADERDATA, &s);
+    g_curl.easy_setopt(eh, OS_CURLOPT_NOPROGRESS, 0L);
+    g_curl.easy_setopt(eh, OS_CURLOPT_XFERINFOFUNCTION, curl_stream_xfer_cb);
+    g_curl.easy_setopt(eh, OS_CURLOPT_XFERINFODATA, &s);
+
+    PROF_BEGIN("http_stream_perform");
+    PROF_BEGIN("http_stream_ttfb");
+    i32 rc = g_curl.easy_perform(eh);
+    if (!s.got_first_byte) {
+        PROF_END(); /* http_stream_ttfb */
+    }
+    PROF_END(); /* http_stream_perform */
+    long http_code = 0;
+    g_curl.easy_getinfo(eh, OS_CURLINFO_RESPONSE_CODE, &http_code);
+    curl_release_stream_handle(eh, rc == 0);
+
+    if (out_status) *out_status = (i32)http_code;
+    if (rc != 0) {
+        if (out_err) {
+            const char *msg = s.aborted ? "aborted"
+                            : s.oom     ? "response exceeded size limit"
+                            : (g_curl.easy_strerror ? g_curl.easy_strerror(rc) : "curl error");
+            cstr_fmt(out_err, ERR_CAP, "%s", msg ? msg : "curl error");
+        }
+        return 0;
+    }
+    return 1;
+}
+
 static void *curl_get_h2_multi(void) {
     pthread_mutex_lock(&g_h2_mu);
     if (!g_h2_multi &&
@@ -480,6 +647,16 @@ void os_http_preconnect(const char *origin_url) {
     }
     g_curl.multi_remove_handle(m, eh);
     g_curl.easy_cleanup(eh);
+
+    /* Also pre-warm one keep-alive handle in the streaming pool so first video hover skips TCP+TLS */
+    void *seh = curl_acquire_stream_handle();
+    if (seh) {
+        if (g_curl.easy_reset) g_curl.easy_reset(seh);
+        curl_apply_common_opts(seh, origin_url, 0, OS_CURL_PRECONN_TIMEOUT_MS, OS_CURL_PRECONN_TOTAL_MS);
+        g_curl.easy_setopt(seh, OS_CURLOPT_NOBODY, 1L);
+        i32 src = g_curl.easy_perform(seh);
+        curl_release_stream_handle(seh, src == 0);
+    }
 }
 
 enum {

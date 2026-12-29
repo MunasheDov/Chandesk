@@ -87,11 +87,12 @@ static inline b32 bench_write_ppm(const char *path, const u32 *pixels, i32 w, i3
 /* Returns 1 if a one-shot CLI mode (--verify-img / --verify-vid) handled execution and main should exit. */
 static inline b32 bench_handle_cli(int argc, char **argv, const char **out_bench_dir,
                                    b32 *out_startup_only, b32 *out_scroll_bench,
-                                   b32 *out_live_trace, int *out_exit_code) {
+                                   b32 *out_live_trace, b32 *out_vid_bench, int *out_exit_code) {
     *out_bench_dir = 0;
     if (out_startup_only) *out_startup_only = 0;
     if (out_scroll_bench) *out_scroll_bench = 0;
     if (out_live_trace) *out_live_trace = 0;
+    if (out_vid_bench) *out_vid_bench = 0;
     *out_exit_code = 0;
     const char *verify_img = 0;
     const char *verify_vid = 0;
@@ -108,6 +109,9 @@ static inline b32 bench_handle_cli(int argc, char **argv, const char **out_bench
         } else if (cstr_eq(argv[i], "--live-trace") && i + 1 < argc) {
             *out_bench_dir = argv[++i];
             if (out_live_trace) *out_live_trace = 1;
+        } else if (cstr_eq(argv[i], "--video-hover-bench") && i + 1 < argc) {
+            *out_bench_dir = argv[++i];
+            if (out_vid_bench) *out_vid_bench = 1;
         } else if (cstr_eq(argv[i], "--verify-img") && i + 1 < argc) {
             verify_img = argv[++i];
         } else if (cstr_eq(argv[i], "--verify-vid") && i + 1 < argc) {
@@ -289,6 +293,8 @@ static inline void bench_scroll_post_render(const char *bench_dir, AppState *app
     }
 }
 
+#include "app/chan_bench_vid.h"
+
 static inline void bench_step(const char *bench_dir, AppState *app, OS_Input *inp,
                               f64 now, f64 start_t, BenchState *st, b32 *dirty, b32 *animating) {
     BrowserTab *tab = app_cur_tab(app);
@@ -439,3 +445,5 @@ static inline void bench_step(const char *bench_dir, AppState *app, OS_Input *in
         os_window_request_quit();
     }
 }
+
+#include "app/chan_bench_vid.h"

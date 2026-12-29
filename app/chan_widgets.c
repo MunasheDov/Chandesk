@@ -6,6 +6,7 @@
  */
 
 #include "app/chan_internal.h"
+#include "base/base_prof.h"
 
 enum {
     WID_VOL_LBL_CAP     = 20,
@@ -86,6 +87,7 @@ static const f32 WID_AS_MAX_SPD         = 16000.0f;
 static const f32 WID_AS_EPS             = 0.01f;
 static const f32 WID_AS_WHEEL_EPS       = 0.001f;
 static const f64 WID_SEL_MULTICLICK_SEC = 0.45;
+static const f64 WID_HOVER_LOAD_GRACE_S = 0.30;
 
 b32 chan_tick_autoscroll(AppState *app, const BrowserTab *tab, const OS_Input *inp, b32 *out_needs_redraw) {
     if (app->autoscroll.mode == AUTOSCROLL_IDLE) return 0;
@@ -735,8 +737,15 @@ void hover_media_trigger(AppState *app, const Post *p, const OS_Input *inp) {
         hm->is_video = post_is_video(p);
         hm->is_gif = post_is_gif(p);
         hm->place_right = (inp->mouse_x < inp->win_w / 2);
+        hm->started_at = (app->last_time_sec > 0.0) ? app->last_time_sec : os_now_sec();
+        hm->vid_ready = 0;
+        hm->vid_w = 0;
+        hm->vid_h = 0;
+        hm->vid_pos = 0.0;
         if (hm->is_video && hm->url[0]) {
+            PROF_BEGIN("os_video_open");
             hm->video = os_video_open(hm->url, app->volume, 1);
+            PROF_END();
         }
     }
     hm->anchor_x = inp->mouse_x;
@@ -850,6 +859,7 @@ WrappedTextLines wrap_plain_text_lines(Arena *a, Str text, OS_FontStyle st, i32 
 void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_needs_redraw) {
     HoverMediaState *hm = &app->hover_media;
     if (!hm->active) return;
+    PROF_BEGIN("draw_hover_media_overlay");
 
     i32 gap = HOVER_MEDIA_GAP;
     i32 right_avail = c->w - hm->anchor_x - gap - HOVER_MEDIA_PAD_X;
@@ -873,6 +883,10 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
         pixels = vf.pixels;
         src_w = vf.w;
         src_h = vf.h;
+        hm->vid_ready = vf.ready;
+        hm->vid_w = vf.w;
+        hm->vid_h = vf.h;
+        hm->vid_pos = vf.pos_sec;
         if (!failed) *out_needs_redraw = 1;
     } else {
         ChanImageView iv = chan_image_request(hm->media_hash, hm->url, max_w, max_h, 0, now_sec, out_needs_redraw);
@@ -885,6 +899,7 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
 
     if (failed) {
         hover_media_stop(app);
+        PROF_END();
         return;
     }
 
@@ -897,6 +912,10 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
         disp_w = i32_max(HOVER_MEDIA_DISP_MIN, (i32)((f32)src_w * sc + 0.5f));
         disp_h = i32_max(HOVER_MEDIA_DISP_MIN, (i32)((f32)src_h * sc + 0.5f));
     } else {
+        if (hm->started_at > 0.0 && (now_sec - hm->started_at) < WID_HOVER_LOAD_GRACE_S) {
+            PROF_END();
+            return;
+        }
         Str badge = str_fmt(&app->frame, "Loading %s (%dx%d)…",
                             hm->is_video ? "video" : "image", hm->nat_w, hm->nat_h);
         disp_w = os_text_width(OS_FONT_REGULAR, ov_px, badge) + ui_sc(z, kHoverMediaLoadPadW, HOVER_MEDIA_LOAD_PAD_W);
@@ -936,4 +955,5 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
         *out_needs_redraw = 1;
     }
     chan_surface_end(c);
+    PROF_END();
 }

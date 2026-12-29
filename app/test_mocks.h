@@ -390,6 +390,10 @@ b32 os_font_prewarm_step(OS_FontStyle st, i32 px, i32 max_glyphs) {
     (void)max_glyphs;
     return 0;
 }
+void os_video_prewarm(void) {}
+void os_video_set_cache_dir(const char *dir) {
+    (void)dir;
+}
 OS_VideoHandle os_video_open(const char *url, f32 vol, b32 loop) {
     (void)url;
     (void)vol;

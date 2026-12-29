@@ -9,6 +9,7 @@
 #include "platform/os_linux_internal.h"
 #include "base/base_gif.h"
 #include "base/base_dl.h"
+#include "base/base_prof.h"
 
 #include <pthread.h>
 #include <setjmp.h>

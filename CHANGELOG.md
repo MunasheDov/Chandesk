@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.11 (2026-12-29)
+- Streamed hover and inline videos progressively on both Linux (GStreamer `appsrc`) and Windows (progressive WebM + Media Foundation) so playback starts on the initial chunks instead of waiting for full downloads.
+- Shared watched videos with the persistent media disk cache for instant replays and Save/Copy reuse, and added immediate mid-flight download cancellation when leaving a hover preview.
+- Pre-warmed video decoders off the UI thread and reused warm HTTP/2 connections to cut cold video hover latency roughly in half.
+- Added a brief grace delay before showing the hover loading badge so fast video and image loads pop straight in without a tooltip flash.
+
 ## v0.1.10 (2026-12-29)
 - Fixed a dirty-buffer issue where hover image and video previews (or other overlays) overlapping the top chrome could leave stale pixels behind, while keeping full vertical height for hover previews.
 - Added bidirectional, scroll-aware thumbnail lookahead prefetching with priority queuing across catalog, classic, and thread views so thumbnails load ahead of scrolling.

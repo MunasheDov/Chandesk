@@ -78,6 +78,7 @@ static void chan_init_cache_dirs(void) {
     os_fs_mkdir_p(g_thumbs_dir);
     os_fs_mkdir_p(g_media_dir);
     os_fs_mkdir_p(g_api_dir);
+    os_video_set_cache_dir(g_media_dir);
 
     g_downloads_dir[0] = 0;
     os_get_app_dir(OS_DIR_DOWNLOADS, "chandesk", g_downloads_dir, (isize)sizeof(g_downloads_dir));
@@ -195,40 +196,7 @@ b32 chan_load_cached_catalog(const char *board, CatalogData *out_cat, char out_l
 
 static void chan_media_cache_path(const char *url, b32 is_thumb, char *out, isize cap) {
     const char *dir = is_thumb ? g_thumbs_dir : g_media_dir;
-    isize ulen = cstr_len(url);
-    u64 h1 = hash64_bytes_seed(url, ulen, kFnvSeed1);
-    u64 h2 = hash64_bytes_seed(url, ulen, kFnvSeed2);
-
-    char ext[CHAN_EXT_BUF_CAP] = ".bin";
-    const char *q = cstr_find_char(url, '?');
-    const char *frag = cstr_find_char(url, '#');
-    const char *path_end = url + ulen;
-    if (q && q < path_end) path_end = q;
-    if (frag && frag < path_end) path_end = frag;
-
-    const char *dot = 0;
-    const char *sl = 0;
-    for (const char *p = url; p < path_end; ++p) {
-        if (*p == '/') sl = p;
-        else if (*p == '.') dot = p;
-    }
-    if (dot && (!sl || dot > sl)) {
-        isize elen = (isize)(path_end - dot);
-        if (elen >= 2 && elen <= CHAN_EXT_MAX_LEN) {
-            b32 ok = 1;
-            for (isize i = 1; i < elen; ++i) {
-                if (!ascii_is_alnum((u8)dot[i])) {
-                    ok = 0;
-                    break;
-                }
-            }
-            if (ok) {
-                mem_copy(ext, dot, (usize)elen);
-                ext[elen] = 0;
-            }
-        }
-    }
-    cstr_fmt(out, cap, "%s/%016llx%016llx%s", dir, h1, h2, ext);
+    (void)base_url_cache_path(dir, url, out, cap);
 }
 
 static void chan_sort_dir_entries_by_mtime(OS_DirEntry *entries, isize count) {

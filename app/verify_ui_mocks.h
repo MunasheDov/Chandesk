@@ -84,6 +84,10 @@ u64 os_video_ram_bytes(i32 *out_cnt) {
     if (out_cnt) *out_cnt = 0;
     return 0;
 }
+void os_video_prewarm(void) {}
+void os_video_set_cache_dir(const char *dir) {
+    (void)dir;
+}
 OS_VideoHandle os_video_open(const char *url, f32 vol, b32 loop) {
     (void)url;
     (void)vol;

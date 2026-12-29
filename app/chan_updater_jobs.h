@@ -296,6 +296,9 @@ static void chan_cdn_thread_main(void *arg) {
     PROF_BEGIN("cdn_h2_preconnect");
     os_http_preconnect("https://i.4cdn.org/");
     PROF_END();
+    PROF_BEGIN("video_prewarm");
+    os_video_prewarm();
+    PROF_END();
     for (;;) {
         os_mutex_lock(g_pool_mu);
         while (g_cdn_count == 0 && g_pool_state != POOL_STOPPING) {

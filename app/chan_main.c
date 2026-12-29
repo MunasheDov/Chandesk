@@ -86,7 +86,7 @@ static f64 chan_next_timer_deadline(const AppState *app) {
     return next_t;
 }
 
-static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_bench, b32 live_trace) {
+static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_bench, b32 live_trace, b32 vid_bench) {
     char exe_dir[PATH_CAP];
     exe_dir[0] = 0;
     os_get_app_dir(OS_DIR_EXE, "chandesk", exe_dir, (isize)sizeof(exe_dir));
@@ -154,11 +154,11 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_benc
 
     /* Default desktop policy: VSync when animating, visibility-based pause, 0-wakeup idle */
     OS_LoopConfig loop_cfg = {0};
-    if (bench_dir && !startup_only && !scroll_bench && !live_trace) {
+    if (bench_dir && !startup_only && !scroll_bench && !live_trace && !vid_bench) {
         loop_cfg.mode = OS_LOOP_UNCAPPED;
         loop_cfg.bg_policy = OS_BG_ALWAYS_RUN;
         loop_cfg.no_vsync = 1;
-    } else if (scroll_bench || live_trace) {
+    } else if (scroll_bench || live_trace || vid_bench) {
         loop_cfg.bg_policy = OS_BG_ALWAYS_RUN;
     }
     OS_Loop loop = {0};
@@ -171,6 +171,7 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_benc
     static const f64 kBenchStartupSec = 1.8;
     f64 start_t = os_now_sec();
     BenchState bench = {0};
+    VidHoverBench vid_bench_st = {0};
 #endif
 
     while (!os_window_should_close()) {
@@ -186,6 +187,8 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_benc
 #ifdef CHANDESK_BENCH
         if (scroll_bench) {
             loop_cfg.max_wait_ms = bench_scroll_wait_ms(&bench, os_now_sec());
+        } else if (vid_bench) {
+            loop_cfg.max_wait_ms = VHB_WAIT_MS;
         }
 #endif
         b32 woke = chan_jobs_take_wakeup();
@@ -198,6 +201,12 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_benc
 #ifdef CHANDESK_BENCH
         if (scroll_bench) {
             bench_scroll_pre_render(app, &inp, now, start_t, &bench, &loop.dirty);
+            if (loop.dirty && act != OS_STEP_RENDER) {
+                act = OS_STEP_RENDER;
+                loop.dirty = 0;
+            }
+        } else if (vid_bench) {
+            bench_vid_pre_render(app, &inp, now, start_t, &bench, &vid_bench_st, &loop.dirty);
             if (loop.dirty && act != OS_STEP_RENDER) {
                 act = OS_STEP_RENDER;
                 loop.dirty = 0;
@@ -226,6 +235,9 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_benc
 #ifdef CHANDESK_BENCH
                 if (scroll_bench) {
                     bench_scroll_post_render(bench_dir, app, frame_t0, os_now_sec(), start_t, &bench);
+                } else if (vid_bench) {
+                    bench_vid_post_render(bench_dir, app, pixels, fb_w, fb_h, frame_t0, os_now_sec(),
+                                          start_t, &bench, &vid_bench_st);
                 }
 #endif
             }
@@ -255,7 +267,7 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_benc
             if (now - start_t >= kBenchStartupSec) {
                 os_window_request_quit();
             }
-        } else if (bench_dir && !scroll_bench && !live_trace) {
+        } else if (bench_dir && !scroll_bench && !live_trace && !vid_bench) {
             bench_step(bench_dir, app, &inp, now, start_t, &bench, &loop.dirty, &loop.animating);
         }
 #endif
@@ -279,7 +291,7 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_benc
 void __stdcall ExitProcess(u32 exit_code);
 
 void WinMainCRTStartup(void) {
-    i32 rc = chan_run_app(0, 0, 0, 0);
+    i32 rc = chan_run_app(0, 0, 0, 0, 0);
     ExitProcess((u32)rc);
 }
 #else
@@ -288,15 +300,16 @@ int main(int argc, char **argv) {
     b32 startup_only = 0;
     b32 scroll_bench = 0;
     b32 live_trace = 0;
+    b32 vid_bench = 0;
 #ifdef CHANDESK_BENCH
     int cli_rc = 0;
-    if (bench_handle_cli(argc, argv, &bench_dir, &startup_only, &scroll_bench, &live_trace, &cli_rc)) {
+    if (bench_handle_cli(argc, argv, &bench_dir, &startup_only, &scroll_bench, &live_trace, &vid_bench, &cli_rc)) {
         return cli_rc;
     }
 #else
     (void)argc;
     (void)argv;
 #endif
-    return (int)chan_run_app(bench_dir, startup_only, scroll_bench, live_trace);
+    return (int)chan_run_app(bench_dir, startup_only, scroll_bench, live_trace, vid_bench);
 }
 #endif

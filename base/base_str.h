@@ -868,3 +868,52 @@ static inline void str_expand_line_at(Str s, isize idx, isize *out_lo, isize *ou
     if (out_lo) *out_lo = lo;
     if (out_hi) *out_hi = hi;
 }
+
+enum {
+    BASE_URL_EXT_BUF_CAP = 8,
+    BASE_URL_EXT_MIN_LEN = 2,
+    BASE_URL_EXT_MAX_LEN = 6,
+};
+
+static const u64 BASE_URL_CACHE_SEED2 = 0x84222325cbf29ce4ull;
+
+static inline b32 base_url_cache_path(const char *dir, const char *url, char *out, isize cap) {
+    if (!out || cap <= 0) return 0;
+    out[0] = 0;
+    if (!dir || !dir[0] || !url || !url[0]) return 0;
+    isize ulen = cstr_len(url);
+    u64 h1 = hash64_bytes_seed(url, ulen, FNV1A_64_OFFSET);
+    u64 h2 = hash64_bytes_seed(url, ulen, BASE_URL_CACHE_SEED2);
+
+    char ext[BASE_URL_EXT_BUF_CAP] = ".bin";
+    const char *q = cstr_find_char(url, '?');
+    const char *frag = cstr_find_char(url, '#');
+    const char *path_end = url + ulen;
+    if (q && q < path_end) path_end = q;
+    if (frag && frag < path_end) path_end = frag;
+
+    const char *dot = 0;
+    const char *sl = 0;
+    for (const char *p = url; p < path_end; ++p) {
+        if (*p == '/') sl = p;
+        else if (*p == '.') dot = p;
+    }
+    if (dot && (!sl || dot > sl)) {
+        isize elen = (isize)(path_end - dot);
+        if (elen >= BASE_URL_EXT_MIN_LEN && elen <= BASE_URL_EXT_MAX_LEN) {
+            b32 ok = 1;
+            for (isize i = 1; i < elen; ++i) {
+                if (!ascii_is_alnum((u8)dot[i])) {
+                    ok = 0;
+                    break;
+                }
+            }
+            if (ok) {
+                mem_copy(ext, dot, (usize)elen);
+                ext[elen] = 0;
+            }
+        }
+    }
+    cstr_fmt(out, cap, "%s/%016llx%016llx%s", dir, h1, h2, ext);
+    return out[0] != 0;
+}

@@ -54,6 +54,8 @@ enum {
     WINHTTP_LM_WIDE_CAP     = 128,
     WINHTTP_MAX_BODY_DEF_MB = 64,
     WINHTTP_BUF_INIT_CAP    = 16384,
+    WINHTTP_STREAM_BUF_CAP  = 65536,
+    WINHTTP_CL_WIDE_CAP     = 32,
     WINHTTP_BATCH_WORKERS   = 16,
     WINHTTP_MAX_CONNS_SRV   = 24,
 };
@@ -656,6 +658,104 @@ b32 os_http_get_sync(const char *url, const char *if_modified_since, isize max_b
             *out_len = len;
             ok = 1;
         }
+    } else {
+        if (out_err) cstr_fmt(out_err, ERR_CAP, "HTTP error (%u)", (u32)GetLastError());
+    }
+
+    WinHttpCloseHandle(req);
+    WinHttpCloseHandle(conn);
+    return ok;
+}
+
+b32 os_http_get_stream(const char *url, isize max_bytes,
+                       OS_HttpStreamChunkFn on_chunk, void *ctx,
+                       i32 *out_status, char out_err[ERR_CAP]) {
+    if (out_status) *out_status = 0;
+    if (out_err) out_err[0] = 0;
+    if (!url || !url[0] || !on_chunk) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Invalid HTTP stream arguments");
+        return 0;
+    }
+    HINTERNET sess = winhttp_get_session();
+    if (!sess) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "WinHttpOpen failed");
+        return 0;
+    }
+    HINTERNET conn = 0;
+    HINTERNET req = 0;
+    if (!winhttp_open_req(sess, L"GET", url, &conn, &req, out_err)) {
+        return 0;
+    }
+
+    b32 ok = 0;
+    if (WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(req, 0)) {
+        DWORD status = 0;
+        DWORD status_sz = sizeof(status);
+        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
+        if (out_status) *out_status = (i32)status;
+
+        isize content_len = -1;
+        wchar_t wcl[WINHTTP_CL_WIDE_CAP] = {0};
+        DWORD cl_sz = sizeof(wcl);
+        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX,
+                                wcl, &cl_sz, WINHTTP_NO_HEADER_INDEX)) {
+            char cl_u8[WINHTTP_CL_WIDE_CAP] = {0};
+            win32_wide_to_utf8(wcl, (int)wstr_len(wcl), cl_u8, (isize)sizeof(cl_u8));
+            i64 parsed = 0;
+            if (str_parse_i64(str_trim(str_from_cstr(cl_u8)), &parsed) && parsed >= 0) {
+                content_len = (isize)parsed;
+            }
+        }
+
+        u8 *chunk_buf = (u8 *)os_mem_alloc(WINHTTP_STREAM_BUF_CAP);
+        if (!chunk_buf) {
+            if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Out of memory");
+        } else if (!on_chunk(0, 0, content_len, ctx)) {
+            if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Aborted");
+        } else {
+            isize total = 0;
+            isize limit = max_bytes > 0 ? max_bytes : MB(WINHTTP_MAX_BODY_DEF_MB);
+            b32 failed = 0;
+            for (;;) {
+                DWORD avail = 0;
+                if (!WinHttpQueryDataAvailable(req, &avail)) {
+                    if (out_err) cstr_fmt(out_err, ERR_CAP, "HTTP read error (%u)", (u32)GetLastError());
+                    failed = 1;
+                    break;
+                }
+                if (avail == 0) break;
+                while (avail > 0) {
+                    DWORD to_read = (avail > WINHTTP_STREAM_BUF_CAP) ? WINHTTP_STREAM_BUF_CAP : avail;
+                    DWORD got = 0;
+                    if (!WinHttpReadData(req, chunk_buf, to_read, &got)) {
+                        if (out_err) cstr_fmt(out_err, ERR_CAP, "HTTP read error (%u)", (u32)GetLastError());
+                        failed = 1;
+                        break;
+                    }
+                    if (got == 0) {
+                        avail = 0;
+                        break;
+                    }
+                    if (total >= limit || (isize)got > limit - total) {
+                        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Response exceeded size limit");
+                        failed = 1;
+                        break;
+                    }
+                    if (!on_chunk(chunk_buf, (isize)got, content_len, ctx)) {
+                        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Aborted");
+                        failed = 1;
+                        break;
+                    }
+                    total += (isize)got;
+                    avail -= got;
+                }
+                if (failed) break;
+            }
+            if (!failed) ok = 1;
+        }
+        os_mem_free(chunk_buf);
     } else {
         if (out_err) cstr_fmt(out_err, ERR_CAP, "HTTP error (%u)", (u32)GetLastError());
     }

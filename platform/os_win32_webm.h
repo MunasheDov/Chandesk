@@ -56,13 +56,17 @@ enum {
 /* ---- Win32 HANDLE I/O callbacks for Nestegg ---- */
 
 typedef struct {
-    HANDLE hf;
-    i64    size;
+    HANDLE        hf;
+    i64           size;
+    WinVidStream *stream;
+    i64           stream_pos;
 } WebmFileIo;
 
 static i64 webm_io_read(void *buf, usize len, void *ud) {
     WebmFileIo *fio = (WebmFileIo *)ud;
-    if (!fio || fio->hf == INVALID_HANDLE_VALUE) return -1;
+    if (!fio) return -1;
+    if (fio->stream) return win_vstream_read_at(fio->stream, &fio->stream_pos, buf, len);
+    if (fio->hf == INVALID_HANDLE_VALUE) return -1;
     DWORD got = 0;
     if (!ReadFile(fio->hf, buf, (DWORD)len, &got, 0)) return -1;
     return (i64)got;
@@ -70,7 +74,12 @@ static i64 webm_io_read(void *buf, usize len, void *ud) {
 
 static i32 webm_io_seek(i64 offset, i32 whence, void *ud) {
     WebmFileIo *fio = (WebmFileIo *)ud;
-    if (!fio || fio->hf == INVALID_HANDLE_VALUE) return -1;
+    if (!fio) return -1;
+    if (fio->stream) {
+        i32 w = (whence == NESTEGG_SEEK_CUR) ? 1 : (whence == NESTEGG_SEEK_END) ? 2 : 0;
+        return win_vstream_seek(fio->stream, &fio->stream_pos, offset, w);
+    }
+    if (fio->hf == INVALID_HANDLE_VALUE) return -1;
     DWORD method = FILE_BEGIN;
     if (whence == NESTEGG_SEEK_CUR) method = FILE_CURRENT;
     else if (whence == NESTEGG_SEEK_END) method = FILE_END;
@@ -81,7 +90,9 @@ static i32 webm_io_seek(i64 offset, i32 whence, void *ud) {
 
 static i64 webm_io_tell(void *ud) {
     WebmFileIo *fio = (WebmFileIo *)ud;
-    if (!fio || fio->hf == INVALID_HANDLE_VALUE) return -1;
+    if (!fio) return -1;
+    if (fio->stream) return fio->stream_pos;
+    if (fio->hf == INVALID_HANDLE_VALUE) return -1;
     LARGE_INTEGER zero = {0};
     LARGE_INTEGER cur = {0};
     if (!SetFilePointerEx(fio->hf, zero, &cur, FILE_CURRENT)) return -1;
@@ -308,19 +319,27 @@ static b32 webm_setup_vorbis(WebmPlayer *p, const nestegg_audio_params *ap) {
     return ok;
 }
 
-static b32 webm_player_open(WebmPlayer *p, const wchar_t *cpath, WavePlayer *wp) {
+static b32 webm_player_open_source(WebmPlayer *p, const wchar_t *cpath,
+                                   WinVidStream *stream, WavePlayer *wp) {
     mem_zero(p, sizeof(*p));
     p->vid_track = WEBM_TRACK_NONE;
     p->aud_track = WEBM_TRACK_NONE;
-    p->fio.hf = CreateFileW(cpath, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
-    if (p->fio.hf == INVALID_HANDLE_VALUE) return 0;
+    p->fio.hf = INVALID_HANDLE_VALUE;
+    if (stream) {
+        p->fio.stream = stream;
+        p->fio.stream_pos = 0;
+        p->fio.size = -1;
+    } else {
+        p->fio.hf = CreateFileW(cpath, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+        if (p->fio.hf == INVALID_HANDLE_VALUE) return 0;
 
-    LARGE_INTEGER fsz = {0};
-    if (!GetFileSizeEx(p->fio.hf, &fsz) || fsz.QuadPart <= 0) {
-        webm_player_destroy(p);
-        return 0;
+        LARGE_INTEGER fsz = {0};
+        if (!GetFileSizeEx(p->fio.hf, &fsz) || fsz.QuadPart <= 0) {
+            webm_player_destroy(p);
+            return 0;
+        }
+        p->fio.size = (i64)fsz.QuadPart;
     }
-    p->fio.size = (i64)fsz.QuadPart;
 
     nestegg_io io = { webm_io_read, webm_io_seek, webm_io_tell, &p->fio };
     if (nestegg_init(&p->ne, io, 0, p->fio.size) != 0 || !p->ne) {
@@ -506,11 +525,12 @@ static void webm_decode_audio_chunk(WebmPlayer *p, WavePlayer *wp, const u8 *dat
     }
 }
 
-/* Returns 1 if the file was handled as WebM (VP8/VP9), 0 to fall back to Media Foundation. */
-static b32 win32_webm_play_file(WinVidState *s, const wchar_t *cpath, WavePlayer *wp) {
+/* Returns 1 if the source was handled as WebM (VP8/VP9), 0 to fall back to Media Foundation. */
+static b32 win32_webm_play_source(WinVidState *s, const wchar_t *cpath,
+                                  WinVidStream *stream, WavePlayer *wp) {
     WebmPlayer *p = (WebmPlayer *)os_mem_calloc(1, sizeof(WebmPlayer));
     if (!p) return 0;
-    if (!webm_player_open(p, cpath, wp)) {
+    if (!webm_player_open_source(p, cpath, stream, wp)) {
         os_mem_free(p);
         return 0;
     }
@@ -552,7 +572,7 @@ static b32 win32_webm_play_file(WinVidState *s, const wchar_t *cpath, WavePlayer
         i32 rr = nestegg_read_packet(p->ne, &pkt);
         if (rr < 0) {
             if (pkt) nestegg_free_packet(pkt);
-            win_vid_mark_failed(s);
+            if (!win_vid_poll_ctrl(s).stop) win_vid_mark_failed(s);
             break;
         }
         if (rr == 0 || !pkt) {

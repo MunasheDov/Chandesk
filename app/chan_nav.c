@@ -91,6 +91,11 @@ void hover_media_stop(AppState *app) {
     app->hover_media.media_hash = 0;
     app->hover_media.url[0] = 0;
     app->hover_media.has_audio = 0;
+    app->hover_media.started_at = 0.0;
+    app->hover_media.vid_ready = 0;
+    app->hover_media.vid_w = 0;
+    app->hover_media.vid_h = 0;
+    app->hover_media.vid_pos = 0.0;
     if (was_active) app_schedule_mem_trim(app, app->tw.mem_trim_delay_sec);
 }
 
