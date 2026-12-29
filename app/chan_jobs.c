@@ -134,8 +134,9 @@ static i16            g_img_ht[CHAN_IMG_HT_SIZE];
 static b32            g_img_ht_inited = 0;
 static u64            g_img_use_tick = 1;
 static u64            g_img_ram_bytes = 0;
-static OS_DecodedImage g_retired_imgs[CHAN_IMG_CACHE_SLOTS];
-static i32            g_retired_count = 0;
+static OS_DecodedImage *g_retired_imgs = 0;
+static i32              g_retired_count = 0;
+static i32              g_retired_cap = 0;
 
 static b32            g_clip_has_status = 0;
 static char           g_clip_status[ERR_CAP];
@@ -176,13 +177,17 @@ static i32 chan_img_ht_find_locked(u64 key_hash) {
 
 static void chan_img_retire_locked(OS_DecodedImage *img) {
     if (!img->pixels && !img->delays_ms) return;
-    if (g_retired_count < CHAN_IMG_CACHE_SLOTS) {
-        g_retired_imgs[g_retired_count++] = *img;
-        OS_DecodedImage zero = {0};
-        *img = zero;
-    } else {
-        os_decoded_image_free(img);
+    if (g_retired_count >= g_retired_cap) {
+        i32 ncap = (g_retired_cap > 0) ? (g_retired_cap * 2) : CHAN_IMG_CACHE_SLOTS;
+        OS_DecodedImage *nb = (OS_DecodedImage *)os_mem_realloc(
+            g_retired_imgs, (usize)ncap * sizeof(OS_DecodedImage));
+        if (!nb) return;
+        g_retired_imgs = nb;
+        g_retired_cap = ncap;
     }
+    g_retired_imgs[g_retired_count++] = *img;
+    OS_DecodedImage zero = {0};
+    *img = zero;
 }
 
 void chan_image_flush_retired(void) {
@@ -617,6 +622,10 @@ void chan_jobs_shutdown(void) {
         if (g_img_cache[i].state != IMG_SLOT_EMPTY) chan_img_slot_clear_locked(&g_img_cache[i]);
     }
     chan_image_flush_retired();
+    os_mem_free(g_retired_imgs);
+    g_retired_imgs = 0;
+    g_retired_count = 0;
+    g_retired_cap = 0;
     g_img_ram_bytes = 0;
     for (i32 i = 0; i < g_res_count; ++i) {
         chan_http_result_free(&g_http_res[(g_res_head + i) % CHAN_HTTP_RES_CAP]);
@@ -665,9 +674,10 @@ u64 chan_http_fetch_async(ChanHttpKind kind, const char *url, const char *if_mod
     if (board) cstr_copy_cstr(j.board, (isize)sizeof(j.board), board);
     j.thread_no = thread_no;
     j.tab_index = tab_index;
-    if (chan_job_push_locked(&j)) os_cond_signal(g_pool_cv);
+    b32 pushed = chan_job_push_locked(&j);
+    if (pushed) os_cond_signal(g_pool_cv);
     os_mutex_unlock(g_pool_mu);
-    return id;
+    return pushed ? id : 0;
 }
 
 b32 chan_http_poll_result(ChanHttpResult *out) {

@@ -89,6 +89,7 @@ static const f32 X11_DEFAULT_REFRESH_HZ    = 60.0f;
 static const f64 X11_MIN_REFRESH_HZ        = 24.0;
 static const f64 X11_MAX_REFRESH_HZ        = 480.0;
 static const f64 X11_CLIP_GET_TIMEOUT_SEC  = 0.12;
+static const f64 X11_CLIP_INCR_TIMEOUT_SEC = 15.0;
 
 typedef XID            X11_RRMode;
 typedef XID            X11_RRCrtc;

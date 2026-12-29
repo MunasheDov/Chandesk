@@ -110,6 +110,88 @@ static WinVidState *win_vid_resolve(OS_VideoHandle h) {
     return (s->used && s->gen == gen) ? s->st : 0;
 }
 
+typedef struct {
+    b32 stop;
+    b32 playing;
+    b32 loop;
+    f32 gain;
+    b32 do_seek;
+    f64 seek_sec;
+    b32 has_frame;
+} WinVidCtrl;
+
+typedef struct {
+    f64 wall_base;
+    f64 pts_base;
+    b32 have_base;
+} WinVidClock;
+
+static WinVidCtrl win_vid_poll_ctrl(WinVidState *s) {
+    WinVidCtrl c = {0};
+    AcquireSRWLockExclusive(&s->lock);
+    c.stop = (s->phase == WINVID_STOPPING);
+    c.playing = (s->phase == WINVID_PLAYING);
+    c.loop = s->loop;
+    c.gain = s->muted ? 0.0f : s->volume;
+    c.do_seek = s->seek_pending;
+    c.seek_sec = s->seek_target_sec;
+    s->seek_pending = 0;
+    c.has_frame = (s->pixels != 0);
+    ReleaseSRWLockExclusive(&s->lock);
+    return c;
+}
+
+static void win_vid_clock_pace(WinVidClock *clk, f64 pts, b32 playing) {
+    if (!clk->have_base) {
+        clk->pts_base = pts;
+        clk->wall_base = os_now_sec();
+        clk->have_base = 1;
+    } else if (playing) {
+        f64 target_wall = clk->wall_base + (pts - clk->pts_base);
+        f64 diff = target_wall - os_now_sec();
+        if (diff > WIN_SYNC_MIN_SEC && diff < WIN_SYNC_MAX_SEC) {
+            Sleep((DWORD)(diff * WIN_SEC_TO_MS));
+        } else if (diff >= WIN_SYNC_MAX_SEC || diff < -WIN_SYNC_MAX_SEC) {
+            clk->pts_base = pts;
+            clk->wall_base = os_now_sec();
+        }
+    }
+}
+
+static u32 *win_vid_begin_frame(WinVidState *s, i32 w, i32 h) {
+    AcquireSRWLockExclusive(&s->lock);
+    if (s->w != w || s->h != h || !s->pixels) {
+        os_mem_free(s->pixels);
+        s->pixels = (u32 *)os_mem_alloc((usize)w * (usize)h * sizeof(u32));
+        s->w = w;
+        s->h = h;
+    }
+    return s->pixels;
+}
+
+static void win_vid_end_frame(WinVidState *s, f64 pts, b32 ok) {
+    if (ok) {
+        s->pos_sec = pts;
+        s->new_frame = 1;
+    }
+    ReleaseSRWLockExclusive(&s->lock);
+    os_wake_event_loop();
+}
+
+static void win_vid_mark_failed(WinVidState *s) {
+    AcquireSRWLockExclusive(&s->lock);
+    s->phase = WINVID_FAILED;
+    ReleaseSRWLockExclusive(&s->lock);
+    os_wake_event_loop();
+}
+
+static void win_vid_pause_on_eos(WinVidState *s) {
+    AcquireSRWLockExclusive(&s->lock);
+    if (s->phase == WINVID_PLAYING) s->phase = WINVID_PAUSED;
+    ReleaseSRWLockExclusive(&s->lock);
+    Sleep(WIN_EOS_SLEEP_MS);
+}
+
 #include "platform/os_win32_webm.h"
 
 static b32 win32_file_is_ebml(const wchar_t *cpath) {
@@ -395,10 +477,11 @@ static IMFSourceReader *win32_mf_open_reader(const wchar_t *cpath, DWORD *out_vi
         if (chosen != WIN_VFMT_NONE) {
             mem_zero(out_vfmt, sizeof(*out_vfmt));
             out_vfmt->fmt = chosen;
-            win32_mf_query_video_fmt(reader, vid_idx, out_vfmt);
-            *out_vid_idx = vid_idx;
-            *out_aud_idx = aud_idx;
-            return reader;
+            if (win32_mf_query_video_fmt(reader, vid_idx, out_vfmt)) {
+                *out_vid_idx = vid_idx;
+                *out_aud_idx = aud_idx;
+                return reader;
+            }
         }
         IMFSourceReader_Release(reader);
     }
@@ -536,36 +619,24 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
     s->has_audio = has_audio;
     ReleaseSRWLockExclusive(&s->lock);
 
-    f64 wall_base = os_now_sec();
-    f64 pts_base = 0.0;
-    b32 have_pts_base = 0;
+    WinVidClock clk = {0};
 
     for (;;) {
-        AcquireSRWLockExclusive(&s->lock);
-        WinVidPhase phase = s->phase;
-        b32 stop = (phase == WINVID_STOPPING);
-        b32 playing = (phase == WINVID_PLAYING);
-        b32 loop = s->loop;
-        f32 gain = s->muted ? 0.0f : s->volume;
-        b32 do_seek = s->seek_pending;
-        f64 seek_sec = s->seek_target_sec;
-        s->seek_pending = 0;
-        b32 has_frame = (s->pixels != 0);
-        ReleaseSRWLockExclusive(&s->lock);
-        if (stop) break;
+        WinVidCtrl ctrl = win_vid_poll_ctrl(s);
+        if (ctrl.stop) break;
 
-        if (do_seek) {
+        if (ctrl.do_seek) {
             PROPVARIANT sv = {0};
             sv.vt = VT_I8;
-            sv.hVal.QuadPart = (LONGLONG)(seek_sec * WIN_SEC_TO_HNS);
+            sv.hVal.QuadPart = (LONGLONG)(ctrl.seek_sec * WIN_SEC_TO_HNS);
             IMFSourceReader_SetCurrentPosition(reader, &kGUID_NULL, &sv);
             if (wp->hwo) waveOutReset(wp->hwo);
-            have_pts_base = 0;
+            clk.have_base = 0;
         }
 
-        if (!playing && !do_seek && has_frame) {
+        if (!ctrl.playing && !ctrl.do_seek && ctrl.has_frame) {
             Sleep(WIN_PAUSED_SLEEP_MS);
-            have_pts_base = 0;
+            clk.have_base = 0;
             continue;
         }
 
@@ -577,10 +648,7 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
                                                 0, &stream_idx, &flags, &ts, &sample);
         if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
             if (sample) IMFSample_Release(sample);
-            AcquireSRWLockExclusive(&s->lock);
-            s->phase = WINVID_FAILED;
-            ReleaseSRWLockExclusive(&s->lock);
-            os_wake_event_loop();
+            win_vid_mark_failed(s);
             break;
         }
         if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
@@ -593,19 +661,16 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
         }
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
             if (sample) IMFSample_Release(sample);
-            if (loop) {
+            if (ctrl.loop) {
                 PROPVARIANT sv = {0};
                 sv.vt = VT_I8;
                 sv.hVal.QuadPart = 0;
                 IMFSourceReader_SetCurrentPosition(reader, &kGUID_NULL, &sv);
                 if (wp->hwo) waveOutReset(wp->hwo);
-                have_pts_base = 0;
+                clk.have_base = 0;
                 continue;
             }
-            AcquireSRWLockExclusive(&s->lock);
-            if (s->phase == WINVID_PLAYING) s->phase = WINVID_PAUSED;
-            ReleaseSRWLockExclusive(&s->lock);
-            Sleep(WIN_EOS_SLEEP_MS);
+            win_vid_pause_on_eos(s);
             continue;
         }
         if (!sample) continue;
@@ -614,38 +679,15 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
         if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(sample, &mb)) && mb) {
             if (stream_idx == video_stream_idx && vfmt.disp_w > 0 && vfmt.disp_h > 0) {
                 f64 pts = (f64)ts * WIN_HNS_TO_SEC;
-                if (!have_pts_base) {
-                    pts_base = pts;
-                    wall_base = os_now_sec();
-                    have_pts_base = 1;
-                } else if (playing) {
-                    f64 target_wall = wall_base + (pts - pts_base);
-                    f64 diff = target_wall - os_now_sec();
-                    if (diff > WIN_SYNC_MIN_SEC && diff < WIN_SYNC_MAX_SEC) {
-                        Sleep((DWORD)(diff * WIN_SEC_TO_MS));
-                    } else if (diff >= WIN_SYNC_MAX_SEC || diff < -WIN_SYNC_MAX_SEC) {
-                        pts_base = pts;
-                        wall_base = os_now_sec();
-                    }
-                }
-                AcquireSRWLockExclusive(&s->lock);
-                if (s->w != vfmt.disp_w || s->h != vfmt.disp_h || !s->pixels) {
-                    os_mem_free(s->pixels);
-                    s->pixels = (u32 *)os_mem_alloc((usize)vfmt.disp_w * (usize)vfmt.disp_h * sizeof(u32));
-                    s->w = vfmt.disp_w;
-                    s->h = vfmt.disp_h;
-                }
-                if (s->pixels && win32_decode_video_buffer(mb, &vfmt, s->pixels)) {
-                    s->pos_sec = pts;
-                    s->new_frame = 1;
-                }
-                ReleaseSRWLockExclusive(&s->lock);
-                os_wake_event_loop();
-            } else if (has_audio && stream_idx == audio_stream_idx && playing) {
+                win_vid_clock_pace(&clk, pts, ctrl.playing);
+                u32 *px = win_vid_begin_frame(s, vfmt.disp_w, vfmt.disp_h);
+                b32 ok = (px && win32_decode_video_buffer(mb, &vfmt, px)) ? 1 : 0;
+                win_vid_end_frame(s, pts, ok);
+            } else if (has_audio && stream_idx == audio_stream_idx && ctrl.playing) {
                 BYTE *ptr = 0;
                 DWORD cur_len = 0;
                 if (SUCCEEDED(IMFMediaBuffer_Lock(mb, &ptr, 0, &cur_len)) && ptr && cur_len > 0) {
-                    wave_player_write(wp, ptr, cur_len, gain);
+                    wave_player_write(wp, ptr, cur_len, ctrl.gain);
                     IMFMediaBuffer_Unlock(mb);
                 }
             }

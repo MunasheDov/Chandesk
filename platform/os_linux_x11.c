@@ -126,6 +126,7 @@ static struct {
     isize           incr_len;
     isize           incr_offset;
     isize           incr_chunk_size;
+    f64             incr_last_sec;
 } g_win = {
     .wake_pipe = { -1, -1 },
     .resize_cursor_dir = IDX_NONE,
@@ -531,32 +532,16 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
             atoms[i] = g_x11.intern_atom(g_win.dpy, kAtomNames[i], False);
         }
     }
-    g_win.wm_delete                = atoms[X11_ATOM_WM_DELETE];
-    g_win.atom_net_wm_name         = atoms[X11_ATOM_NET_WM_NAME];
-    g_win.atom_net_wm_icon_name    = atoms[X11_ATOM_NET_WM_ICON_NAME];
-    g_win.atom_clipboard           = atoms[X11_ATOM_CLIPBOARD];
-    g_win.atom_utf8                = atoms[X11_ATOM_UTF8];
-    g_win.atom_text_plain_utf8     = atoms[X11_ATOM_TEXT_PLAIN_UTF8];
-    g_win.atom_targets             = atoms[X11_ATOM_TARGETS];
-    g_win.atom_timestamp           = atoms[X11_ATOM_TIMESTAMP];
-    g_win.atom_incr                = atoms[X11_ATOM_INCR];
-    g_win.atom_image_png           = atoms[X11_ATOM_IMAGE_PNG];
-    g_win.atom_image_bmp           = atoms[X11_ATOM_IMAGE_BMP];
-    g_win.atom_image_xbmp          = atoms[X11_ATOM_IMAGE_XBMP];
-    g_win.atom_image_msbmp         = atoms[X11_ATOM_IMAGE_MSBMP];
-    g_win.atom_image_gif           = atoms[X11_ATOM_IMAGE_GIF];
-    g_win.atom_image_jpeg          = atoms[X11_ATOM_IMAGE_JPEG];
-    g_win.atom_image_jpg           = atoms[X11_ATOM_IMAGE_JPG];
-    g_win.atom_prop                = atoms[X11_ATOM_PROP];
-    g_win.atom_net_wm_state        = atoms[X11_ATOM_NET_WM_STATE];
-    g_win.atom_net_wm_state_hidden = atoms[X11_ATOM_NET_WM_STATE_HID];
-    g_win.atom_net_wm_icon         = atoms[X11_ATOM_NET_WM_ICON];
-    g_win.atom_net_wm_max_h        = atoms[X11_ATOM_NET_WM_MAX_H];
-    g_win.atom_net_wm_max_v        = atoms[X11_ATOM_NET_WM_MAX_V];
-    g_win.atom_net_wm_fs           = atoms[X11_ATOM_NET_WM_FS];
-    g_win.atom_net_frame_ext       = atoms[X11_ATOM_NET_FRAME_EXT];
-    g_win.atom_motif_wm_hints      = atoms[X11_ATOM_MOTIF_WM_HINTS];
-    g_win.atom_net_wm_moveresize   = atoms[X11_ATOM_NET_WM_MOVERESIZE];
+    Atom *const atom_dst[X11_ATOM_COUNT] = {
+        &g_win.wm_delete, &g_win.atom_net_wm_name, &g_win.atom_net_wm_icon_name, &g_win.atom_clipboard,
+        &g_win.atom_utf8, &g_win.atom_text_plain_utf8, &g_win.atom_targets, &g_win.atom_timestamp,
+        &g_win.atom_incr, &g_win.atom_image_png, &g_win.atom_image_bmp, &g_win.atom_image_xbmp,
+        &g_win.atom_image_msbmp, &g_win.atom_image_gif, &g_win.atom_image_jpeg, &g_win.atom_image_jpg,
+        &g_win.atom_prop, &g_win.atom_net_wm_state, &g_win.atom_net_wm_state_hidden, &g_win.atom_net_wm_icon,
+        &g_win.atom_net_wm_max_h, &g_win.atom_net_wm_max_v, &g_win.atom_net_wm_fs, &g_win.atom_net_frame_ext,
+        &g_win.atom_motif_wm_hints, &g_win.atom_net_wm_moveresize,
+    };
+    for (int i = 0; i < X11_ATOM_COUNT; ++i) *atom_dst[i] = atoms[i];
     g_x11.set_wm_protocols(g_win.dpy, g_win.win, &g_win.wm_delete, 1);
 
     x11_set_wm_class(title);
@@ -669,9 +654,7 @@ void os_window_shutdown(void) {
         g_win.wake_pipe[i] = -1;
     }
     x11_clipboard_free_owned();
-    os_mem_free(g_win.incr_data);
-    g_win.incr_data = 0;
-    g_win.incr_state = X11_INCR_IDLE;
+    x11_incr_reset();
     x11_clipboard_clear_pending();
     g_win.running = 0;
 }
@@ -961,28 +944,18 @@ void os_window_poll(OS_Input *inp) {
                 if (ev.xproperty.window == g_win.win && ev.xproperty.atom == g_win.atom_net_wm_state) {
                     x11_sync_wm_state();
                 }
-                if (g_win.incr_state == X11_INCR_SENDING && ev.xproperty.window == g_win.incr_requestor &&
-                    ev.xproperty.atom == g_win.incr_property &&
-                    ev.xproperty.state == PropertyDelete) {
-                    isize rem = g_win.incr_len - g_win.incr_offset;
-                    if (rem > 0) {
-                        isize n = isize_min(rem, g_win.incr_chunk_size);
-                        const unsigned char *chunk = (const unsigned char *)(g_win.incr_data + g_win.incr_offset);
-                        g_x11.change_property(g_win.dpy, g_win.incr_requestor, g_win.incr_property, g_win.incr_target, X11_PROP_FMT_8, PropModeReplace, chunk, (int)n);
-                        g_win.incr_offset += n;
-                    } else {
-                        g_x11.change_property(g_win.dpy, g_win.incr_requestor, g_win.incr_property, g_win.incr_target, X11_PROP_FMT_8, PropModeReplace, (const unsigned char *)"", 0);
-                        os_mem_free(g_win.incr_data);
-                        g_win.incr_data = 0;
-                        g_win.incr_state = X11_INCR_IDLE;
-                    }
-                    g_x11.flush(g_win.dpy);
+                x11_incr_on_property_delete(&ev.xproperty);
+                break;
+            case DestroyNotify:
+                if (g_win.incr_state == X11_INCR_SENDING && ev.xdestroywindow.window == g_win.incr_requestor) {
+                    x11_incr_reset();
                 }
                 break;
             default:
                 break;
         }
     }
+    x11_incr_tick_timeout();
 
     inp->win_w = g_win.fb_w;
     inp->win_h = g_win.fb_h;

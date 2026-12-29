@@ -197,83 +197,6 @@ void chan_maybe_start_autoscroll(ChanUi *ui, const BrowserTab *tab, Rect viewpor
     if (ui->f.needs_redraw) *ui->f.needs_redraw = 1;
 }
 
-static inline void wid_premul_over(u32 *dst, Color col, f32 cov) {
-    if (cov <= 0.0f || col.a == 0) return;
-    if (cov > 1.0f) cov = 1.0f;
-    u32 la = (u32)(cov * (f32)col.a + DRAW_AA_ROUND);
-    if (la == 0u) return;
-    u32 d = *dst;
-    u32 da = (d >> WID_SHIFT_A) & BYTE_MASK;
-    u32 dr = (d >> WID_SHIFT_R) & BYTE_MASK;
-    u32 dg = (d >> WID_SHIFT_G) & BYTE_MASK;
-    u32 db = d & BYTE_MASK;
-    u32 inv = RGBA_MAX - la;
-    u32 oa = la + (((da * inv + SWAR_ROUND) * WID_DIV255_MUL) >> WID_SHIFT_R);
-    u32 or_ = ((col.r * la + dr * inv + SWAR_ROUND) * WID_DIV255_MUL) >> WID_SHIFT_R;
-    u32 og  = ((col.g * la + dg * inv + SWAR_ROUND) * WID_DIV255_MUL) >> WID_SHIFT_R;
-    u32 ob  = ((col.b * la + db * inv + SWAR_ROUND) * WID_DIV255_MUL) >> WID_SHIFT_R;
-    if (oa > RGBA_MAX) oa = RGBA_MAX;
-    if (or_ > oa) or_ = oa;
-    if (og > oa)  og = oa;
-    if (ob > oa)  ob = oa;
-    *dst = (oa << WID_SHIFT_A) | (or_ << WID_SHIFT_R) | (og << WID_SHIFT_G) | ob;
-}
-
-static void wid_cache_circle(u32 *buf, i32 sz, f32 cx, f32 cy, f32 radius,
-                             Color fill, Color border, f32 border_w) {
-    f32 inner_r = f32_max(0.0f, radius - border_w);
-    b32 has_border = (border.a > 0 && border_w > 0.0f);
-    for (i32 y = 0; y < sz; ++y) {
-        f32 dy = ((f32)y + DRAW_AA_HALF) - cy;
-        f32 dy2 = dy * dy;
-        u32 *row = buf + (usize)y * (usize)sz;
-        for (i32 x = 0; x < sz; ++x) {
-            f32 dx = ((f32)x + DRAW_AA_HALF) - cx;
-            f32 d = draw_f32_sqrt(dx * dx + dy2);
-            f32 outer_cov = f32_clamp(0.0f, radius - d + DRAW_AA_HALF, 1.0f);
-            if (outer_cov <= 0.0f) continue;
-            if (has_border) {
-                f32 inner_cov = f32_clamp(0.0f, inner_r - d + DRAW_AA_HALF, 1.0f);
-                if (fill.a > 0 && inner_cov > 0.0f) wid_premul_over(&row[x], fill, inner_cov);
-                f32 ring_cov = f32_max(0.0f, outer_cov - inner_cov);
-                if (ring_cov > 0.0f) wid_premul_over(&row[x], border, ring_cov);
-            } else if (fill.a > 0) {
-                wid_premul_over(&row[x], fill, outer_cov);
-            }
-        }
-    }
-}
-
-static void wid_cache_tri(u32 *buf, i32 sz, f32 x0, f32 y0, f32 x1, f32 y1, f32 x2, f32 y2, Color col) {
-    f32 area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
-    if (f32_abs(area) < DRAW_AA_MIN_LEN) return;
-    f32 sgn = (area > 0.0f) ? 1.0f : -1.0f;
-    f32 vx[DRAW_TRI_VERTS] = { x0, x1, x2 };
-    f32 vy[DRAW_TRI_VERTS] = { y0, y1, y2 };
-    f32 nx[DRAW_TRI_VERTS];
-    f32 ny[DRAW_TRI_VERTS];
-    for (i32 i = 0; i < DRAW_TRI_VERTS; ++i) {
-        i32 j = (i + 1) % DRAW_TRI_VERTS;
-        f32 ex = vx[j] - vx[i];
-        f32 ey = vy[j] - vy[i];
-        f32 inv = 1.0f / f32_max(DRAW_AA_MIN_LEN, draw_f32_sqrt(ex * ex + ey * ey));
-        nx[i] =  ey * inv * sgn;
-        ny[i] = -ex * inv * sgn;
-    }
-    for (i32 y = 0; y < sz; ++y) {
-        f32 py = (f32)y + DRAW_AA_HALF;
-        u32 *row = buf + (usize)y * (usize)sz;
-        for (i32 x = 0; x < sz; ++x) {
-            f32 px = (f32)x + DRAW_AA_HALF;
-            f32 d0 = (px - vx[0]) * nx[0] + (py - vy[0]) * ny[0];
-            f32 d1 = (px - vx[1]) * nx[1] + (py - vy[1]) * ny[1];
-            f32 d2 = (px - vx[2]) * nx[2] + (py - vy[2]) * ny[2];
-            f32 cov = f32_clamp(0.0f, DRAW_AA_HALF - f32_max(d0, f32_max(d1, d2)), 1.0f);
-            if (cov > 0.0f) wid_premul_over(&row[x], col, cov);
-        }
-    }
-}
-
 typedef struct {
     i32 scale_key;
     u32 bg_key;
@@ -321,11 +244,13 @@ void draw_autoscroll_anchor(ChanUi *ui, Rect viewport) {
         f32 th_a = r * WID_AS_TRI_H_FRAC;
         f32 y_off = r * WID_AS_TRI_OFF_FRAC;
 
-        wid_cache_circle(g_as_sprite.pixels, sz, cx, cy + WID_AS_SHAD_Y_OFF, r + WID_AS_SHAD_RAD_PAD, shadow, clear, 0.0f);
-        wid_cache_circle(g_as_sprite.pixels, sz, cx, cy, r, bg, bd, bw);
-        wid_cache_circle(g_as_sprite.pixels, sz, cx, cy, dot_r, th->text, clear, 0.0f);
-        wid_cache_tri(g_as_sprite.pixels, sz, cx, cy - y_off - th_a, cx - tw, cy - y_off, cx + tw, cy - y_off, th->text);
-        wid_cache_tri(g_as_sprite.pixels, sz, cx, cy + y_off + th_a, cx - tw, cy + y_off, cx + tw, cy + y_off, th->text);
+        SwCanvas sc;
+        canvas_init(&sc, g_as_sprite.pixels, sz, sz);
+        draw_circle_premul_aa(&sc, cx, cy + WID_AS_SHAD_Y_OFF, r + WID_AS_SHAD_RAD_PAD, shadow, clear, 0.0f);
+        draw_circle_premul_aa(&sc, cx, cy, r, bg, bd, bw);
+        draw_circle_premul_aa(&sc, cx, cy, dot_r, th->text, clear, 0.0f);
+        draw_tri_premul_aa(&sc, cx, cy - y_off - th_a, cx - tw, cy - y_off, cx + tw, cy - y_off, th->text);
+        draw_tri_premul_aa(&sc, cx, cy + y_off + th_a, cx - tw, cy + y_off, cx + tw, cy + y_off, th->text);
 
         g_as_sprite.scale_key = scale_key;
         g_as_sprite.bg_key = bg_key;

@@ -27,14 +27,23 @@ static f64 chan_next_timer_deadline(const AppState *app) {
     }
     for (i32 i = 0; i < app->tab_count; ++i) {
         const BrowserTab *t = &app->tabs[i];
-        if (tab_can_auto_refresh(t) && t->next_auto_refresh_t > 0.0) {
-            f64 r_at = t->next_auto_refresh_t;
-            if (app->last_api_req_t > 0.0 && app->last_api_req_t + app->tw.api_min_interval_sec > r_at) {
-                r_at = app->last_api_req_t + app->tw.api_min_interval_sec;
-            }
-            if (next_t <= 0.0 || r_at < next_t) {
-                next_t = r_at;
-            }
+        f64 r_at = 0.0;
+        if (tab_needs_bg_hydrate(t)) {
+            r_at = (app->last_api_req_t > 0.0)
+                       ? (app->last_api_req_t + app->tw.api_min_interval_sec)
+                       : (app->last_time_sec + app->tw.api_min_interval_sec);
+        } else if (tab_can_auto_refresh(t)) {
+            r_at = (t->next_auto_refresh_t > 0.0)
+                       ? t->next_auto_refresh_t
+                       : (app->last_time_sec + tab_auto_refresh_interval(app, i));
+        } else {
+            continue;
+        }
+        if (app->last_api_req_t > 0.0 && app->last_api_req_t + app->tw.api_min_interval_sec > r_at) {
+            r_at = app->last_api_req_t + app->tw.api_min_interval_sec;
+        }
+        if (r_at > 0.0 && (next_t <= 0.0 || r_at < next_t)) {
+            next_t = r_at;
         }
     }
     if (!app->prune_done && app->prune_at_sec > 0.0) {
@@ -176,6 +185,10 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
                 PROF_END();
             }
         } else if (act == OS_STEP_TIMER_ONLY) {
+            app->last_time_sec = now;
+            if (app_poll_http(app, now)) loop.dirty = 1;
+            if (chan_updater_poll(&app->updater)) loop.dirty = 1;
+            app_tick_auto_refresh(app, now);
             if (app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0 && now >= app->config_save_at) {
                 app_save_config(app);
                 app->config_save_state = CFG_SAVE_CLEAN;

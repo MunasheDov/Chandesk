@@ -443,7 +443,7 @@ static inline OS_StepAction os_loop_step(OS_Loop *lp, const OS_LoopConfig *cfg, 
     b32 timer_due = (next_timer_sec > 0.0 && now >= next_timer_sec);
     if (hidden) {
         lp->initialized = 1;
-        return timer_due ? OS_STEP_TIMER_ONLY : OS_STEP_NONE;
+        return (timer_due || external_wakeup) ? OS_STEP_TIMER_ONLY : OS_STEP_NONE;
     }
 
     want_anim = !paused && (cfg->mode != OS_LOOP_REACTIVE || lp->animating);

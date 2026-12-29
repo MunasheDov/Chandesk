@@ -458,8 +458,14 @@ static inline b32 tab_can_fwd(const BrowserTab *tab)  { return tab && tab->histo
 static inline b32 tab_can_save_scroll(const BrowserTab *tab) {
     return tab && tab->fetch_state != TAB_FETCH_DEFERRED && !tab->has_pending_restore_scroll;
 }
+static inline b32 tab_needs_bg_hydrate(const BrowserTab *tab) {
+    if (!tab || tab->is_dead || tab->fetch_state != TAB_FETCH_DEFERRED) return 0;
+    const HistoryEntry *e = tab_cur_entry_c(tab);
+    return e && e->kind == VIEW_THREAD && e->thread_no > 0;
+}
 static inline b32 tab_can_auto_refresh(const BrowserTab *tab) {
-    if (!tab || tab->is_dead || tab->fetch_state != TAB_FETCH_IDLE || !tab->has_thread) return 0;
+    if (!tab || tab->is_dead || tab->fetch_state != TAB_FETCH_IDLE) return 0;
+    if (!tab->has_thread && tab->next_auto_refresh_t <= 0.0) return 0;
     const HistoryEntry *e = tab_cur_entry_c(tab);
     return e && e->kind == VIEW_THREAD;
 }
@@ -472,11 +478,10 @@ static inline i32 tab_unread_count(const BrowserTab *tab) {
 }
 enum {
     AUTO_REFRESH_FALLBACK_SEC = 30,
-    AUTO_REFRESH_BG_MULT      = 2,
 };
 static inline f64 tab_auto_refresh_interval(const AppState *app, i32 tab_idx) {
-    f64 base = app ? app->tw.auto_refresh_sec : (f64)AUTO_REFRESH_FALLBACK_SEC;
-    return (app && tab_idx == app->active_tab) ? base : (base * (f64)AUTO_REFRESH_BG_MULT);
+    (void)tab_idx;
+    return app ? app->tw.auto_refresh_sec : (f64)AUTO_REFRESH_FALLBACK_SEC;
 }
 
 static inline CatalogData *app_find_catalog(AppState *app, const char *board) {
@@ -520,6 +525,8 @@ static inline const Board *app_find_board(const AppState *app, const char *code)
 void app_init(AppState *app);
 void app_shutdown(AppState *app);
 void app_save_config(const AppState *app);
+b32  app_poll_http(AppState *app, f64 now_sec);
+void app_tick_auto_refresh(AppState *app, f64 now_sec);
 void app_tick_background_tasks(AppState *app, f64 now_sec);
 b32  app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *canvas, f64 now_sec);
 void tab_navigate_catalog(AppState *app, i32 tab_idx, const char *board, b32 force_refresh);

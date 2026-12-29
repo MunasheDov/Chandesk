@@ -93,10 +93,22 @@ void hover_media_stop(AppState *app) {
 
 void app_close_embed(AppState *app, BrowserTab *tab, EmbeddedLink *el) {
     if (!el || !el->used) return;
+    u64 owner_tab_id = el->tab_id;
     if (el->vp.video.id != 0) os_video_close(el->vp.video);
     mem_zero(el, sizeof(*el));
     if (app && app->embed_count > 0) app->embed_count--;
-    if (tab) tab->layout_gen++;
+    if (tab && tab->tab_id == owner_tab_id) {
+        tab->layout_gen++;
+    } else if (app && owner_tab_id != 0) {
+        for (i32 i = 0; i < app->tab_count; ++i) {
+            if (app->tabs[i].tab_id == owner_tab_id) {
+                app->tabs[i].layout_gen++;
+                break;
+            }
+        }
+    } else if (tab) {
+        tab->layout_gen++;
+    }
 }
 
 void tab_collapse_all_embeds(AppState *app, BrowserTab *tab) {
@@ -440,11 +452,14 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
                               ? cat_for_ims->last_modified
                               : 0;
         cstr_fmt(url, (isize)sizeof(url), "https://a.4cdn.org/%s/catalog.json", e->board);
-        tab->fetch_state = TAB_FETCH_LOADING;
-        tab->error_msg[0] = 0;
-        tab->pending_req_id = chan_http_fetch_async(CHAN_HTTP_CATALOG, url, ims, e->board, 0, tab_idx);
-        app->last_api_req_t = os_now_sec();
-        app_set_status(app, "Loading /%s/ catalog…", e->board);
+        u64 req_id = chan_http_fetch_async(CHAN_HTTP_CATALOG, url, ims, e->board, 0, tab_idx);
+        if (req_id != 0) {
+            tab->fetch_state = TAB_FETCH_LOADING;
+            tab->error_msg[0] = 0;
+            tab->pending_req_id = req_id;
+            app->last_api_req_t = os_now_sec();
+            if (tab_idx == app->active_tab) app_set_status(app, "Loading /%s/ catalog…", e->board);
+        }
     } else {
         if (!tab->has_thread) {
             f64 now_s = os_now_sec();
@@ -479,11 +494,14 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
         const char *ims = (!force && tab->has_thread && tab->thread.op_no == e->thread_no && tab->thread.last_modified[0])
                               ? tab->thread.last_modified
                               : 0;
-        tab->fetch_state = TAB_FETCH_LOADING;
-        tab->error_msg[0] = 0;
-        tab->pending_req_id = chan_http_fetch_async(CHAN_HTTP_THREAD, url, ims, e->board, e->thread_no, tab_idx);
-        app->last_api_req_t = os_now_sec();
-        app_set_status(app, "Loading /%s/ #%lld…", e->board, e->thread_no);
+        u64 req_id = chan_http_fetch_async(CHAN_HTTP_THREAD, url, ims, e->board, e->thread_no, tab_idx);
+        if (req_id != 0) {
+            tab->fetch_state = TAB_FETCH_LOADING;
+            tab->error_msg[0] = 0;
+            tab->pending_req_id = req_id;
+            app->last_api_req_t = os_now_sec();
+            if (tab_idx == app->active_tab) app_set_status(app, "Loading /%s/ #%lld…", e->board, e->thread_no);
+        }
     }
 }
 
@@ -802,7 +820,7 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                     }
                     tab_apply_pending_scroll(tab);
                 } else if (res->status_code == HTTP_OK && !res->parsed_ok) {
-                    if (tab->has_thread && !tab->is_dead) {
+                    if (!tab->is_dead) {
                         tab->next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, matched_idx);
                     }
                     cstr_copy(tab->error_msg, (isize)sizeof(tab->error_msg), STR("Failed to parse thread data"));
@@ -813,7 +831,7 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                         tab->is_dead = 1;
                         tab->next_auto_refresh_t = 0.0;
                     } else {
-                        if (tab->has_thread && !tab->is_dead) {
+                        if (!tab->is_dead) {
                             tab->next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, matched_idx);
                         }
                         cstr_fmt(tab->error_msg, (isize)sizeof(tab->error_msg), "Error: %.115s", res->error);

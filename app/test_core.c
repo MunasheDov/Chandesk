@@ -976,6 +976,7 @@ static i32 run_all_tests(void) {
     test_cross_thread_links_and_hovercard();
     test_selection_clear_on_outside_click();
     test_large_image_bounds_and_fit();
+    test_embed_evict_owner_layout_gen();
     os_scratch_release();
     test_log(0, "Core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

@@ -559,6 +559,10 @@ static inline i32 draw_text(SwCanvas *c, OS_FontStyle style, i32 px, i32 x, i32 
 enum {
     DRAW_SQRT_ITERS = 6,
     DRAW_TRI_VERTS  = 3,
+    DRAW_DIV255_MUL = 257u,
+    DRAW_SHIFT_A    = 24,
+    DRAW_SHIFT_R    = 16,
+    DRAW_SHIFT_G    = 8,
 };
 
 static const f32 DRAW_AA_HALF     = 0.5f;
@@ -590,8 +594,35 @@ static inline void draw_blend_aa_px(u32 *dst, Color col, f32 cov) {
     }
 }
 
-static inline void draw_circle_aa(SwCanvas *c, f32 cx, f32 cy, f32 radius,
-                                  Color fill, Color border, f32 border_w) {
+static inline void draw_premul_over_px(u32 *dst, Color col, f32 cov) {
+    if (cov <= 0.0f || col.a == 0) return;
+    if (cov > 1.0f) cov = 1.0f;
+    u32 la = (u32)(cov * (f32)col.a + DRAW_AA_ROUND);
+    if (la == 0u) return;
+    u32 d = *dst;
+    u32 da = (d >> DRAW_SHIFT_A) & BYTE_MASK;
+    u32 dr = (d >> DRAW_SHIFT_R) & BYTE_MASK;
+    u32 dg = (d >> DRAW_SHIFT_G) & BYTE_MASK;
+    u32 db = d & BYTE_MASK;
+    u32 inv = RGBA_MAX - la;
+    u32 oa = la + (((da * inv + SWAR_ROUND) * DRAW_DIV255_MUL) >> DRAW_SHIFT_R);
+    u32 or_ = ((col.r * la + dr * inv + SWAR_ROUND) * DRAW_DIV255_MUL) >> DRAW_SHIFT_R;
+    u32 og  = ((col.g * la + dg * inv + SWAR_ROUND) * DRAW_DIV255_MUL) >> DRAW_SHIFT_R;
+    u32 ob  = ((col.b * la + db * inv + SWAR_ROUND) * DRAW_DIV255_MUL) >> DRAW_SHIFT_R;
+    if (oa > RGBA_MAX) oa = RGBA_MAX;
+    if (or_ > oa) or_ = oa;
+    if (og > oa)  og = oa;
+    if (ob > oa)  ob = oa;
+    *dst = (oa << DRAW_SHIFT_A) | (or_ << DRAW_SHIFT_R) | (og << DRAW_SHIFT_G) | ob;
+}
+
+static inline void draw_aa_px(u32 *dst, Color col, f32 cov, b32 premul) {
+    if (premul) draw_premul_over_px(dst, col, cov);
+    else draw_blend_aa_px(dst, col, cov);
+}
+
+static inline void draw_circle_aa_impl(SwCanvas *c, f32 cx, f32 cy, f32 radius,
+                                       Color fill, Color border, f32 border_w, b32 premul) {
     if (!c || !c->pixels || radius <= 0.0f || (fill.a == 0 && border.a == 0)) return;
     f32 pad = radius + DRAW_AA_PAD;
     i32 x0 = i32_max(c->clip.x, (i32)f32_floor(cx - pad));
@@ -613,17 +644,28 @@ static inline void draw_circle_aa(SwCanvas *c, f32 cx, f32 cy, f32 radius,
             if (outer_cov <= 0.0f) continue;
             if (has_border) {
                 f32 inner_cov = f32_clamp(0.0f, inner_r - d + DRAW_AA_HALF, 1.0f);
-                if (fill.a > 0 && inner_cov > 0.0f) draw_blend_aa_px(&row[x], fill, inner_cov);
+                if (fill.a > 0 && inner_cov > 0.0f) draw_aa_px(&row[x], fill, inner_cov, premul);
                 f32 ring_cov = f32_max(0.0f, outer_cov - inner_cov);
-                if (ring_cov > 0.0f) draw_blend_aa_px(&row[x], border, ring_cov);
+                if (ring_cov > 0.0f) draw_aa_px(&row[x], border, ring_cov, premul);
             } else if (fill.a > 0) {
-                draw_blend_aa_px(&row[x], fill, outer_cov);
+                draw_aa_px(&row[x], fill, outer_cov, premul);
             }
         }
     }
 }
 
-static inline void draw_tri_aa(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1, f32 x2, f32 y2, Color col) {
+static inline void draw_circle_aa(SwCanvas *c, f32 cx, f32 cy, f32 radius,
+                                  Color fill, Color border, f32 border_w) {
+    draw_circle_aa_impl(c, cx, cy, radius, fill, border, border_w, 0);
+}
+
+static inline void draw_circle_premul_aa(SwCanvas *c, f32 cx, f32 cy, f32 radius,
+                                         Color fill, Color border, f32 border_w) {
+    draw_circle_aa_impl(c, cx, cy, radius, fill, border, border_w, 1);
+}
+
+static inline void draw_tri_aa_impl(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1,
+                                    f32 x2, f32 y2, Color col, b32 premul) {
     if (!c || !c->pixels || col.a == 0) return;
     f32 area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
     if (f32_abs(area) < DRAW_AA_MIN_LEN) return;
@@ -662,9 +704,17 @@ static inline void draw_tri_aa(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1, f32 
             f32 d2 = (px - vx[2]) * nx[2] + (py - vy[2]) * ny[2];
             f32 sd = f32_max(d0, f32_max(d1, d2));
             f32 cov = f32_clamp(0.0f, DRAW_AA_HALF - sd, 1.0f);
-            if (cov > 0.0f) draw_blend_aa_px(&row[x], col, cov);
+            if (cov > 0.0f) draw_aa_px(&row[x], col, cov, premul);
         }
     }
+}
+
+static inline void draw_tri_aa(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1, f32 x2, f32 y2, Color col) {
+    draw_tri_aa_impl(c, x0, y0, x1, y1, x2, y2, col, 0);
+}
+
+static inline void draw_tri_premul_aa(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1, f32 x2, f32 y2, Color col) {
+    draw_tri_aa_impl(c, x0, y0, x1, y1, x2, y2, col, 1);
 }
 
 static inline void draw_line_aa(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1, f32 thickness, Color col) {

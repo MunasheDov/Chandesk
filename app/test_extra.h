@@ -268,3 +268,43 @@ static void test_large_image_bounds_and_fit(void) {
     base_img_fit_size(400, 300, 1000, 1000, &fw, &fh);
     CHECK(fw == 400 && fh == 300);
 }
+
+static void test_embed_evict_owner_layout_gen(void) {
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    i32 t2 = app_create_tab(app, VIEW_CATALOG, "g", 0, STR_EMPTY, 0, 1, 0);
+    CHECK(t2 == 1 && app->tab_count == 2);
+
+    BrowserTab *tab0 = &app->tabs[0];
+    BrowserTab *tab1 = &app->tabs[1];
+    app->embeds[0].used = 1;
+    app->embeds[0].tab_id = tab0->tab_id;
+    app->embed_count = 1;
+
+    u32 gen0 = tab0->layout_gen;
+    u32 gen1 = tab1->layout_gen;
+    app_close_embed(app, tab1, &app->embeds[0]);
+    CHECK(!app->embeds[0].used && app->embed_count == 0);
+    CHECK(tab0->layout_gen == gen0 + 1);
+    CHECK(tab1->layout_gen == gen1);
+
+    /* Deferred background thread tab auto-hydrates without being clicked */
+    tab0->history_len = 1;
+    tab0->history_idx = 0;
+    tab0->history[0].kind = VIEW_THREAD;
+    cstr_copy_cstr(tab0->history[0].board, (isize)sizeof(tab0->history[0].board), "tv");
+    tab0->history[0].thread_no = 777123;
+    tab0->fetch_state = TAB_FETCH_DEFERRED;
+    tab0->has_thread = 0;
+    tab0->is_dead = 0;
+    CHECK(tab_needs_bg_hydrate(tab0));
+    app->last_api_req_t = 10.0;
+    app_tick_auto_refresh(app, 10.5);
+    CHECK(tab0->fetch_state == TAB_FETCH_DEFERRED); /* respects api_min_interval_sec */
+    app_tick_auto_refresh(app, 12.0);
+    CHECK(tab0->fetch_state == TAB_FETCH_LOADING && tab0->pending_req_id > 0);
+    CHECK(!tab_needs_bg_hydrate(tab0));
+
+    app_shutdown(app);
+    os_mem_free(app);
+}

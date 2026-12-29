@@ -343,6 +343,48 @@ void app_close_tab(AppState *app, i32 idx) {
     app_mark_session_dirty(app, 0.5);
 }
 
+void app_tick_auto_refresh(AppState *app, f64 now_sec) {
+    if (!app) return;
+    if (app->last_api_req_t > 0.0 && (now_sec - app->last_api_req_t) < app->tw.api_min_interval_sec) {
+        return;
+    }
+    i32 due_idx = IDX_NONE;
+    b32 due_is_hydrate = 0;
+    f64 best_due = 0.0;
+    for (i32 i = 0; i < app->tab_count; ++i) {
+        BrowserTab *t = &app->tabs[i];
+        if (tab_needs_bg_hydrate(t)) {
+            if (due_idx < 0 || !due_is_hydrate) {
+                due_idx = i;
+                due_is_hydrate = 1;
+                best_due = 0.0;
+            }
+            continue;
+        }
+        if (!tab_can_auto_refresh(t)) continue;
+        if (t->next_auto_refresh_t <= 0.0) {
+            t->next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, i);
+            continue;
+        }
+        if (now_sec >= t->next_auto_refresh_t) {
+            if (i == app->active_tab) {
+                due_idx = i;
+                break;
+            }
+            if (!due_is_hydrate && (due_idx < 0 || t->next_auto_refresh_t < best_due)) {
+                due_idx = i;
+                best_due = t->next_auto_refresh_t;
+            }
+        }
+    }
+    if (due_idx >= 0) {
+        BrowserTab *dt = &app->tabs[due_idx];
+        dt->next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, due_idx);
+        tab_fetch_current(app, due_idx, 0);
+        app->last_api_req_t = now_sec;
+    }
+}
+
 b32 app_reopen_closed_tab(AppState *app) {
     if (app->closed_tab_count <= 0) {
         app_set_status(app, "No closed tabs to reopen");

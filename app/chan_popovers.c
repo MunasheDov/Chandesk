@@ -549,7 +549,7 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
             case UPD_STAGE_AVAILABLE:
                 st_txt = str_fmt(&app->frame, "v%s available (%lld KB)", app->updater.available_version,
                                  (i64)(app->updater.expected_size / POP_BYTES_PER_KB));
-                st_col = th->accent_bg;
+                st_col = th->greentext;
                 break;
             case UPD_STAGE_DOWNLOADING:   st_txt = STR("Downloading…"); break;
             case UPD_STAGE_READY_RESTART: st_txt = STR("Ready — Restart to apply"); st_col = th->greentext; break;
@@ -659,33 +659,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         app->last_rss_check_t = now_sec;
         app->rss_mb = os_rss_mb();
     }
-    if (app->last_api_req_t <= 0.0 || (now_sec - app->last_api_req_t) >= app->tw.api_min_interval_sec) {
-        i32 due_idx = IDX_NONE;
-        f64 best_due = 0.0;
-        for (i32 i = 0; i < app->tab_count; ++i) {
-            BrowserTab *t = &app->tabs[i];
-            if (!tab_can_auto_refresh(t)) continue;
-            if (t->next_auto_refresh_t <= 0.0) {
-                t->next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, i);
-                continue;
-            }
-            if (now_sec >= t->next_auto_refresh_t) {
-                if (i == app->active_tab) {
-                    due_idx = i;
-                    break;
-                }
-                if (due_idx < 0 || t->next_auto_refresh_t < best_due) {
-                    due_idx = i;
-                    best_due = t->next_auto_refresh_t;
-                }
-            }
-        }
-        if (due_idx >= 0) {
-            app->tabs[due_idx].next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, due_idx);
-            tab_fetch_current(app, due_idx, 0);
-            app->last_api_req_t = now_sec;
-        }
-    }
+    app_tick_auto_refresh(app, now_sec);
 
     if (!inp->focused || !inp->mouse_in_window) {
         hover_media_stop(app);

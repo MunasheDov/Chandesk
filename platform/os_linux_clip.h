@@ -140,6 +140,47 @@ Str os_clipboard_get(Arena *scratch) {
     return STR_EMPTY;
 }
 
+static void x11_incr_reset(void) {
+    os_mem_free(g_win.incr_data);
+    g_win.incr_data = 0;
+    g_win.incr_state = X11_INCR_IDLE;
+    g_win.incr_requestor = 0;
+    g_win.incr_property = None;
+    g_win.incr_target = None;
+    g_win.incr_len = 0;
+    g_win.incr_offset = 0;
+    g_win.incr_chunk_size = 0;
+    g_win.incr_last_sec = 0.0;
+}
+
+static void x11_incr_on_property_delete(const XPropertyEvent *pe) {
+    if (g_win.incr_state != X11_INCR_SENDING || pe->window != g_win.incr_requestor ||
+        pe->atom != g_win.incr_property || pe->state != PropertyDelete) {
+        return;
+    }
+    isize rem = g_win.incr_len - g_win.incr_offset;
+    if (rem > 0) {
+        isize n = isize_min(rem, g_win.incr_chunk_size);
+        const unsigned char *chunk = (const unsigned char *)(g_win.incr_data + g_win.incr_offset);
+        g_x11.change_property(g_win.dpy, g_win.incr_requestor, g_win.incr_property, g_win.incr_target,
+                              X11_PROP_FMT_8, PropModeReplace, chunk, (int)n);
+        g_win.incr_offset += n;
+        g_win.incr_last_sec = os_now_sec();
+    } else {
+        g_x11.change_property(g_win.dpy, g_win.incr_requestor, g_win.incr_property, g_win.incr_target,
+                              X11_PROP_FMT_8, PropModeReplace, (const unsigned char *)"", 0);
+        x11_incr_reset();
+    }
+    g_x11.flush(g_win.dpy);
+}
+
+static void x11_incr_tick_timeout(void) {
+    if (g_win.incr_state == X11_INCR_SENDING &&
+        (os_now_sec() - g_win.incr_last_sec) >= X11_CLIP_INCR_TIMEOUT_SEC) {
+        x11_incr_reset();
+    }
+}
+
 static void x11_handle_selection_request(const XSelectionRequestEvent *req) {
     XSelectionEvent resp = {0};
     resp.type = SelectionNotify;
@@ -225,12 +266,7 @@ static void x11_handle_selection_request(const XSelectionRequestEvent *req) {
                                       PropModeReplace, (const unsigned char *)src, (int)slen);
                 resp.property = prop;
             } else if (g_win.atom_incr != None) {
-                os_mem_free(g_win.incr_data);
-                g_win.incr_data = 0;
-                g_win.incr_len = 0;
-                g_win.incr_offset = 0;
-                g_win.incr_requestor = 0;
-                g_win.incr_state = X11_INCR_IDLE;
+                x11_incr_reset();
                 g_win.incr_data = (u8 *)os_mem_alloc((usize)slen);
                 if (g_win.incr_data) {
                     mem_copy(g_win.incr_data, src, (usize)slen);
@@ -240,8 +276,11 @@ static void x11_handle_selection_request(const XSelectionRequestEvent *req) {
                     g_win.incr_requestor = req->requestor;
                     g_win.incr_property = prop;
                     g_win.incr_target = req->target;
+                    g_win.incr_last_sec = os_now_sec();
                     g_win.incr_state = X11_INCR_SENDING;
-                    g_x11.select_input(g_win.dpy, req->requestor, PropertyChangeMask);
+                    if (req->requestor != g_win.win) {
+                        g_x11.select_input(g_win.dpy, req->requestor, PropertyChangeMask | StructureNotifyMask);
+                    }
                     unsigned long sz32 = (unsigned long)slen;
                     g_x11.change_property(g_win.dpy, req->requestor, prop, g_win.atom_incr, X11_PROP_FMT_32,
                                           PropModeReplace, (const unsigned char *)&sz32, 1);

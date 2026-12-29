@@ -520,46 +520,31 @@ static b32 win32_webm_play_file(WinVidState *s, const wchar_t *cpath, WavePlayer
     s->has_audio = (wp->hwo != 0) ? 1 : 0;
     ReleaseSRWLockExclusive(&s->lock);
 
-    f64 wall_base = os_now_sec();
-    f64 pts_base = 0.0;
-    b32 have_pts_base = 0;
+    WinVidClock clk = {0};
     f64 skip_until_sec = -1.0;
 
     for (;;) {
-        AcquireSRWLockExclusive(&s->lock);
-        WinVidPhase phase = s->phase;
-        b32 stop = (phase == WINVID_STOPPING);
-        b32 playing = (phase == WINVID_PLAYING);
-        b32 loop = s->loop;
-        f32 gain = s->muted ? 0.0f : s->volume;
-        b32 do_seek = s->seek_pending;
-        f64 seek_sec = s->seek_target_sec;
-        s->seek_pending = 0;
-        b32 has_frame = (s->pixels != 0);
-        ReleaseSRWLockExclusive(&s->lock);
-        if (stop) break;
+        WinVidCtrl ctrl = win_vid_poll_ctrl(s);
+        if (ctrl.stop) break;
 
-        if (do_seek) {
-            u64 target_ns = (u64)(f64_max(0.0, seek_sec) * WEBM_SEC_TO_NS);
+        if (ctrl.do_seek) {
+            u64 target_ns = (u64)(f64_max(0.0, ctrl.seek_sec) * WEBM_SEC_TO_NS);
             if (nestegg_track_seek(p->ne, p->vid_track, target_ns) == 0) {
                 webm_reset_audio_dec(p);
                 skip_until_sec = -1.0;
             } else if (webm_reopen_demux_start(p)) {
-                skip_until_sec = (seek_sec > 0.0) ? seek_sec : -1.0;
+                skip_until_sec = (ctrl.seek_sec > 0.0) ? ctrl.seek_sec : -1.0;
             } else {
-                AcquireSRWLockExclusive(&s->lock);
-                s->phase = WINVID_FAILED;
-                ReleaseSRWLockExclusive(&s->lock);
-                os_wake_event_loop();
+                win_vid_mark_failed(s);
                 break;
             }
             if (wp->hwo) waveOutReset(wp->hwo);
-            have_pts_base = 0;
+            clk.have_base = 0;
         }
 
-        if (!playing && !do_seek && has_frame && skip_until_sec < 0.0) {
+        if (!ctrl.playing && !ctrl.do_seek && ctrl.has_frame && skip_until_sec < 0.0) {
             Sleep(WIN_PAUSED_SLEEP_MS);
-            have_pts_base = 0;
+            clk.have_base = 0;
             continue;
         }
 
@@ -567,29 +552,23 @@ static b32 win32_webm_play_file(WinVidState *s, const wchar_t *cpath, WavePlayer
         i32 rr = nestegg_read_packet(p->ne, &pkt);
         if (rr < 0) {
             if (pkt) nestegg_free_packet(pkt);
-            AcquireSRWLockExclusive(&s->lock);
-            s->phase = WINVID_FAILED;
-            ReleaseSRWLockExclusive(&s->lock);
-            os_wake_event_loop();
+            win_vid_mark_failed(s);
             break;
         }
         if (rr == 0 || !pkt) {
             if (pkt) nestegg_free_packet(pkt);
             skip_until_sec = -1.0;
-            if (loop) {
+            if (ctrl.loop) {
                 if (nestegg_track_seek(p->ne, p->vid_track, 0) == 0) {
                     webm_reset_audio_dec(p);
                 } else if (!webm_reopen_demux_start(p)) {
                     break;
                 }
                 if (wp->hwo) waveOutReset(wp->hwo);
-                have_pts_base = 0;
+                clk.have_base = 0;
                 continue;
             }
-            AcquireSRWLockExclusive(&s->lock);
-            if (s->phase == WINVID_PLAYING) s->phase = WINVID_PAUSED;
-            ReleaseSRWLockExclusive(&s->lock);
-            Sleep(WIN_EOS_SLEEP_MS);
+            win_vid_pause_on_eos(s);
             continue;
         }
 
@@ -618,43 +597,18 @@ static b32 win32_webm_play_file(WinVidState *s, const wchar_t *cpath, WavePlayer
                     i32 fh = (i32)img->d_h;
                     if (fw <= 0 || fh <= 0 || fw > WIN_VID_MAX_DIM || fh > WIN_VID_MAX_DIM) continue;
 
-                    if (!have_pts_base) {
-                        pts_base = pts;
-                        wall_base = os_now_sec();
-                        have_pts_base = 1;
-                    } else if (playing) {
-                        f64 target_wall = wall_base + (pts - pts_base);
-                        f64 diff = target_wall - os_now_sec();
-                        if (diff > WIN_SYNC_MIN_SEC && diff < WIN_SYNC_MAX_SEC) {
-                            Sleep((DWORD)(diff * WIN_SEC_TO_MS));
-                        } else if (diff >= WIN_SYNC_MAX_SEC || diff < -WIN_SYNC_MAX_SEC) {
-                            pts_base = pts;
-                            wall_base = os_now_sec();
-                        }
-                    }
-
-                    AcquireSRWLockExclusive(&s->lock);
-                    if (s->w != fw || s->h != fh || !s->pixels) {
-                        os_mem_free(s->pixels);
-                        s->pixels = (u32 *)os_mem_alloc((usize)fw * (usize)fh * sizeof(u32));
-                        s->w = fw;
-                        s->h = fh;
-                    }
-                    if (s->pixels) {
-                        webm_convert_vpx_image(img, s->pixels);
-                        s->pos_sec = pts;
-                        s->new_frame = 1;
-                    }
-                    ReleaseSRWLockExclusive(&s->lock);
-                    os_wake_event_loop();
+                    win_vid_clock_pace(&clk, pts, ctrl.playing);
+                    u32 *px = win_vid_begin_frame(s, fw, fh);
+                    if (px) webm_convert_vpx_image(img, px);
+                    win_vid_end_frame(s, pts, px != 0);
                 }
             }
-        } else if (track == p->aud_track && p->aud_kind != WEBM_AUD_NONE && playing && skip_until_sec < 0.0) {
+        } else if (track == p->aud_track && p->aud_kind != WEBM_AUD_NONE && ctrl.playing && skip_until_sec < 0.0) {
             for (u32 ci = 0; ci < chunks; ++ci) {
                 u8 *data = 0;
                 usize dlen = 0;
                 if (nestegg_packet_data(pkt, ci, &data, &dlen) == 0 && data && dlen > 0) {
-                    webm_decode_audio_chunk(p, wp, data, dlen, gain);
+                    webm_decode_audio_chunk(p, wp, data, dlen, ctrl.gain);
                 }
             }
         }

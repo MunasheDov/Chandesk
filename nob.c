@@ -787,7 +787,8 @@ static b32 run_kit_check(b32 also_win) {
 }
 
 int main(int argc, char **argv) {
-    NOB_SELF_REBUILD(argc, argv, "base/nob.h", "base/base.h", "base/base_str.h");
+    NOB_SELF_REBUILD(argc, argv, "base/nob.h", "base/base.h", "base/base_str.h",
+                     "base/base_updater.h", "app/chan_version.h");
 
     b32 do_clean = 0;
     b32 do_gen = 0;
