@@ -476,3 +476,20 @@ void os_video_close(OS_VideoHandle h) {
     pthread_mutex_unlock(&g_vid_mu);
     if (closed) os_mem_trim();
 }
+
+u64 os_video_ram_bytes(i32 *out_active_count) {
+    u64 total = 0;
+    i32 active = 0;
+    pthread_mutex_lock(&g_vid_mu);
+    for (i32 i = 0; i < VIDEO_SLOTS; ++i) {
+        VideoSlot *s = &g_videos[i];
+        if (s->state == GST_SLOT_FREE) continue;
+        active++;
+        if (s->frame_pixels && s->w > 0 && s->h > 0) {
+            total += (u64)s->w * (u64)s->h * (u64)sizeof(u32);
+        }
+    }
+    pthread_mutex_unlock(&g_vid_mu);
+    if (out_active_count) *out_active_count = active;
+    return total;
+}

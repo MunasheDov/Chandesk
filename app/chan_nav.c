@@ -143,11 +143,14 @@ void app_close_popover(AppState *app, BrowserTab *tab, b32 commit) {
     if (!commit) {
         if (app->preview_kind == PREVIEW_THEME) app->theme_id = app->preview_orig_theme;
         else if (app->preview_kind == PREVIEW_SORT && tab) tab->sort_mode = app->preview_orig_sort;
+        else if (app->preview_kind == PREVIEW_FONT) app_apply_font_family_live(app, app->preview_orig_font);
+        else if (app->preview_kind == PREVIEW_FONT_RENDER) app_apply_font_render_live(app, app->preview_orig_font_render);
     }
     app->preview_kind = PREVIEW_NONE;
     app->popover = POP_NONE;
     app->settings_sub_open = SETTINGS_SUB_NONE;
-    if (app->focus == FOCUS_BOARD_SEARCH || app->focus == FOCUS_UPDATER_URL || app->focus == FOCUS_QUICK_BOARDS) app->focus = FOCUS_NONE;
+    if (app->focus == FOCUS_BOARD_SEARCH || app->focus == FOCUS_UPDATER_URL ||
+        app->focus == FOCUS_QUICK_BOARDS || app->focus == FOCUS_FONT_SEARCH) app->focus = FOCUS_NONE;
 }
 
 void app_toggle_popover(AppState *app, BrowserTab *tab, ActivePopover target) {
@@ -354,6 +357,9 @@ void tab_clear_thread_state(AppState *app, BrowserTab *tab) {
     tab->prefetch_images = 0;
     tab->has_filter_saved_scroll = 0;
     tab->filter_saved_scroll_y = 0.0f;
+    tab->find_match_idx = 0;
+    tab->find_match_count = 0;
+    tab->pending_find_action = FIND_ACT_NONE;
     if (tab->has_thread) {
         arena_destroy(&tab->thread.arena);
         mem_zero(&tab->thread, sizeof(tab->thread));
@@ -383,9 +389,14 @@ void app_format_entry_url(const HistoryEntry *e, char *dst, isize cap) {
 
 void app_sync_address_bar(AppState *app) {
     if (!app) return;
-    const HistoryEntry *e = tab_cur_entry_c(app_cur_tab(app));
+    const BrowserTab *tab = app_cur_tab(app);
+    const HistoryEntry *e = tab_cur_entry_c(tab);
     char url[EMBED_URL_CAP];
     app_format_entry_url(e, url, (isize)sizeof(url));
+    if (e && e->kind == VIEW_CATALOG && tab) {
+        Str fq = str_trim(textbox_str(&tab->filter_box));
+        if (fq.len > 0) cstr_fmt(url, (isize)sizeof(url), "https://boards.4chan.org/%s/catalog#s=%.*s", e->board, (i32)fq.len, fq.cdata);
+    }
     textbox_set(&app->jump_box, str_from_cstr(url));
     app->jump_box.cursor = 0;
     app->jump_box.scroll_x = 0;
@@ -591,27 +602,27 @@ void app_history_step(AppState *app, i32 delta) {
     app_mark_session_dirty(app, 0.5);
 }
 
-void app_go_back(AppState *app) {
-    app_history_step(app, -1);
-}
-
-void app_go_forward(AppState *app) {
-    app_history_step(app, +1);
-}
+void app_go_back(AppState *app) { app_history_step(app, -1); }
+void app_go_forward(AppState *app) { app_history_step(app, +1); }
 
 void app_set_zoom(AppState *app, f32 z) {
     f32 clamped = f32_clamp(app->tw.zoom_min, f32_floor(z * NAV_PCT_SCALE + 0.5f) / NAV_PCT_SCALE, app->tw.zoom_max);
     if (f32_abs(clamped - app->zoom) < NAV_EPS_TINY) return;
+    f32 ratio = (app->zoom > NAV_EPS_TINY) ? (clamped / app->zoom) : 1.0f;
     app->zoom = clamped;
-    app->config_save_state = CFG_SAVE_IMMEDIATE;
+    app_mark_session_dirty(app, 0.5);
     app->hover_quote.active = 0;
-    for (i32 i = 0; i < app->tab_count; ++i) app->tabs[i].layout_gen++;
+    for (i32 i = 0; i < app->tab_count; ++i) {
+        app->tabs[i].scroll.cur_y    *= ratio;
+        app->tabs[i].scroll.target_y *= ratio;
+        app->tabs[i].layout_gen++;
+    }
     app_set_status(app, "Zoom: %d%%", (i32)(clamped * NAV_PCT_SCALE + 0.5f));
 }
 
 void app_set_volume(AppState *app, f32 vol) {
     app->volume = f32_clamp(0.0f, f32_floor(vol * NAV_PCT_SCALE + 0.5f) / NAV_PCT_SCALE, 1.0f);
-    app->config_save_state = CFG_SAVE_IMMEDIATE;
+    app_mark_session_dirty(app, 0.5);
     b32 is_muted = (app->volume <= NAV_EPS_TINY);
     if (app->hover_media.video.id != 0) {
         os_video_set_volume(app->hover_media.video, app->volume, is_muted);
@@ -642,6 +653,7 @@ void app_init(AppState *app) {
     PROF_BEGIN("app_load_config");
     b32 restored = app_load_config(app);
     PROF_END();
+    (void)os_font_set_family(app->font_family);
     cstr_copy_cstr(app->updater.current_version, (isize)sizeof(app->updater.current_version), CHAN_VERSION_STR);
     cstr_copy_cstr(app->updater_url_box.buf, (isize)sizeof(app->updater_url_box.buf), app->update_url);
     app->updater_url_box.len = cstr_len(app->updater_url_box.buf);
@@ -692,8 +704,11 @@ void app_shutdown(AppState *app) {
     for (i32 i = 0; i < app->tab_count; ++i) tab_destroy(app, &app->tabs[i]);
     for (i32 i = 0; i < app->catalog_count; ++i) arena_destroy(&app->catalogs[i].arena);
     for (i32 i = 0; i < MAX_PREF_THREADS; ++i) arena_destroy(&app->pref_threads[i].thread.arena);
+    arena_destroy(&app->font_list_arena);
     arena_destroy(&app->boards_arena);
     arena_destroy(&app->frame);
+    img_scale_cache_shutdown(&app->img_scale_cache);
+    ram_treemap_shutdown(app);
 }
 
 static BrowserTab *app_find_tab_by_req(AppState *app, u64 req_id, i32 fallback_idx, i32 *out_idx) {
@@ -895,34 +910,6 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
     }
     scratch_end(scratch);
     return any;
-}
-
-void app_handle_jump_submit(AppState *app) {
-    Str raw = str_trim(textbox_str(&app->jump_box));
-    if (raw.len == 0) {
-        app->focus = FOCUS_NONE;
-        app_sync_address_bar(app);
-        return;
-    }
-
-    Str board = STR_EMPTY;
-    i64 tno = 0;
-    i64 pno = 0;
-    if (!parse_4chan_ref(raw, 1, &board, &tno, &pno) || board.len == 0) {
-        app_set_status(app, "Invalid 4chan URL or board: %.*s", (i32)raw.len, raw.cdata);
-        textbox_select_all(&app->jump_box);
-        return;
-    }
-
-    char board_c[NAV_BOARD_CAP];
-    cstr_copy(board_c, (isize)sizeof(board_c), board);
-    app->focus = FOCUS_NONE;
-    if (tno > 0) {
-        tab_navigate_thread(app, app->active_tab, board_c, tno, STR_EMPTY, pno);
-    } else {
-        tab_navigate_catalog(app, app->active_tab, board_c, 0);
-    }
-    app_sync_address_bar(app);
 }
 
 void app_note_hover_prefetch(AppState *app, const char *board, i64 thread_no, f64 now_sec) {

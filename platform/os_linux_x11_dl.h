@@ -493,3 +493,49 @@ static inline i32 x11_map_button(unsigned int b) {
     if (b == X11_BTN_FWD)   return OS_MBTN_FWD;
     return -1;
 }
+
+static const f64 X11_NSEC_PER_SEC      = 1000000000.0;
+static const f64 X11_SEC_PER_NSEC      = 1e-9;
+static const f64 X11_VSYNC_MAX_LEAD    = 2.0;
+static const f64 X11_VSYNC_RESYNC_FRAC = 0.25;
+
+static inline f64 x11_mono_sec(void) {
+    struct timespec ts = {0};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (f64)ts.tv_sec + (f64)ts.tv_nsec * X11_SEC_PER_NSEC;
+}
+
+static inline b32 x11_wait_vsync_pace(f32 hz, f64 last_present_mono, f64 *io_next_mono) {
+    if (hz <= 1.0f || !io_next_mono) return 0;
+    f64 period = 1.0 / (f64)hz;
+    f64 now = x11_mono_sec();
+    f64 target = *io_next_mono;
+    if (target <= 0.0 || now - target > period || target - now > period * X11_VSYNC_MAX_LEAD) {
+        if (last_present_mono > 0.0 && now >= last_present_mono && (now - last_present_mono) < period) {
+            target = last_present_mono + period;
+        } else {
+            target = now + period;
+        }
+    }
+    if (target > now) {
+        time_t sec = (time_t)target;
+        long nsec = (long)((target - (f64)sec) * X11_NSEC_PER_SEC);
+        if (nsec < 0) nsec = 0;
+        if (nsec >= (long)X11_NSEC_PER_SEC) {
+            sec++;
+            nsec -= (long)X11_NSEC_PER_SEC;
+        }
+        struct timespec abs_ts = { .tv_sec = sec, .tv_nsec = nsec };
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &abs_ts, 0) == EINTR) {
+            /* resume sleep on signal interrupt */
+        }
+        f64 after = x11_mono_sec();
+        if (after - target >= period * X11_VSYNC_RESYNC_FRAC) {
+            target = after;
+        }
+    } else if (now - target >= period * X11_VSYNC_RESYNC_FRAC) {
+        target = now;
+    }
+    *io_next_mono = target + period;
+    return 1;
+}

@@ -115,19 +115,72 @@ typedef struct {
 
 typedef u32 OS_FontStyle;
 enum {
-    OS_FONT_REGULAR = 0,
-    OS_FONT_BOLD    = 1,
-    OS_FONT_MONO    = 2,
-    OS_FONT_COUNT   = 3,
+    OS_FONT_REGULAR  = 0,
+    OS_FONT_BOLD     = 1,
+    OS_FONT_MONO     = 2,
+    OS_FONT_COUNT    = 3,
+    OS_FONT_NAME_CAP = 64,
 };
 
 typedef struct {
-    const u8 *alpha;    // 8-bit gamma-corrected coverage bitmap (row-major, stride = w)
-    i32       w;
-    i32       h;
-    i32       left;
-    i32       top;
-    i32       advance;
+    char name[OS_FONT_NAME_CAP];
+} OS_FontFamily;
+
+typedef u32 OS_FontRenderMode;
+enum {
+    OS_FONT_RENDER_AUTO      = 0,
+    OS_FONT_RENDER_RGB       = 1,
+    OS_FONT_RENDER_BGR       = 2,
+    OS_FONT_RENDER_GRAYSCALE = 3,
+    OS_FONT_RENDER_COUNT     = 4,
+};
+
+typedef u32 OS_ScreenReason;
+enum {
+    OS_SCREEN_REASON_DEFAULT  = 0,
+    OS_SCREEN_REASON_OS_PREF  = 1,
+    OS_SCREEN_REASON_HIDPI    = 2,
+    OS_SCREEN_REASON_OLED     = 3,
+    OS_SCREEN_REASON_ROTATED  = 4,
+    OS_SCREEN_REASON_VERTICAL = 5,
+    OS_SCREEN_REASON_FLAT     = 6,
+};
+
+typedef struct {
+    OS_FontRenderMode detected_mode; /* Resolved mode: RGB, BGR, or GRAYSCALE */
+    OS_ScreenReason   reason;
+    i32               ppi;           /* Physical PPI from EDID if known, else 0 */
+    b32               is_oled;
+    b32               is_rotated;
+} OS_ScreenFontInfo;
+
+typedef u8 OS_GlyphFormat;
+enum {
+    OS_GLYPH_GRAY      = 0, /* 1 byte/px linear coverage (stride = w) */
+    OS_GLYPH_SUBPX_RGB = 1, /* 3 bytes/px physical left->right [R,G,B] linear coverage (stride = w * 3) */
+    OS_GLYPH_SUBPX_BGR = 2, /* 3 bytes/px physical left->right [B,G,R] linear coverage (stride = w * 3) */
+};
+
+enum {
+    OS_FONT_SUBPX_PHASES = 4,  /* 0.00, 0.25, 0.50, 0.75 px horizontal phases */
+    OS_FONT_ADV_SHIFT    = 6,  /* 26.6 fixed-point (1 px = 64) */
+    OS_FONT_ADV_UNIT     = 64,
+    OS_FONT_ADV_HALF     = 32,
+    OS_FONT_PHASE_SHIFT  = 4,  /* 1/4 px = 16 in 26.6 */
+    OS_FONT_PHASE_HALF   = 8,  /* 1/8 px rounding bias for nearest phase */
+    OS_FONT_PHASE_MASK   = 3,
+    OS_FONT_SUBPX_CH     = 3,
+};
+
+typedef struct {
+    const u8 *alpha;    // linear coverage: 1 B/px (GRAY) or 3 B/px [R,G,B] (SUBPX_RGB)
+    i32       w;        // width in whole pixels
+    i32       h;        // height in pixels
+    i32       left;     // horizontal bearing in pixels
+    i32       top;      // vertical bearing in pixels
+    i32       advance;  // rounded integer advance (backward-compatible)
+    i32       adv_26_6; // exact 26.6 fixed-point horizontal advance (1 px = 64)
+    u8        format;   // OS_GLYPH_GRAY or OS_GLYPH_SUBPX_RGB
 } OS_Glyph;
 
 typedef struct {
@@ -139,31 +192,12 @@ typedef struct {
 typedef struct {
     OS_FontMetrics metrics;
     i16            ascii_adv[OS_ASCII_GLYPH_CAP];
+    i16            ascii_adv_26_6[OS_ASCII_GLYPH_CAP];
+    i16            ascii_kern_26_6[OS_ASCII_GLYPH_CAP][OS_ASCII_GLYPH_CAP];
     OS_Glyph       ascii_glyph[OS_ASCII_GLYPH_CAP];
+    OS_Glyph       ascii_subpx[OS_FONT_SUBPX_PHASES][OS_ASCII_GLYPH_CAP];
+    u8             ascii_subpx_ready[OS_FONT_SUBPX_PHASES][OS_ASCII_GLYPH_CAP];
 } OS_FontPage;
-
-/* Precomputed gamma 0.78 alpha coverage LUT (dark-mode stem darkening, zero libm pow()). */
-static inline u8 os_font_gamma_078(u8 a) {
-    static const u8 kLut[256] = {
-          0,   3,   6,   8,  10,  12,  14,  15,  17,  19,  20,  22,  24,  25,  27,  28,
-         29,  31,  32,  34,  35,  36,  38,  39,  40,  42,  43,  44,  46,  47,  48,  49,
-         51,  52,  53,  54,  55,  57,  58,  59,  60,  61,  62,  64,  65,  66,  67,  68,
-         69,  70,  72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  84,  85,  86,
-         87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102,
-        103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
-        119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 130, 131, 132, 133,
-        134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 143, 144, 145, 146, 147, 148,
-        149, 150, 151, 152, 153, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 162,
-        163, 164, 165, 166, 167, 168, 169, 169, 170, 171, 172, 173, 174, 175, 176, 176,
-        177, 178, 179, 180, 181, 182, 182, 183, 184, 185, 186, 187, 188, 188, 189, 190,
-        191, 192, 193, 193, 194, 195, 196, 197, 198, 199, 199, 200, 201, 202, 203, 204,
-        204, 205, 206, 207, 208, 209, 209, 210, 211, 212, 213, 213, 214, 215, 216, 217,
-        218, 218, 219, 220, 221, 222, 222, 223, 224, 225, 226, 226, 227, 228, 229, 230,
-        230, 231, 232, 233, 234, 234, 235, 236, 237, 238, 238, 239, 240, 241, 242, 242,
-        243, 244, 245, 246, 246, 247, 248, 249, 250, 250, 251, 252, 253, 253, 254, 255,
-    };
-    return kLut[a];
-}
 
 /* ---- Decoded Images, Clipboard Media & Video Handles ---- */
 
@@ -243,7 +277,15 @@ void      os_thread_join(OS_Thread t);
 f64   os_now_sec(void);
 u64   os_now_ns(void);
 i64   os_unix_time_sec(void);
+typedef struct {
+    u64 rss_bytes;
+    u64 private_bytes;
+    u64 shared_bytes;
+    b32 has_split;
+} OS_MemInfo;
+
 f64   os_rss_mb(void);
+b32   os_mem_info(OS_MemInfo *out);
 void  os_mem_trim(void);
 f32   os_detect_scroll_multiplier(void);
 f32   os_detect_dpi_scale(void);
@@ -293,6 +335,7 @@ void  os_window_wait_event(i32 timeout_ms);
 f32   os_window_refresh_hz(void);
 b32   os_window_wait_vsync(void);
 u32  *os_window_pixels(i32 *out_w, i32 *out_h);
+u64   os_window_fb_bytes(i32 *out_buf_count, i32 *out_w, i32 *out_h);
 void  os_window_present(void);
 typedef struct {
     const u32 *argb; /* 0xAARRGGBB */
@@ -475,11 +518,29 @@ void  os_clipboard_set_media(u8 *png, isize png_len, u8 *bmp, isize bmp_len,
 
 /* ---- Fonts ---- */
 
-void           os_font_init(const char *exe_dir);
-void           os_font_shutdown(void);
+void               os_font_init(const char *exe_dir);
+void               os_font_shutdown(void);
+b32                os_font_set_family(const char *family_name);
+isize              os_font_list_families(OS_FontFamily *out_families, isize max_families);
+void               os_font_set_render_mode(OS_FontRenderMode mode);
+OS_FontRenderMode  os_font_get_render_mode(void);
+OS_FontRenderMode  os_font_effective_render_mode(void);
+OS_ScreenFontInfo  os_font_screen_info(void);
+void               os_font_refresh_screen_info(void);
 OS_FontMetrics     os_font_metrics(OS_FontStyle style, i32 px);
 OS_Glyph           os_font_glyph(OS_FontStyle style, i32 px, u32 codepoint);
+OS_Glyph           os_font_glyph_subpx(OS_FontStyle style, i32 px, u32 codepoint, i32 phase);
+i32                os_font_kerning_26_6(OS_FontStyle style, i32 px, u32 prev_cp, u32 next_cp);
+typedef struct {
+    OS_FontStyle style;
+    i32          px;
+    u64          bytes_cap;
+    u64          bytes_used;
+} OS_FontAtlasStat;
+
 const OS_FontPage *os_font_page(OS_FontStyle style, i32 px);
+b32                os_font_prewarm_step(OS_FontStyle style, i32 px, i32 max_glyphs);
+isize              os_font_atlas_stats(OS_FontAtlasStat *out, isize cap);
 i32                os_text_width(OS_FontStyle style, i32 px, Str text);
 
 /* ---- Synchronous & Multiplexed HTTP, Hardened Image Codec & Video Playback ---- */
@@ -512,3 +573,4 @@ void           os_video_set_volume(OS_VideoHandle h, f32 volume, b32 muted);
 void           os_video_set_loop(OS_VideoHandle h, b32 loop);
 void           os_video_seek(OS_VideoHandle h, f64 seconds, b32 accurate);
 void           os_video_close(OS_VideoHandle h);
+u64            os_video_ram_bytes(i32 *out_active_count);

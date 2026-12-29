@@ -48,22 +48,22 @@ static void hk_render(SwCanvas *c, const OS_Input *inp, const UiStyle *st, f32 s
     i32 btn_h = ui_sc(scale, (f32)HK_BTN_H, HK_BTN_H);
     i32 btn_gap = ui_sc(scale, (f32)HK_BTN_GAP, HK_BTN_GAP);
 
-    draw_rect_fill(c, rect_make(0, 0, c->w, c->h), rgb_hex(HK_COL_BG));
+    Rect screen = rect_make(0, 0, c->w, c->h);
+    draw_rect_fill(c, screen, rgb_hex(HK_COL_BG));
 
-    Rect card = rect_make(pad, pad, c->w - pad * 2, c->h - pad * 2);
+    Rect card = rect_pad(screen, pad);
     draw_rect_fill(c, card, st->panel_bg);
     draw_rect_outline(c, card, st->panel_border, 1);
 
-    i32 tx = card.x + pad;
-    i32 ty = card.y + pad;
-    draw_text(c, OS_FONT_BOLD, title_px, tx, ty, STR("Hello from the C11 Copy-Out Kit"), st->text);
-    ty += ui_sc(scale, HK_TITLE_PX + HK_TITLE_PAD_Y, HK_TITLE_MIN_DY);
+    Rect body = rect_pad(card, pad);
+    Rect title_r = rect_cut_top(&body, ui_sc(scale, HK_TITLE_PX + HK_TITLE_PAD_Y, HK_TITLE_MIN_DY));
+    draw_text(c, OS_FONT_BOLD, title_px, title_r.x, title_r.y, STR("Hello from the C11 Copy-Out Kit"), st->text);
 
     char info[HK_INFO_CAP];
     cstr_fmt(info, (isize)sizeof(info), "DPI scale: %.2fx   Clicks: %d   Press Esc to quit",
              (f64)scale, clicks);
-    draw_text(c, OS_FONT_REGULAR, body_px, tx, ty, str_from_cstr(info), st->muted);
-    ty += ui_sc(scale, HK_BODY_PX + HK_BODY_PAD_Y, HK_BODY_MIN_DY);
+    Rect info_r = rect_cut_top(&body, ui_sc(scale, HK_BODY_PX + HK_BODY_PAD_Y, HK_BODY_MIN_DY));
+    draw_text(c, OS_FONT_REGULAR, body_px, info_r.x, info_r.y, str_from_cstr(info), st->muted);
 
     UiFrame ui = {0};
     ui.c = c;
@@ -73,10 +73,12 @@ static void hk_render(SwCanvas *c, const OS_Input *inp, const UiStyle *st, f32 s
     ui.allow_input = 1;
     ui.cursor = cursor;
 
-    Rect btn_r = rect_make(tx, ty, btn_w, btn_h);
+    Rect btn_row = rect_cut_top(&body, btn_h);
+    Rect btn_r = rect_cut_left(&btn_row, btn_w);
     (void)ui_button(&ui, btn_r, STR("Count Click"), body_px, 1, 0, 1, 0);
 
-    Rect quit_r = rect_make(tx + btn_w + btn_gap, ty, btn_w / 2, btn_h);
+    (void)rect_cut_left(&btn_row, btn_gap);
+    Rect quit_r = rect_cut_left(&btn_row, btn_w / 2);
     (void)ui_button(&ui, quit_r, STR("Quit"), body_px, 1, 0, 0, 0);
 }
 

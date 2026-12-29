@@ -246,15 +246,6 @@ i64 os_unix_time_sec(void) {
     return (i64)(ticks / WIN32_FILETIME_TICKS_S) - WIN32_FILETIME_EPOCH_S;
 }
 
-f64 os_rss_mb(void) {
-    PROCESS_MEMORY_COUNTERS pmc = {0};
-    pmc.cb = sizeof(pmc);
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
-        return (f64)pmc.WorkingSetSize / WIN32_BYTES_PER_MB;
-    }
-    return 0.0;
-}
-
 f32 os_detect_dpi_scale(void) {
     UINT dpi = 0;
     HMODULE u32 = GetModuleHandleA("user32.dll");

@@ -10,8 +10,8 @@
 
 #include "os_win32_internal.h"
 #include "os_font_atlas.h"
-
-#include <dwrite.h>
+#include "os_font_gpos.h"
+#include "os_win32_screen.h"
 
 static const GUID kIID_IDWriteFactory = {
     0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 }
@@ -20,14 +20,19 @@ static const GUID kIID_IDWriteFactory = {
 typedef HRESULT (WINAPI *DWriteCreateFactoryFn)(DWRITE_FACTORY_TYPE, REFIID, IUnknown **);
 
 enum {
-    WIN_FONT_CACHE_SIZES  = 24,
     WIN_FALLBACK_MAX      = 6,
-    WIN_PRIV_FONT_MAX     = 4,
+    WIN_PRIV_FONT_MAX     = 8,
     WIN_FONT_FILE_MAX_MB  = 16,
-    WIN_PRIV_FONT_FILES   = 3,
+    WIN_PRIV_FONT_FILES   = 5,
+    WIN_PRIV_IDX_ARIMO_B  = 1,
+    WIN_PRIV_IDX_ROBO_R   = 2,
+    WIN_PRIV_IDX_ROBO_B   = 3,
+    WIN_PRIV_IDX_JBMONO   = 4,
     WIN_FONT_CAND_MAX     = 3,
     WIN_FONT_PX_MIN       = 8,
     WIN_FONT_PX_MAX       = 72,
+    WIN_FONT_PX_RANGE     = WIN_FONT_PX_MAX - WIN_FONT_PX_MIN + 1,
+    WIN_FACE_REF_PX       = 16,
     WIN_ASCENT_NUM        = 4,
     WIN_METRIC_DEN        = 5,
     WIN_FALLBACK_LEADING  = 3,
@@ -38,31 +43,36 @@ enum {
     WIN_GRAY8_MAX         = 64u,
     WIN_GRAY8_HALF        = 32u,
     WIN_DW_SUBPX_CH       = 3,
+    WIN_OPENTYPE_GPOS_TAG = 0x534F5047u,
 };
 
 typedef struct {
     OS_FontStyle      style;
     i32               px;
-    b32               used;
-    u64               last_use;
     HFONT             primary;
     HFONT             fallbacks[WIN_FALLBACK_MAX];
-    IDWriteFontFace  *dw_primary;
-    IDWriteFontFace  *dw_fallbacks[WIN_FALLBACK_MAX];
     OS_FontAtlas      atlas;
 } WinFontBucket;
 
-static HDC                g_font_dc = 0;
-static HMODULE            g_dw_dll = 0;
-static IDWriteFactory    *g_dw_factory = 0;
-static IDWriteGdiInterop *g_dw_interop = 0;
-static WinFontBucket      g_font_buckets[WIN_FONT_CACHE_SIZES] = {0};
-static WinFontBucket *g_font_mru = 0;
-static u64            g_font_tick = 1;
-static b32           g_loaded_roboto = 0;
-static b32           g_loaded_jbmono = 0;
-static HANDLE        g_priv_font_handles[WIN_PRIV_FONT_MAX] = {0};
-static int           g_priv_font_count = 0;
+static HDC                 g_font_dc = 0;
+static HMODULE             g_dw_dll = 0;
+static IDWriteFactory     *g_dw_factory = 0;
+static IDWriteGdiInterop  *g_dw_interop = 0;
+static WinFontBucket      *g_font_table[OS_FONT_COUNT][WIN_FONT_PX_RANGE] = {0};
+static IDWriteFontFace    *g_dw_primary[OS_FONT_COUNT] = {0};
+static IDWriteFontFace    *g_dw_fallbacks[OS_FONT_COUNT][WIN_FALLBACK_MAX] = {0};
+static DWRITE_FONT_METRICS g_dw_metrics[OS_FONT_COUNT] = {0};
+static b32                 g_dw_style_tried[OS_FONT_COUNT] = {0};
+static OS_FaceAsciiMetrics g_face_metrics[OS_FONT_COUNT] = {0};
+static b32                 g_loaded_arimo = 0;
+static b32                 g_loaded_roboto = 0;
+static b32                 g_loaded_jbmono = 0;
+static HANDLE              g_priv_font_handles[WIN_PRIV_FONT_MAX] = {0};
+static int                 g_priv_font_count = 0;
+static wchar_t             g_font_family_w[OS_FONT_NAME_CAP] = L"Arimo";
+static char                g_font_family_utf8[OS_FONT_NAME_CAP] = "Arimo";
+static OS_FontRenderMode   g_render_mode = OS_FONT_RENDER_AUTO;
+static OS_ScreenFontInfo   g_screen_info = { OS_FONT_RENDER_GRAYSCALE, OS_SCREEN_REASON_DEFAULT, 0, 0, 0 };
 
 static const wchar_t *const kWinFallbackFamilies[WIN_FALLBACK_MAX] = {
     L"Segoe UI",
@@ -153,12 +163,14 @@ void os_font_init(const char *exe_dir) {
     }
 
     static const wchar_t *const kFiles[WIN_PRIV_FONT_FILES] = {
+        L"Arimo-Regular.ttf",
+        L"Arimo-Bold.ttf",
         L"Roboto-Regular.ttf",
         L"Roboto-Bold.ttf",
         L"JetBrainsMono-Regular.ttf",
     };
 
-    for (int i = 0; i < WIN_PRIV_FONT_FILES; ++i) {
+    for (i32 i = 0; i < WIN_PRIV_FONT_FILES; ++i) {
         b32 loaded = 0;
         wstr_copy(cand, WIN32_PATH_CAP, L"assets\\fonts\\");
         wstr_append(cand, WIN32_PATH_CAP, kFiles[i]);
@@ -176,26 +188,173 @@ void os_font_init(const char *exe_dir) {
             loaded = try_add_private_font_mem(cand);
         }
         if (loaded) {
-            if (i == 0 || i == 1) g_loaded_roboto = 1;
-            if (i == 2) g_loaded_jbmono = 1;
+            if (i == 0 || i == WIN_PRIV_IDX_ARIMO_B) g_loaded_arimo = 1;
+            if (i == WIN_PRIV_IDX_ROBO_R || i == WIN_PRIV_IDX_ROBO_B) g_loaded_roboto = 1;
+            if (i == WIN_PRIV_IDX_JBMONO) g_loaded_jbmono = 1;
         }
     }
     scratch_end(scratch);
+    g_font_family_utf8[0] = 0;
+    os_font_refresh_screen_info();
+    (void)os_font_set_family(g_loaded_arimo ? "Arimo" : "Arial");
+}
+
+static void win_style_release_dw(OS_FontStyle style) {
+    if (g_dw_primary[style]) {
+        IDWriteFontFace_Release(g_dw_primary[style]);
+        g_dw_primary[style] = 0;
+    }
+    for (i32 fi = 0; fi < WIN_FALLBACK_MAX; ++fi) {
+        if (g_dw_fallbacks[style][fi]) {
+            IDWriteFontFace_Release(g_dw_fallbacks[style][fi]);
+            g_dw_fallbacks[style][fi] = 0;
+        }
+    }
+    mem_zero(&g_dw_metrics[style], sizeof(g_dw_metrics[style]));
+    g_dw_style_tried[style] = 0;
+    g_face_metrics[style].ready = 0;
+    g_face_metrics[style].kern_count = 0;
+    g_face_metrics[style].units_per_em = 0;
+}
+
+static void win_bucket_release_handles(WinFontBucket *b) {
+    if (b->primary) {
+        DeleteObject(b->primary);
+        b->primary = 0;
+    }
+    for (i32 fi = 0; fi < WIN_FALLBACK_MAX; ++fi) {
+        if (b->fallbacks[fi]) {
+            DeleteObject(b->fallbacks[fi]);
+            b->fallbacks[fi] = 0;
+        }
+    }
+}
+
+static void win_free_bucket(WinFontBucket *b) {
+    if (!b) return;
+    win_bucket_release_handles(b);
+    os_font_atlas_free(&b->atlas);
+    os_mem_free(b);
+}
+
+static void win_reset_all_atlases(void) {
+    for (i32 s = 0; s < OS_FONT_COUNT; ++s) {
+        for (i32 i = 0; i < WIN_FONT_PX_RANGE; ++i) {
+            WinFontBucket *b = g_font_table[s][i];
+            if (!b) continue;
+            os_font_atlas_reset(&b->atlas);
+            if (g_face_metrics[s].ready) {
+                os_font_atlas_apply_face_metrics(&b->atlas, &g_face_metrics[s], b->px);
+            }
+        }
+    }
+}
+
+OS_FontRenderMode os_font_effective_render_mode(void) {
+    if (g_render_mode == OS_FONT_RENDER_AUTO) {
+        return g_screen_info.detected_mode;
+    }
+    return g_render_mode;
+}
+
+void os_font_set_render_mode(OS_FontRenderMode mode) {
+    if (mode >= OS_FONT_RENDER_COUNT) mode = OS_FONT_RENDER_AUTO;
+    OS_FontRenderMode prev_eff = os_font_effective_render_mode();
+    g_render_mode = mode;
+    if (os_font_effective_render_mode() != prev_eff) {
+        win_reset_all_atlases();
+    }
+}
+
+OS_FontRenderMode os_font_get_render_mode(void) {
+    return g_render_mode;
+}
+
+OS_ScreenFontInfo os_font_screen_info(void) {
+    return g_screen_info;
+}
+
+void os_font_refresh_screen_info(void) {
+    OS_FontRenderMode prev_eff = os_font_effective_render_mode();
+    g_screen_info = win_detect_screen_info(g_dw_factory);
+    if (os_font_effective_render_mode() != prev_eff) {
+        win_reset_all_atlases();
+    }
+}
+
+b32 os_font_set_family(const char *family_name) {
+    const char *def_fam = g_loaded_arimo ? "Arimo" : "Arial";
+    const char *target = (family_name && family_name[0]) ? family_name : def_fam;
+    if (g_font_family_utf8[0] &&
+        str_eq_nocase(str_from_cstr(g_font_family_utf8), str_from_cstr(target))) {
+        return 1;
+    }
+    wchar_t wtmp[OS_FONT_NAME_CAP];
+    mem_zero(wtmp, sizeof(wtmp));
+    win32_utf8_to_wide(target, cstr_len(target), wtmp, OS_FONT_NAME_CAP);
+    if (!wtmp[0]) return 0;
+
+    wstr_copy(g_font_family_w, (isize)OS_FONT_NAME_CAP, wtmp);
+    cstr_copy_cstr(g_font_family_utf8, (isize)sizeof(g_font_family_utf8), target);
+
+    for (i32 s = 0; s < OS_FONT_COUNT; ++s) {
+        if (s == OS_FONT_MONO) continue;
+        win_style_release_dw((OS_FontStyle)s);
+        for (i32 i = 0; i < WIN_FONT_PX_RANGE; ++i) {
+            if (g_font_table[s][i]) {
+                win_free_bucket(g_font_table[s][i]);
+                g_font_table[s][i] = 0;
+            }
+        }
+    }
+    return 1;
+}
+
+typedef struct {
+    OS_FontFamily *out;
+    isize          count;
+    isize          max_count;
+} WinEnumFontCtx;
+
+static int CALLBACK win_enum_font_cb(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD font_type, LPARAM lparam) {
+    (void)tm;
+    (void)font_type;
+    WinEnumFontCtx *ctx = (WinEnumFontCtx *)lparam;
+    if (!ctx || ctx->count >= ctx->max_count) return 0;
+    if (!lf || !lf->lfFaceName[0] || lf->lfFaceName[0] == L'@') return 1;
+    char utf8[OS_FONT_NAME_CAP];
+    win32_wide_to_utf8(lf->lfFaceName, -1, utf8, OS_FONT_NAME_CAP);
+    if (utf8[0]) {
+        os_font_family_push_unique(ctx->out, &ctx->count, ctx->max_count, utf8);
+    }
+    return ctx->count < ctx->max_count ? 1 : 0;
+}
+
+isize os_font_list_families(OS_FontFamily *out_families, isize max_families) {
+    if (!out_families || max_families <= 0) return 0;
+    if (!g_font_dc) g_font_dc = CreateCompatibleDC(0);
+    WinEnumFontCtx ctx = { out_families, 0, max_families };
+    if (g_loaded_arimo)  os_font_family_push_unique(ctx.out, &ctx.count, ctx.max_count, "Arimo");
+    if (g_loaded_roboto) os_font_family_push_unique(ctx.out, &ctx.count, ctx.max_count, "Roboto");
+    isize pinned = ctx.count;
+    if (g_font_dc) {
+        LOGFONTW lf = {0};
+        lf.lfCharSet = DEFAULT_CHARSET;
+        EnumFontFamiliesExW(g_font_dc, &lf, win_enum_font_cb, (LPARAM)&ctx, 0);
+    }
+    os_font_family_sort_range(out_families, pinned, ctx.count);
+    return ctx.count;
 }
 
 void os_font_shutdown(void) {
-    for (int i = 0; i < WIN_FONT_CACHE_SIZES; ++i) {
-        WinFontBucket *b = &g_font_buckets[i];
-        if (b->dw_primary) IDWriteFontFace_Release(b->dw_primary);
-        for (int fi = 0; fi < WIN_FALLBACK_MAX; ++fi) {
-            if (b->dw_fallbacks[fi]) IDWriteFontFace_Release(b->dw_fallbacks[fi]);
+    for (i32 s = 0; s < OS_FONT_COUNT; ++s) {
+        win_style_release_dw((OS_FontStyle)s);
+        for (i32 i = 0; i < WIN_FONT_PX_RANGE; ++i) {
+            if (g_font_table[s][i]) {
+                win_free_bucket(g_font_table[s][i]);
+                g_font_table[s][i] = 0;
+            }
         }
-        if (b->primary) DeleteObject(b->primary);
-        for (int fi = 0; fi < WIN_FALLBACK_MAX; ++fi) {
-            if (b->fallbacks[fi]) DeleteObject(b->fallbacks[fi]);
-        }
-        os_font_atlas_free(&b->atlas);
-        mem_zero(b, sizeof(*b));
     }
     if (g_dw_interop) {
         IDWriteGdiInterop_Release(g_dw_interop);
@@ -220,9 +379,10 @@ void os_font_shutdown(void) {
         }
     }
     g_priv_font_count = 0;
+    g_loaded_arimo = 0;
     g_loaded_roboto = 0;
     g_loaded_jbmono = 0;
-    g_font_mru = 0;
+    g_font_family_utf8[0] = 0;
 }
 
 static HFONT create_font_w(const wchar_t *family, i32 px, b32 bold) {
@@ -238,77 +398,100 @@ static HFONT create_font_w(const wchar_t *family, i32 px, b32 bold) {
     return CreateFontIndirectW(&lf);
 }
 
+static const wchar_t *win_primary_family_name(OS_FontStyle style) {
+    if (style == OS_FONT_MONO) {
+        return g_loaded_jbmono ? L"JetBrains Mono" : L"Consolas";
+    }
+    if (g_font_family_w[0]) {
+        return g_font_family_w;
+    }
+    return g_loaded_arimo ? L"Arimo" : L"Arial";
+}
+
+static void dw_populate_face_metrics(OS_FontStyle style) {
+    IDWriteFontFace *face = g_dw_primary[style];
+    if (!face) return;
+    OS_FaceAsciiMetrics *fm = &g_face_metrics[style];
+    mem_zero(fm, sizeof(*fm));
+
+    DWRITE_FONT_METRICS dfm = g_dw_metrics[style];
+    fm->units_per_em = (i32)dfm.designUnitsPerEm;
+    if (fm->units_per_em <= 0) return;
+
+    UINT32 cps[OS_ASCII_GLYPH_CAP];
+    UINT16 gids[OS_ASCII_GLYPH_CAP];
+    for (i32 i = 0; i < OS_ASCII_GLYPH_CAP; ++i) {
+        cps[i]  = (UINT32)(ASCII_SPACE + i);
+        gids[i] = 0;
+    }
+    if (SUCCEEDED(IDWriteFontFace_GetGlyphIndices(face, cps, OS_ASCII_GLYPH_CAP, gids))) {
+        for (i32 i = 0; i < OS_ASCII_GLYPH_CAP; ++i) {
+            DWRITE_GLYPH_METRICS dgm = {0};
+            if (gids[i] != 0 &&
+                SUCCEEDED(IDWriteFontFace_GetDesignGlyphMetrics(face, &gids[i], 1, &dgm, FALSE))) {
+                fm->adv_funits[i] = (u16)dgm.advanceWidth;
+            }
+        }
+        const void *table_data = 0;
+        UINT32 table_size = 0;
+        void *table_ctx = 0;
+        BOOL exists = FALSE;
+        if (SUCCEEDED(IDWriteFontFace_TryGetFontTable(
+                face, WIN_OPENTYPE_GPOS_TAG, &table_data, &table_size, &table_ctx, &exists)) &&
+            exists && table_data && table_size > 0) {
+            os_gpos_extract_ascii_kern_pairs(
+                (const u8 *)table_data, (isize)table_size, gids,
+                fm->kern_left, fm->kern_right, fm->kern_funits,
+                OS_FONT_KERN_PAIR_CAP, &fm->kern_count);
+            IDWriteFontFace_ReleaseFontTable(face, table_ctx);
+        }
+    }
+    fm->ready = 1;
+}
+
+static void dw_ensure_style_faces(OS_FontStyle style) {
+    if (g_dw_style_tried[style]) return;
+    g_dw_style_tried[style] = 1;
+    if (!g_dw_interop || !g_font_dc) return;
+
+    b32 bold = (style == OS_FONT_BOLD);
+    HFONT hf = create_font_w(win_primary_family_name(style), WIN_FACE_REF_PX, bold);
+    if (hf) {
+        g_dw_primary[style] = dw_face_from_hfont(hf);
+        DeleteObject(hf);
+    }
+    if (!g_dw_primary[style]) return;
+
+    IDWriteFontFace_GetMetrics(g_dw_primary[style], &g_dw_metrics[style]);
+    for (i32 fi = 0; fi < WIN_FALLBACK_MAX; ++fi) {
+        HFONT fhf = create_font_w(kWinFallbackFamilies[fi], WIN_FACE_REF_PX, bold);
+        if (fhf) {
+            g_dw_fallbacks[style][fi] = dw_face_from_hfont(fhf);
+            DeleteObject(fhf);
+        }
+    }
+    dw_populate_face_metrics(style);
+}
+
 static WinFontBucket *win_font_get_bucket(OS_FontStyle style, i32 px) {
     if (!g_font_dc) {
         g_font_dc = CreateCompatibleDC(0);
     }
     if (style >= OS_FONT_COUNT) style = OS_FONT_REGULAR;
     px = i32_clamp(WIN_FONT_PX_MIN, px, WIN_FONT_PX_MAX);
-    if (g_font_mru && g_font_mru->used && g_font_mru->style == style && g_font_mru->px == px) {
-        return g_font_mru;
-    }
-    g_font_tick++;
+    i32 idx = px - WIN_FONT_PX_MIN;
+    WinFontBucket *b = g_font_table[style][idx];
+    if (b) return b;
 
-    WinFontBucket *lru = &g_font_buckets[0];
-    for (int i = 0; i < WIN_FONT_CACHE_SIZES; ++i) {
-        WinFontBucket *b = &g_font_buckets[i];
-        if (b->used && b->style == style && b->px == px) {
-            b->last_use = g_font_tick;
-            g_font_mru = b;
-            return b;
-        }
-        if (!b->used) {
-            lru = b;
-            break;
-        }
-        if (b->last_use < lru->last_use) lru = b;
-    }
-
-    WinFontBucket *b = lru;
-    if (b->dw_primary) {
-        IDWriteFontFace_Release(b->dw_primary);
-        b->dw_primary = 0;
-    }
-    for (int fi = 0; fi < WIN_FALLBACK_MAX; ++fi) {
-        if (b->dw_fallbacks[fi]) {
-            IDWriteFontFace_Release(b->dw_fallbacks[fi]);
-            b->dw_fallbacks[fi] = 0;
-        }
-    }
-    if (b->primary) {
-        DeleteObject(b->primary);
-        b->primary = 0;
-    }
-    for (int fi = 0; fi < WIN_FALLBACK_MAX; ++fi) {
-        if (b->fallbacks[fi]) {
-            DeleteObject(b->fallbacks[fi]);
-            b->fallbacks[fi] = 0;
-        }
-    }
-    os_font_atlas_reset(&b->atlas);
+    b = (WinFontBucket *)os_mem_calloc(1, sizeof(WinFontBucket));
+    if (!b) return 0;
     b->style = style;
-    b->px = px;
-    b->used = 1;
-    b->last_use = g_font_tick;
+    b->px    = px;
+    g_font_table[style][idx] = b;
 
-    const wchar_t *primary_name = L"Segoe UI";
-    b32 bold = (style == OS_FONT_BOLD);
-    if (style == OS_FONT_MONO) {
-        primary_name = g_loaded_jbmono ? L"JetBrains Mono" : L"Consolas";
-    } else {
-        primary_name = g_loaded_roboto ? L"Roboto" : L"Segoe UI";
-    }
-
-    b->primary = create_font_w(primary_name, px, bold);
-    b->dw_primary = dw_face_from_hfont(b->primary);
-    for (int fi = 0; fi < WIN_FALLBACK_MAX; ++fi) {
-        b->fallbacks[fi] = create_font_w(kWinFallbackFamilies[fi], px, bold);
-        b->dw_fallbacks[fi] = dw_face_from_hfont(b->fallbacks[fi]);
-    }
-
-    if (b->dw_primary) {
-        DWRITE_FONT_METRICS dfm = {0};
-        IDWriteFontFace_GetMetrics(b->dw_primary, &dfm);
+    dw_ensure_style_faces(style);
+    if (g_dw_primary[style]) {
+        DWRITE_FONT_METRICS dfm = g_dw_metrics[style];
         f32 scale = (dfm.designUnitsPerEm > 0) ? ((f32)px / (f32)dfm.designUnitsPerEm) : 0.0f;
         i32 asc  = (i32)((f32)dfm.ascent * scale + 0.5f);
         i32 desc = (i32)((f32)dfm.descent * scale + 0.5f);
@@ -316,10 +499,20 @@ static WinFontBucket *win_font_get_bucket(OS_FontStyle style, i32 px) {
         if (asc <= 0) asc = (px * WIN_ASCENT_NUM) / WIN_METRIC_DEN;
         if (desc <= 0) desc = i32_max(2, px / WIN_METRIC_DEN);
         if (lh < asc + desc) lh = asc + desc + 1;
-        b->atlas.page.metrics.ascent = asc;
-        b->atlas.page.metrics.descent = desc;
+        b->atlas.page.metrics.ascent      = asc;
+        b->atlas.page.metrics.descent     = desc;
         b->atlas.page.metrics.line_height = lh;
-    } else if (g_font_dc && b->primary) {
+        os_font_atlas_apply_face_metrics(&b->atlas, &g_face_metrics[style], px);
+        return b;
+    }
+
+    b32 bold = (style == OS_FONT_BOLD);
+    b->primary = create_font_w(win_primary_family_name(style), px, bold);
+    for (i32 fi = 0; fi < WIN_FALLBACK_MAX; ++fi) {
+        b->fallbacks[fi] = create_font_w(kWinFallbackFamilies[fi], px, bold);
+    }
+
+    if (g_font_dc && b->primary) {
         HGDIOBJ old = SelectObject(g_font_dc, b->primary);
         TEXTMETRICW tm = {0};
         if (GetTextMetricsW(g_font_dc, &tm)) {
@@ -329,21 +522,20 @@ static WinFontBucket *win_font_get_bucket(OS_FontStyle style, i32 px) {
             if (asc <= 0) asc = (px * WIN_ASCENT_NUM) / WIN_METRIC_DEN;
             if (desc <= 0) desc = i32_max(2, px / WIN_METRIC_DEN);
             if (lh < asc + desc) lh = asc + desc + 1;
-            b->atlas.page.metrics.ascent = asc;
-            b->atlas.page.metrics.descent = desc;
+            b->atlas.page.metrics.ascent      = asc;
+            b->atlas.page.metrics.descent     = desc;
             b->atlas.page.metrics.line_height = lh;
         } else {
-            b->atlas.page.metrics.ascent = (px * WIN_ASCENT_NUM) / WIN_METRIC_DEN;
-            b->atlas.page.metrics.descent = px / WIN_METRIC_DEN;
+            b->atlas.page.metrics.ascent      = (px * WIN_ASCENT_NUM) / WIN_METRIC_DEN;
+            b->atlas.page.metrics.descent     = px / WIN_METRIC_DEN;
             b->atlas.page.metrics.line_height = px + WIN_FALLBACK_LEADING;
         }
         SelectObject(g_font_dc, old);
     } else {
-        b->atlas.page.metrics.ascent = (px * WIN_ASCENT_NUM) / WIN_METRIC_DEN;
-        b->atlas.page.metrics.descent = px / WIN_METRIC_DEN;
+        b->atlas.page.metrics.ascent      = (px * WIN_ASCENT_NUM) / WIN_METRIC_DEN;
+        b->atlas.page.metrics.descent     = px / WIN_METRIC_DEN;
         b->atlas.page.metrics.line_height = px + WIN_FALLBACK_LEADING;
     }
-    g_font_mru = b;
     return b;
 }
 
@@ -362,29 +554,36 @@ static b32 font_has_codepoint(HFONT hf, u32 cp, WORD *out_gid) {
 }
 
 OS_FontMetrics os_font_metrics(OS_FontStyle style, i32 px) {
-    return win_font_get_bucket(style, px)->atlas.page.metrics;
+    WinFontBucket *b = win_font_get_bucket(style, px);
+    if (!b) {
+        OS_FontMetrics m = { (px * WIN_ASCENT_NUM) / WIN_METRIC_DEN, px / WIN_METRIC_DEN, px + WIN_FALLBACK_LEADING };
+        return m;
+    }
+    return b->atlas.page.metrics;
 }
 
-static b32 dw_rasterize_glyph(WinFontBucket *b, u32 cp, OS_GlyphSlot *s) {
-    if (!g_dw_factory || !b->dw_primary) return 0;
+static b32 dw_rasterize_glyph(WinFontBucket *b, u32 cp, i32 phase, OS_GlyphSlot *s) {
+    IDWriteFontFace *primary = g_dw_primary[b->style];
+    if (!g_dw_factory || !primary) return 0;
 
-    IDWriteFontFace *face = b->dw_primary;
+    IDWriteFontFace *face = primary;
     UINT32 ucp = (UINT32)cp;
     UINT16 gid = 0;
     if (FAILED(IDWriteFontFace_GetGlyphIndices(face, &ucp, 1, &gid)) || gid == 0) {
         for (int fi = 0; fi < WIN_FALLBACK_MAX; ++fi) {
-            if (!b->dw_fallbacks[fi]) continue;
+            IDWriteFontFace *fb = g_dw_fallbacks[b->style][fi];
+            if (!fb) continue;
             UINT16 fgid = 0;
-            if (SUCCEEDED(IDWriteFontFace_GetGlyphIndices(b->dw_fallbacks[fi], &ucp, 1, &fgid)) && fgid != 0) {
-                face = b->dw_fallbacks[fi];
+            if (SUCCEEDED(IDWriteFontFace_GetGlyphIndices(fb, &ucp, 1, &fgid)) && fgid != 0) {
+                face = fb;
                 gid = fgid;
                 break;
             }
         }
         if (gid == 0 && cp != '?') {
             UINT32 qcp = '?';
-            IDWriteFontFace_GetGlyphIndices(b->dw_primary, &qcp, 1, &gid);
-            face = b->dw_primary;
+            IDWriteFontFace_GetGlyphIndices(primary, &qcp, 1, &gid);
+            face = primary;
         }
     }
 
@@ -395,9 +594,12 @@ static b32 dw_rasterize_glyph(WinFontBucket *b, u32 cp, OS_GlyphSlot *s) {
     if (dfm.designUnitsPerEm > 0 && SUCCEEDED(IDWriteFontFace_GetDesignGlyphMetrics(face, &gid, 1, &dgm, FALSE))) {
         adv_f = (f32)dgm.advanceWidth * (f32)b->px / (f32)dfm.designUnitsPerEm;
     }
-    i32 adv = (i32)(adv_f + 0.5f);
+    i32 adv_26_6 = (i32)(adv_f * (f32)OS_FONT_ADV_UNIT + 0.5f);
+    if (adv_26_6 < 1) adv_26_6 = 1;
+    i32 adv = (adv_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
     if (adv < 1) adv = 1;
-    s->advance = (i16)adv;
+    s->adv_26_6 = (i16)adv_26_6;
+    s->advance  = (i16)adv;
 
     DWRITE_GLYPH_OFFSET off = { 0.0f, 0.0f };
     DWRITE_GLYPH_RUN run = {0};
@@ -408,11 +610,13 @@ static b32 dw_rasterize_glyph(WinFontBucket *b, u32 cp, OS_GlyphSlot *s) {
     run.glyphAdvances = &adv_f;
     run.glyphOffsets = &off;
 
+    static const FLOAT kSubpxPhaseStep = 0.25f;
+    FLOAT origin_x = (FLOAT)(phase & OS_FONT_PHASE_MASK) * kSubpxPhaseStep;
     IDWriteGlyphRunAnalysis *gra = 0;
     if (FAILED(IDWriteFactory_CreateGlyphRunAnalysis(
             g_dw_factory, &run, 1.0f, 0,
             DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL,
-            0.0f, 0.0f, &gra)) || !gra) {
+            origin_x, 0.0f, &gra)) || !gra) {
         return 1;
     }
 
@@ -423,27 +627,41 @@ static b32 dw_rasterize_glyph(WinFontBucket *b, u32 cp, OS_GlyphSlot *s) {
         if (bw > 0 && bh > 0 && bw <= WIN_GLYPH_DIM_MAX && bh <= WIN_GLYPH_DIM_MAX) {
             u32 px_cnt = (u32)(bw * bh);
             u32 raw_sz = px_cnt * WIN_DW_SUBPX_CH;
-            u8 *tmp = (u8 *)os_mem_alloc(raw_sz);
-            if (tmp) {
-                if (SUCCEEDED(IDWriteGlyphRunAnalysis_CreateAlphaTexture(
-                        gra, DWRITE_TEXTURE_CLEARTYPE_3x1, &r, tmp, raw_sz))) {
-                    u8 *dst = os_font_atlas_alloc_glyph(&b->atlas, px_cnt);
-                    if (dst) {
-                        for (u32 i = 0; i < px_cnt; ++i) {
-                            u32 sum = (u32)tmp[i * WIN_DW_SUBPX_CH] +
-                                      (u32)tmp[i * WIN_DW_SUBPX_CH + 1u] +
-                                      (u32)tmp[i * WIN_DW_SUBPX_CH + 2u];
-                            u8 a8 = (u8)((sum + 1u) / WIN_DW_SUBPX_CH);
-                            dst[i] = os_font_gamma_078(a8);
-                        }
-                        s->alpha = dst;
-                        s->w = (i16)bw;
-                        s->h = (i16)bh;
-                        s->left = (i16)r.left;
-                        s->top = (i16)(-r.top);
-                    }
+            OS_FontRenderMode eff = os_font_effective_render_mode();
+            b32 use_subpx = (eff == OS_FONT_RENDER_RGB || eff == OS_FONT_RENDER_BGR);
+            if (use_subpx) {
+                u8 *dst = os_font_atlas_alloc_glyph(&b->atlas, raw_sz);
+                if (dst && SUCCEEDED(IDWriteGlyphRunAnalysis_CreateAlphaTexture(
+                        gra, DWRITE_TEXTURE_CLEARTYPE_3x1, &r, dst, raw_sz))) {
+                    s->alpha  = dst;
+                    s->w      = (i16)bw;
+                    s->h      = (i16)bh;
+                    s->left   = (i16)r.left;
+                    s->top    = (i16)(-r.top);
+                    s->format = (eff == OS_FONT_RENDER_BGR) ? OS_GLYPH_SUBPX_BGR : OS_GLYPH_SUBPX_RGB;
                 }
-                os_mem_free(tmp);
+            } else {
+                u8 *tmp = (u8 *)os_mem_alloc(raw_sz);
+                if (tmp) {
+                    if (SUCCEEDED(IDWriteGlyphRunAnalysis_CreateAlphaTexture(
+                            gra, DWRITE_TEXTURE_CLEARTYPE_3x1, &r, tmp, raw_sz))) {
+                        u8 *dst = os_font_atlas_alloc_glyph(&b->atlas, px_cnt);
+                        if (dst) {
+                            for (u32 i = 0; i < px_cnt; ++i) {
+                                u32 base = i * WIN_DW_SUBPX_CH;
+                                u32 sum = (u32)tmp[base] + (u32)tmp[base + 1u] + (u32)tmp[base + 2u];
+                                dst[i] = (u8)((sum + 1u) / WIN_DW_SUBPX_CH);
+                            }
+                            s->alpha  = dst;
+                            s->w      = (i16)bw;
+                            s->h      = (i16)bh;
+                            s->left   = (i16)r.left;
+                            s->top    = (i16)(-r.top);
+                            s->format = OS_GLYPH_GRAY;
+                        }
+                    }
+                    os_mem_free(tmp);
+                }
             }
         }
     }
@@ -451,31 +669,21 @@ static b32 dw_rasterize_glyph(WinFontBucket *b, u32 cp, OS_GlyphSlot *s) {
     return 1;
 }
 
-OS_Glyph os_font_glyph(OS_FontStyle style, i32 px, u32 cp) {
-    WinFontBucket *b = win_font_get_bucket(style, px);
-    b32 hit = 0;
-    OS_GlyphSlot *s = os_font_atlas_lookup(&b->atlas, cp, &hit);
-    if (!s) {
-        OS_Glyph fallback = { 0, 0, 0, 0, 0, px / 2 };
-        return fallback;
-    }
-    if (hit) {
-        OS_Glyph g = { s->alpha, s->w, s->h, s->left, s->top, s->advance };
-        return g;
-    }
-
+static void win_rasterize_glyph(WinFontBucket *b, u32 cp, i32 phase, OS_GlyphSlot *s) {
     s->codepoint = cp;
-    s->valid = 1;
-    s->alpha = 0;
-    s->w = 0;
-    s->h = 0;
-    s->left = 0;
-    s->top = 0;
-    s->advance = (i16)(px / 2);
+    s->phase     = (u8)(phase & OS_FONT_PHASE_MASK);
+    s->valid     = 1;
+    s->alpha     = 0;
+    s->w         = 0;
+    s->h         = 0;
+    s->left      = 0;
+    s->top       = 0;
+    s->advance   = (i16)(b->px / 2);
+    s->adv_26_6  = (i16)((b->px / 2) << OS_FONT_ADV_SHIFT);
+    s->format    = OS_GLYPH_GRAY;
 
-    if (dw_rasterize_glyph(b, cp, s)) {
-        OS_Glyph g = { s->alpha, s->w, s->h, s->left, s->top, s->advance };
-        return g;
+    if (dw_rasterize_glyph(b, cp, phase, s)) {
+        return;
     }
 
     if (g_font_dc && b->primary) {
@@ -506,9 +714,10 @@ OS_Glyph os_font_glyph(OS_FontStyle style, i32 px, u32 cp) {
         if (sz != GDI_ERROR) {
             i32 adv = (i32)gm.gmCellIncX;
             if (adv <= 0 && gm.gmBlackBoxX > 0) adv = (i32)gm.gmBlackBoxX + 1;
-            s->advance = (i16)adv;
-            s->left = (i16)gm.gmptGlyphOrigin.x;
-            s->top  = (i16)gm.gmptGlyphOrigin.y;
+            s->advance  = (i16)adv;
+            s->adv_26_6 = (i16)(adv << OS_FONT_ADV_SHIFT);
+            s->left     = (i16)gm.gmptGlyphOrigin.x;
+            s->top      = (i16)gm.gmptGlyphOrigin.y;
             i32 bw = (i32)gm.gmBlackBoxX;
             i32 bh = (i32)gm.gmBlackBoxY;
             if (sz > 0 && bw > 0 && bh > 0 && bw <= WIN_GLYPH_DIM_MAX && bh <= WIN_GLYPH_DIM_MAX) {
@@ -524,17 +733,17 @@ OS_Glyph os_font_glyph(OS_FontStyle style, i32 px, u32 cp) {
                                 for (i32 r = 0; r < bh; ++r) {
                                     const u8 *src = tmp + (usize)r * (usize)stride;
                                     for (i32 c = 0; c < bw; ++c) {
-                                        // GGO_GRAY8_BITMAP outputs 0..64 -> scale cleanly to 0..255 + gamma LUT
+                                        /* GGO_GRAY8_BITMAP outputs 0..64 -> scale linearly to 0..255 */
                                         u32 v = src[c];
-                                        u8 a8 = (v >= WIN_GRAY8_MAX)
+                                        dst[r * bw + c] = (v >= WIN_GRAY8_MAX)
                                             ? RGBA_MAX
                                             : (u8)((v * RGBA_MAX + WIN_GRAY8_HALF) / WIN_GRAY8_MAX);
-                                        dst[r * bw + c] = os_font_gamma_078(a8);
                                     }
                                 }
-                                s->alpha = dst;
-                                s->w = (i16)bw;
-                                s->h = (i16)bh;
+                                s->alpha  = dst;
+                                s->w      = (i16)bw;
+                                s->h      = (i16)bh;
+                                s->format = OS_GLYPH_GRAY;
                             }
                         }
                     }
@@ -542,21 +751,122 @@ OS_Glyph os_font_glyph(OS_FontStyle style, i32 px, u32 cp) {
                 }
             }
         } else {
-            // Whitespace / empty glyph: query advance via GetCharABCWidthsI
+            /* Whitespace / empty glyph: query advance via GetCharABCWidthsI */
             ABC abc = {0};
             if (GetCharABCWidthsI(g_font_dc, gid, 1, 0, &abc)) {
-                s->advance = (i16)i32_max(1, abc.abcA + (i32)abc.abcB + abc.abcC);
+                i32 adv = i32_max(1, abc.abcA + (i32)abc.abcB + abc.abcC);
+                s->advance  = (i16)adv;
+                s->adv_26_6 = (i16)(adv << OS_FONT_ADV_SHIFT);
             }
         }
         SelectObject(g_font_dc, old);
     }
-    OS_Glyph g = { s->alpha, s->w, s->h, s->left, s->top, s->advance };
-    return g;
+}
+
+OS_Glyph os_font_glyph_subpx(OS_FontStyle style, i32 px, u32 cp, i32 phase) {
+    WinFontBucket *b = win_font_get_bucket(style, px);
+    if (!b) {
+        OS_Glyph fallback = { 0, 0, 0, 0, 0, px / 2, (px / 2) << OS_FONT_ADV_SHIFT, OS_GLYPH_GRAY };
+        return fallback;
+    }
+    u8 ph = (u8)(phase & OS_FONT_PHASE_MASK);
+    if (cp >= ASCII_SPACE && cp <= OS_FONT_ASCII_LAST) {
+        u32 idx = cp - ASCII_SPACE;
+        if (b->atlas.page.ascii_subpx_ready[ph][idx]) {
+            return b->atlas.page.ascii_subpx[ph][idx];
+        }
+        OS_GlyphSlot slot = {0};
+        win_rasterize_glyph(b, cp, (i32)ph, &slot);
+        OS_Glyph g = os_font_slot_to_glyph(&slot);
+        os_font_atlas_store_ascii_glyph(&b->atlas, cp, ph, g);
+        return g;
+    }
+    b32 hit = 0;
+    OS_GlyphSlot *s = os_font_atlas_lookup(&b->atlas, cp, ph, &hit);
+    if (!s) {
+        OS_Glyph fallback = { 0, 0, 0, 0, 0, px / 2, (px / 2) << OS_FONT_ADV_SHIFT, OS_GLYPH_GRAY };
+        return fallback;
+    }
+    if (hit) {
+        return os_font_slot_to_glyph(s);
+    }
+    win_rasterize_glyph(b, cp, (i32)ph, s);
+    return os_font_slot_to_glyph(s);
+}
+
+OS_Glyph os_font_glyph(OS_FontStyle style, i32 px, u32 cp) {
+    return os_font_glyph_subpx(style, px, cp, 0);
+}
+
+static void win_ensure_kern_table(WinFontBucket *b) {
+    if (!b || b->atlas.kern_ready) return;
+    if (g_face_metrics[b->style].ready) {
+        os_font_atlas_apply_face_metrics(&b->atlas, &g_face_metrics[b->style], b->px);
+        return;
+    }
+    b->atlas.kern_ready = 1;
+    mem_zero(b->atlas.page.ascii_kern_26_6, sizeof(b->atlas.page.ascii_kern_26_6));
+
+    if (g_font_dc && b->primary) {
+        HGDIOBJ old = SelectObject(g_font_dc, b->primary);
+        DWORD n_pairs = GetKerningPairsW(g_font_dc, 0, 0);
+        if (n_pairs > 0) {
+            KERNINGPAIR *pairs = (KERNINGPAIR *)os_mem_alloc((usize)n_pairs * sizeof(KERNINGPAIR));
+            if (pairs) {
+                DWORD got = GetKerningPairsW(g_font_dc, n_pairs, pairs);
+                for (DWORD i = 0; i < got; ++i) {
+                    u32 c1 = (u32)pairs[i].wFirst;
+                    u32 c2 = (u32)pairs[i].wSecond;
+                    if (c1 >= ASCII_SPACE && c1 <= OS_FONT_ASCII_LAST &&
+                        c2 >= ASCII_SPACE && c2 <= OS_FONT_ASCII_LAST) {
+                        b->atlas.page.ascii_kern_26_6[c1 - ASCII_SPACE][c2 - ASCII_SPACE] =
+                            (i16)(pairs[i].iKernAmount << OS_FONT_ADV_SHIFT);
+                    }
+                }
+                os_mem_free(pairs);
+            }
+        }
+        SelectObject(g_font_dc, old);
+    }
+}
+
+i32 os_font_kerning_26_6(OS_FontStyle style, i32 px, u32 prev_cp, u32 next_cp) {
+    if (prev_cp < ASCII_SPACE || prev_cp > OS_FONT_ASCII_LAST ||
+        next_cp < ASCII_SPACE || next_cp > OS_FONT_ASCII_LAST) {
+        return 0;
+    }
+    WinFontBucket *b = win_font_get_bucket(style, px);
+    if (!b) return 0;
+    win_ensure_kern_table(b);
+    return (i32)b->atlas.page.ascii_kern_26_6[prev_cp - ASCII_SPACE][next_cp - ASCII_SPACE];
 }
 
 const OS_FontPage *os_font_page(OS_FontStyle style, i32 px) {
     WinFontBucket *b = win_font_get_bucket(style, px);
-    return os_font_atlas_ensure_page(&b->atlas, b->style, b->px);
+    return b ? &b->atlas.page : 0;
+}
+
+b32 os_font_prewarm_step(OS_FontStyle style, i32 px, i32 max_glyphs) {
+    WinFontBucket *b = win_font_get_bucket(style, px);
+    if (!b) return 0;
+    return os_font_atlas_prewarm_step(&b->atlas, style, px, max_glyphs);
+}
+
+isize os_font_atlas_stats(OS_FontAtlasStat *out, isize cap) {
+    isize count = 0;
+    for (u32 s = 0; s < OS_FONT_COUNT; ++s) {
+        for (i32 i = 0; i < WIN_FONT_PX_RANGE; ++i) {
+            WinFontBucket *b = g_font_table[s][i];
+            if (!b) continue;
+            if (out && count < cap) {
+                u64 bcap = 0, bused = 0;
+                os_font_atlas_mem_stats(&b->atlas, (u64)sizeof(*b), &bcap, &bused);
+                out[count] = (OS_FontAtlasStat){ b->style, b->px, bcap, bused };
+            }
+            count++;
+        }
+    }
+    return count;
 }
 
 i32 os_text_width(OS_FontStyle style, i32 px, Str text) {

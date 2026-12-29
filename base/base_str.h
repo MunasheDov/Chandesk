@@ -226,24 +226,38 @@ static inline isize str_find(Str hay, Str needle) {
     return -1;
 }
 
-static inline b32 str_contains_nocase(Str hay, Str needle) {
-    if (needle.len == 0) return 1;
-    if (needle.len > hay.len) return 0;
+static inline isize str_find_nocase_from(Str hay, Str needle, isize start) {
+    if (needle.len <= 0) return (start >= 0 && start <= hay.len) ? start : -1;
+    if (start < 0) start = 0;
+    if (start + needle.len > hay.len) return -1;
     isize last = hay.len - needle.len;
     u8 first = ascii_lower(needle.data[0]);
-    for (isize i = 0; i <= last; ++i) {
+    for (isize i = start; i <= last; ++i) {
         if (ascii_lower(hay.data[i]) == first) {
-            b32 ok = 1;
-            for (isize j = 1; j < needle.len; ++j) {
-                if (ascii_lower(hay.data[i + j]) != ascii_lower(needle.data[j])) {
-                    ok = 0;
-                    break;
-                }
-            }
-            if (ok) return 1;
+            isize j = 1;
+            while (j < needle.len && ascii_lower(hay.data[i + j]) == ascii_lower(needle.data[j])) ++j;
+            if (j == needle.len) return i;
         }
     }
-    return 0;
+    return -1;
+}
+
+static inline b32 str_contains_nocase(Str hay, Str needle) {
+    if (needle.len == 0) return 1;
+    return str_find_nocase_from(hay, needle, 0) >= 0;
+}
+
+static inline i32 str_count_nocase(Str hay, Str needle) {
+    if (needle.len <= 0 || needle.len > hay.len) return 0;
+    i32 cnt = 0;
+    isize pos = 0;
+    while (pos <= hay.len - needle.len) {
+        isize found = str_find_nocase_from(hay, needle, pos);
+        if (found < 0) break;
+        cnt++;
+        pos = found + needle.len;
+    }
+    return cnt;
 }
 
 static inline Str str_trim(Str s) {

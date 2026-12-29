@@ -4,7 +4,8 @@
  */
 
 #include "base/base_prof.h"
-#include "app/chan_internal.h"
+#include "app/chan_find.h"
+#include "app/chan_ram_treemap.h"
 
 enum {
     POP_PAD_MIN         = 2,
@@ -80,7 +81,6 @@ static const f32 POP_SET_W_DP       = 270.0f;
 static const f32 POP_THEME_W_DP     = 126.0f;
 static const f32 POP_SORT_W_DP      = 150.0f;
 static const f32 POP_CTX_W_DP       = 168.0f;
-static const f32 POP_UPD_W_DP       = 360.0f;
 static const f32 POP_UPD_BTN_W_DP   = 112.0f;
 static const f32 POP_SHADOW_DP      = 2.0f;
 static const f32 POP_SPD_SNAP       = 20.0f;
@@ -103,12 +103,12 @@ static const f64 POP_MS_PER_SEC     = 1000.0;
 static const f32 POP_FIND_ANIM_RATE = 18.0f;
 static const f32 POP_FIND_EPS       = 0.005f;
 static const f32 POP_FIND_W_DP      = 320.0f;
-static const f32 POP_FIND_H_DP      = 34.0f;
-static const f32 POP_FIND_PAD_DP    = 10.0f;
+static const f32 POP_FIND_H_DP      = 28.0f;
+static const f32 POP_FIND_PAD_DP    = 8.0f;
 enum {
-    POP_FIND_MIN_W      = 220,
-    POP_FIND_MIN_H      = 28,
-    POP_FIND_MIN_PAD    = 6,
+    POP_FIND_MIN_W      = 200,
+    POP_FIND_MIN_H      = 22,
+    POP_FIND_MIN_PAD    = 4,
 };
 
 typedef i32 CtxAct;
@@ -149,6 +149,7 @@ static const Board *find_top_matching_board(const AppState *app) {
 }
 
 #include "app/chan_settings_pop.h"
+#include "app/chan_updater_pop.h"
 
 void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
     AppState *app = ui->app;
@@ -165,20 +166,11 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
 
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
     i32 f13 = ui_font_px(z, app->tw.font_ui_md);
-    i32 f14 = ui_font_px(z, app->tw.font_ui_lg);
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
 
     i32 pop_pad_s  = ui_sc(z, POP_PAD_DP, POP_PAD_MIN);
     i32 th_row_h   = ui_sc(z, POP_TH_ROW_DP, POP_ROW_MIN_H);
     i32 sort_row_h = ui_sc(z, POP_SORT_ROW_DP, POP_ROW_MIN_H);
-
-    /* Scaled metrics shared by POP_UPDATER */
-    i32 set_pad_x   = ui_sc(z, POP_SET_PAD_X_DP, POP_SET_PAD_X_MIN);
-    i32 set_pad_y   = ui_sc(z, POP_SET_PAD_Y_DP, POP_SET_PAD_Y_MIN);
-    i32 set_hdr_s   = ui_sc(z, POP_SET_HDR_DP, POP_SET_HDR_MIN);
-    i32 set_spd_s   = ui_sc(z, POP_SET_SPD_DP, POP_SET_SPD_MIN);
-    i32 set_btn_h   = ui_sc(z, POP_SET_BTN_H_DP, POP_SET_BTN_MIN_H);
-    i32 set_div_s   = ui_sc(z, POP_SET_DIV_DP, POP_SET_DIV_MIN);
     i32 set_total_h = settings_popover_calc_h(app, tab, cur_entry, z);
 
     Rect bounds = rect_make(0, 0, c->w, c->h);
@@ -218,14 +210,7 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
         i32 ph = ctx_items * sort_row_h + pop_pad_s * 2;
         pop_rect = rect_clamp_in(rect_make(app->ctx_menu.x, app->ctx_menu.y, pw, ph), bounds, POP_CLAMP_MARGIN);
     } else if (app->popover == POP_UPDATER) {
-        b32 has_notes = (app->updater.notes[0] != 0);
-        i32 upd_total_h = set_pad_y + set_hdr_s + set_spd_s + (has_notes ? set_spd_s : 0) +
-                          set_div_s * 2 + set_spd_s + set_btn_h + set_div_s + set_btn_h + set_pad_y;
-        i32 pw = i32_min(ui_sc(z, POP_UPD_W_DP, POP_UPD_MIN_W), i32_max(POP_UPD_MIN_W, c->w - POP_EDGE_PAD));
-        i32 ph = i32_min(upd_total_h, i32_max(POP_BOARDS_MIN_CL, c->h - ca->status_h - POP_EDGE_PAD));
-        i32 px = c->w - pw - POP_CLAMP_MARGIN;
-        i32 py = c->h - ca->status_h - ph - POP_UPD_BOT_GAP;
-        pop_rect = rect_clamp_in(rect_make(px, py, pw, ph), bounds, POP_CLAMP_MARGIN);
+        pop_rect = updater_popover_calc_rect(app, c->w, c->h, ca->status_h, z);
     }
 
     b32 click_in_popover = rect_contains(pop_rect, inp->mouse_x, inp->mouse_y);
@@ -299,19 +284,21 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
         i32 sbox_h = ui_sc(z, POP_SEARCH_H_DP, POP_SEARCH_MIN_H);
         i32 list_gap = ui_sc(z, POP_LIST_GAP_DP, POP_SEARCH_GAP_MIN);
         i32 sb_w = ui_sc(z, POP_SB_W_DP, POP_SB_MIN_W);
-        i32 px = pop_rect.x + bpad;
-        i32 py = pop_rect.y + bpad;
-        i32 pw = pop_rect.w - bpad * 2;
-        if (ui_textbox(&puf, rect_make(px, py, pw, sbox_h), &app->board_search_box, STR("Search boards…"),
+        Rect inner = rect_pad(pop_rect, bpad);
+        Rect sbox_r = rect_cut_top(&inner, sbox_h);
+        if (ui_textbox(&puf, sbox_r, &app->board_search_box, STR("Search boards…"),
                        app->focus == FOCUS_BOARD_SEARCH)) {
             ca->textbox_clicked = 1;
             app->focus = FOCUS_BOARD_SEARCH;
             *ui->f.needs_redraw = 1;
         }
 
-        i32 list_y = py + sbox_h + list_gap;
-        Rect list_r = rect_make(px, list_y, i32_max(POP_LIST_MIN_SZ, pw - sb_w - 2), i32_max(POP_LIST_MIN_SZ, pop_rect.y + pop_rect.h - bpad - list_y));
-        Rect list_sb = rect_make(list_r.x + list_r.w + 2, list_r.y, sb_w, list_r.h);
+        (void)rect_cut_top(&inner, list_gap);
+        Rect list_sb = rect_cut_right(&inner, sb_w);
+        (void)rect_cut_right(&inner, 2);
+        Rect list_r = rect_make(inner.x, inner.y, i32_max(POP_LIST_MIN_SZ, inner.w),
+                                i32_max(POP_LIST_MIN_SZ, inner.h));
+        list_sb = rect_make(list_r.x + list_r.w + 2, list_r.y, sb_w, list_r.h);
 
         Str q = str_trim(textbox_str(&app->board_search_box));
         i32 max_tier = q.len > 0 ? 2 : 0;
@@ -478,72 +465,7 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
             *ui->f.needs_redraw = 1;
         }
     } else if (app->popover == POP_UPDATER) {
-        canvas_push_clip(c, rect_make(pop_rect.x + 1, pop_rect.y + 1, i32_max(0, pop_rect.w - 2), i32_max(0, pop_rect.h - 2)));
-        i32 px = pop_rect.x + set_pad_x;
-        i32 py = pop_rect.y + set_pad_y;
-        i32 pw = pop_rect.w - set_pad_x * 2;
-        Str title = str_fmt(&app->frame, "ChanDesk v%s", CHAN_VERSION_STR);
-        draw_text(c, OS_FONT_BOLD, f14, px, py, title, th->subject);
-        py += set_hdr_s;
-
-        Str st_txt = STR("Idle");
-        Color st_col = th->muted_text;
-        switch (app->updater.stage) {
-            case UPD_STAGE_CHECKING:      st_txt = STR("Checking…"); break;
-            case UPD_STAGE_UP_TO_DATE:    st_txt = STR("Up to date"); st_col = th->greentext; break;
-            case UPD_STAGE_AVAILABLE:
-                st_txt = str_fmt(&app->frame, "v%s available (%lld KB)", app->updater.available_version,
-                                 (i64)(app->updater.expected_size / POP_BYTES_PER_KB));
-                st_col = th->greentext;
-                break;
-            case UPD_STAGE_DOWNLOADING:   st_txt = STR("Downloading…"); break;
-            case UPD_STAGE_READY_RESTART: st_txt = STR("Ready — Restart to apply"); st_col = th->greentext; break;
-            case UPD_STAGE_ERROR:
-                st_txt = app->updater.error[0] ? str_from_cstr(app->updater.error) : STR("Update error");
-                st_col = th->quotelink;
-                break;
-            default: break;
-        }
-        b32 st_bold = (app->updater.stage == UPD_STAGE_AVAILABLE || app->updater.stage == UPD_STAGE_READY_RESTART);
-        draw_text(c, st_bold ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, px, py, st_txt, st_col);
-        py += set_spd_s;
-        if (app->updater.notes[0]) {
-            draw_text(c, OS_FONT_REGULAR, f12, px, py, str_from_cstr(app->updater.notes), th->muted_text);
-            py += set_spd_s;
-        }
-        draw_rect_fill(c, rect_make(px, py + set_div_s, pw, 1), th->bar_border);
-        py += set_div_s * 2;
-        draw_text(c, OS_FONT_REGULAR, f12, px, py, STR("Update URL, manifest, or directory:"), th->muted_text);
-        py += set_spd_s;
-        if (ui_textbox(&puf, rect_make(px, py, pw, set_btn_h), &app->updater_url_box,
-                       STR("https://…/manifest.ini or /path/to/dir"),
-                       app->focus == FOCUS_UPDATER_URL)) {
-            ca->textbox_clicked = 1;
-            app->focus = FOCUS_UPDATER_URL;
-            *ui->f.needs_redraw = 1;
-        }
-        py += set_btn_h + set_div_s;
-        i32 btn_w = ui_sc(z, POP_UPD_BTN_W_DP, POP_UPD_BTN_MIN_W);
-        b32 busy = (app->updater.stage == UPD_STAGE_CHECKING || app->updater.stage == UPD_STAGE_DOWNLOADING);
-        if (ui_button(&puf, rect_make(px, py, btn_w, set_btn_h), STR("Check Now"), f12, !busy, 0, 0, 0).clicked) {
-            const char *ref = app->update_url[0] ? app->update_url : CHAN_DEFAULT_UPDATE_URL;
-            chan_updater_check_async(ref, CHAN_VERSION_STR);
-            *ui->f.needs_redraw = 1;
-        }
-        i32 ax = px + btn_w + set_div_s;
-        if (app->updater.stage == UPD_STAGE_AVAILABLE) {
-            if (ui_button(&puf, rect_make(ax, py, pw - (ax - px), set_btn_h), STR("Download & Stage"), f12, 1, 0, 1, 0).clicked) {
-                chan_updater_download_async(app->updater.download_url, app->updater.expected_sha256,
-                                            app->updater.available_version, app->updater.expected_size);
-                *ui->f.needs_redraw = 1;
-            }
-        } else if (app->updater.stage == UPD_STAGE_READY_RESTART) {
-            if (ui_button(&puf, rect_make(ax, py, pw - (ax - px), set_btn_h), STR("Restart Now"), f12, 1, 0, 1, 0).clicked) {
-                app_save_config(app);
-                os_self_replace_and_restart(app->updater.staged_path);
-            }
-        }
-        canvas_pop_clip(c);
+        draw_updater_popover(ui, &puf, ca, pop_rect);
     }
 }
 
@@ -584,6 +506,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     f32 dt = (app->last_time_sec > 0.0) ? f32_clamp(POP_DT_MIN, (f32)(now_sec - app->last_time_sec), POP_DT_MAX) : POP_DT_DEFAULT;
     app->last_time_sec = now_sec;
     arena_reset(&app->frame);
+    if (c) c->img_cache = &app->img_scale_cache;
 
     b32 needs_redraw = 0;
     OS_Cursor cursor = OS_CURSOR_ARROW;
@@ -629,8 +552,14 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     b32 autoscroll_swallow = chan_tick_autoscroll(app, tab, inp, &needs_redraw);
 
     /* 2. Global Back/Forward buttons, Ctrl+Wheel Zoom & Hover-Media Volume Scroll */
-    if (!autoscroll_swallow && inp->btn_pressed[OS_MBTN_BACK]) app_go_back(app);
-    if (!autoscroll_swallow && inp->btn_pressed[OS_MBTN_FWD])  app_go_forward(app);
+    b32 over_ram_tm = 0;
+    if (app->ram_treemap_open && app->popover == POP_NONE && c) {
+        i32 st_h = ui_sc(app->zoom, app->tw.status_bar_h, POP_STATUS_MIN_H);
+        Rect rtr = ram_treemap_panel_rect(app, c->w, c->h, st_h);
+        over_ram_tm = rect_contains(rtr, inp->mouse_x, inp->mouse_y);
+    }
+    if (!autoscroll_swallow && !over_ram_tm && inp->btn_pressed[OS_MBTN_BACK]) app_go_back(app);
+    if (!autoscroll_swallow && !over_ram_tm && inp->btn_pressed[OS_MBTN_FWD])  app_go_forward(app);
 
     b32 scroll_consumed = 0;
     if (f32_abs(inp->scroll_y) > POP_EPS_TINY) {
@@ -650,6 +579,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     if ((app->focus == FOCUS_BOARD_SEARCH && app->popover != POP_BOARDS) ||
         (app->focus == FOCUS_UPDATER_URL && app->popover != POP_UPDATER) ||
         (app->focus == FOCUS_QUICK_BOARDS && app->popover != POP_SETTINGS) ||
+        (app->focus == FOCUS_FONT_SEARCH && (app->popover != POP_SETTINGS || app->settings_sub_open != SETTINGS_SUB_FONT)) ||
         ((app->focus == FOCUS_JUMP || app->focus == FOCUS_FILTER) && app->popover != POP_NONE)) {
         b32 was_jump = (app->focus == FOCUS_JUMP);
         app->focus = FOCUS_NONE;
@@ -662,33 +592,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
             textbox_handle_input(&app->jump_box, inp, &app->frame, &submit);
             if (submit) app_handle_jump_submit(app);
         } else if (app->focus == FOCUS_FILTER && tab) {
-            if (textbox_handle_input(&tab->filter_box, inp, &app->frame, &submit)) {
-                Str fq = str_trim(textbox_str(&tab->filter_box));
-                if (fq.len > 0) {
-                    if (!tab->has_filter_saved_scroll) {
-                        tab->has_filter_saved_scroll = 1;
-                        tab->filter_saved_scroll_y = tab->scroll.target_y;
-                    }
-                    tab->scroll.cur_y = 0.0f;
-                    tab->scroll.target_y = 0.0f;
-                } else if (tab->has_filter_saved_scroll) {
-                    tab->scroll.cur_y = tab->filter_saved_scroll_y;
-                    tab->scroll.target_y = tab->filter_saved_scroll_y;
-                    tab->has_filter_saved_scroll = 0;
-                } else {
-                    tab->scroll.cur_y = 0.0f;
-                    tab->scroll.target_y = 0.0f;
-                }
-                tab->layout_gen++;
-            }
-            if (submit) {
-                tab->has_filter_saved_scroll = 0;
-                if (str_trim(textbox_str(&tab->filter_box)).len == 0) {
-                    app->find_open = 0;
-                }
-                app->focus = FOCUS_NONE;
-                needs_redraw = 1;
-            }
+            chan_handle_filter_box_input(app, tab, cur_entry, inp, &needs_redraw);
         } else if (app->focus == FOCUS_BOARD_SEARCH) {
             if (textbox_handle_input(&app->board_search_box, inp, &app->frame, &submit)) {
                 mem_zero(&app->board_pop_scroll, sizeof(app->board_pop_scroll));
@@ -724,6 +628,8 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
                 app->focus = FOCUS_NONE;
                 needs_redraw = 1;
             }
+        } else if (app->focus == FOCUS_FONT_SEARCH) {
+            settings_handle_font_search_input(app, inp, &needs_redraw);
         }
     }
 
@@ -737,13 +643,9 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
 
         if (k == OS_KEY_ESCAPE) {
             if (app->settings_sub_open != SETTINGS_SUB_NONE) {
-                if (app->preview_kind == PREVIEW_THEME) {
-                    app->theme_id = app->preview_orig_theme;
-                } else if (app->preview_kind == PREVIEW_SORT && tab) {
-                    tab->sort_mode = app->preview_orig_sort;
-                }
-                app->preview_kind = PREVIEW_NONE;
+                settings_revert_preview(app, tab, 0);
                 app->settings_sub_open = SETTINGS_SUB_NONE;
+                if (app->focus == FOCUS_FONT_SEARCH) app->focus = FOCUS_NONE;
                 needs_redraw = 1;
                 continue;
             }
@@ -754,13 +656,20 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
             if (was_jump) app_sync_address_bar(app);
             if (was_filter) {
                 if (tab) {
+                    b32 in_th = (cur_entry && cur_entry->kind == VIEW_THREAD);
                     textbox_clear(&tab->filter_box);
-                    if (tab->has_filter_saved_scroll) {
-                        tab->scroll.cur_y = tab->filter_saved_scroll_y;
-                        tab->scroll.target_y = tab->filter_saved_scroll_y;
-                        tab->has_filter_saved_scroll = 0;
+                    tab->find_match_idx = 0;
+                    tab->find_match_count = 0;
+                    tab->pending_find_action = FIND_ACT_NONE;
+                    if (!in_th) {
+                        if (tab->has_filter_saved_scroll) {
+                            tab->scroll.cur_y = tab->filter_saved_scroll_y;
+                            tab->scroll.target_y = tab->filter_saved_scroll_y;
+                            tab->has_filter_saved_scroll = 0;
+                        }
+                        tab->layout_gen++;
+                        app_sync_address_bar(app);
                     }
-                    tab->layout_gen++;
                 }
                 app->find_open = 0;
             }
@@ -866,8 +775,12 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     ca.tabs_h   = ui_sc(ui.f.scale, app->tw.tab_bar_h, POP_TAB_MIN_H);
     ca.tool_h   = 0;
     ca.status_h = ui_sc(ui.f.scale, app->tw.status_bar_h, POP_STATUS_MIN_H);
-    ca.content_y = ca.top_h + ca.tabs_h;
-    ca.content_h = i32_max(POP_CONTENT_MIN_H, c->h - ca.content_y - ca.status_h);
+    Rect screen = rect_make(0, 0, c->w, c->h);
+    (void)rect_cut_top(&screen, ca.tabs_h);
+    (void)rect_cut_top(&screen, ca.top_h);
+    (void)rect_cut_bottom(&screen, ca.status_h);
+    ca.content_y = screen.y;
+    ca.content_h = i32_max(POP_CONTENT_MIN_H, screen.h);
 
     /* Animate floating find bar */
     f32 find_target = app->find_open ? 1.0f : 0.0f;
@@ -890,8 +803,13 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     PROF_END();
 
     i32 scroll_bar_w = ui_sc(ui.f.scale, app->tw.sbar_w, POP_SBAR_MIN_W);
-    Rect viewport = rect_make(0, ca.content_y, i32_max(POP_VIEWPORT_MIN_W, c->w - scroll_bar_w), ca.content_h);
-    Rect sbar_rect = rect_make(viewport.w, ca.content_y, scroll_bar_w, ca.content_h);
+    Rect content_area = rect_make(0, ca.content_y, c->w, ca.content_h);
+    Rect sbar_rect = rect_cut_right(&content_area, scroll_bar_w);
+    Rect viewport = content_area;
+    if (viewport.w < POP_VIEWPORT_MIN_W) {
+        viewport.w = POP_VIEWPORT_MIN_W;
+        sbar_rect.x = viewport.w;
+    }
 
     if (app->find_anim > POP_FIND_EPS || app->find_open) {
         i32 fw = i32_min(ui_sc(ui.f.scale, POP_FIND_W_DP, POP_FIND_MIN_W),
@@ -899,22 +817,30 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         i32 fh = ui_sc(ui.f.scale, POP_FIND_H_DP, POP_FIND_MIN_H);
         i32 fpad = ui_sc(ui.f.scale, POP_FIND_PAD_DP, POP_FIND_MIN_PAD);
         i32 fx = viewport.x + viewport.w - fw - fpad;
-        i32 fy = viewport.y + (i32)((f32)(fpad + fh) * app->find_anim) - fh;
+        i32 fy = viewport.y - fh + (i32)((f32)fh * app->find_anim + 0.5f);
         ca.find_rect = rect_make(fx, fy, fw, fh);
         ca.hit_find_overlay = rect_contains(ca.find_rect, inp->mouse_x, inp->mouse_y);
     }
 
-    b32 thread_self_clears = (tab && cur_entry && cur_entry->kind == VIEW_THREAD &&
-                              tab->has_thread && tab->thread.post_count > 0);
-    if (!thread_self_clears) {
+    if (app->ram_treemap_open) {
+        ca.ram_tm_rect = ram_treemap_panel_rect(app, c->w, c->h, ca.status_h);
+        ca.hit_ram_treemap = rect_contains(ca.ram_tm_rect, inp->mouse_x, inp->mouse_y);
+        if (ca.hit_ram_treemap) ca.scroll_consumed = 1;
+    }
+
+    b32 view_self_clears = (tab && cur_entry &&
+                            ((cur_entry->kind == VIEW_THREAD && tab->has_thread && tab->thread.post_count > 0) ||
+                             (cur_entry->kind == VIEW_CATALOG && app_find_catalog(app, cur_entry->board) != 0)));
+    if (!view_self_clears) {
         PROF_BEGIN("canvas_clear");
-        b32 has_sbar = (tab && cur_entry && cur_entry->kind == VIEW_CATALOG);
-        draw_rect_fill(c, rect_make(0, ca.content_y, has_sbar ? viewport.w : c->w, ca.content_h), ui.th->page_bg);
+        draw_rect_fill(c, rect_make(0, ca.content_y, c->w, ca.content_h), ui.th->page_bg);
         PROF_END();
+    } else if (sbar_rect.w > 0 && sbar_rect.h > 0) {
+        draw_rect_fill(c, sbar_rect, ui.th->page_bg);
     }
 
     ChanUi view_ui = ui;
-    if (ca.hit_find_overlay) view_ui.f.allow_input = 0;
+    if (ca.hit_find_overlay || ca.hit_ram_treemap) view_ui.f.allow_input = 0;
 
     if (tab && cur_entry && cur_entry->kind == VIEW_CATALOG) {
         PROF_BEGIN("draw_catalog_view");
@@ -946,6 +872,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
 
     PROF_BEGIN("draw_status_and_popovers");
     draw_status_bar(&ui, &ca);
+    draw_ram_treemap_panel(&ui, &ca);
     draw_popovers(&ui, tab, &ca);
     PROF_END();
 
@@ -956,7 +883,9 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
             app->selection.click_count = 0;
             needs_redraw = 1;
         }
-        if (!ca.textbox_clicked && !ca.clicked_chrome_toggle && app->focus != FOCUS_NONE) {
+        if (!ca.textbox_clicked && !ca.clicked_chrome_toggle &&
+            !(ca.hit_find_overlay && app->focus == FOCUS_FILTER && app->find_open) &&
+            app->focus != FOCUS_NONE) {
             b32 was_jump = (app->focus == FOCUS_JUMP);
             app->focus = FOCUS_NONE;
             if (was_jump && !ca.opened_ctx) app_sync_address_bar(app);
@@ -970,8 +899,8 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     }
 
     /* 6. Floating hover overlays */
-    if (app->popover == POP_NONE) {
-        if (app->hover_quote.active) draw_quote_hovercard(app, tab, c, inp, now_sec, &needs_redraw);
+    if (app->popover == POP_NONE && !ca.hit_ram_treemap) {
+        if (app->hover_quote.active) draw_quote_hovercard(app, tab, c, viewport, inp, now_sec, &needs_redraw);
         if (app->hover_media.active) draw_hover_media_overlay(app, c, now_sec, &needs_redraw);
         draw_hover_tooltip(&ui);
     }

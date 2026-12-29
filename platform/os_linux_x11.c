@@ -110,6 +110,8 @@ static struct {
     OS_WindowPlacement normal_geom;
     f32                refresh_hz;
     f64             last_hz_query_t;
+    f64             last_present_mono;
+    f64             vsync_next_mono;
 
     X11ClipMode     clip_mode;
     Time            last_event_time;
@@ -310,19 +312,34 @@ u32 *os_window_pixels(i32 *out_w, i32 *out_h) {
     i32 idx = g_win.fb[1].ximg ? g_win.fb_cur : 0;
     X11FrameBuf *b = &g_win.fb[idx];
     if (b->using_shm && b->in_flight) {
+        PROF_BEGIN("x11_shm_wait");
         g_x11.sync(g_win.dpy, False);
         g_win.fb[0].in_flight = 0;
         g_win.fb[1].in_flight = 0;
+        PROF_END();
     }
     g_win.fb_pixels = b->pixels;
     return b->pixels;
 }
 
+u64 os_window_fb_bytes(i32 *out_buf_count, i32 *out_w, i32 *out_h) {
+    i32 n = (g_win.fb[0].ximg ? 1 : 0) + (g_win.fb[1].ximg ? 1 : 0);
+    if (out_buf_count) *out_buf_count = n;
+    if (out_w) *out_w = g_win.fb_w;
+    if (out_h) *out_h = g_win.fb_h;
+    if (n <= 0 || g_win.fb_w <= 0 || g_win.fb_h <= 0) return 0;
+    return (u64)n * (u64)g_win.fb_w * (u64)g_win.fb_h * (u64)sizeof(u32);
+}
+
 void os_window_present(void) {
     if (!g_win.dpy) return;
+    PROF_BEGIN("x11_present");
     i32 idx = g_win.fb[1].ximg ? g_win.fb_cur : 0;
     X11FrameBuf *b = &g_win.fb[idx];
-    if (!b->ximg) return;
+    if (!b->ximg) {
+        PROF_END();
+        return;
+    }
 
     Drawable target = g_win.use_dbe ? g_win.dbe_back : g_win.win;
     if (b->using_shm) {
@@ -343,7 +360,9 @@ void os_window_present(void) {
         g_x11.flush(g_win.dpy);
     }
     g_win.fb_last_presented = idx;
+    g_win.last_present_mono = x11_mono_sec();
     if (g_win.fb[1].ximg) g_win.fb_cur = 1 - idx;
+    PROF_END();
 }
 
 static void x11_set_wm_class(const char *title) {
@@ -449,8 +468,10 @@ void os_window_set_initial_placement(const OS_WindowPlacement *placement) {
 
 b32 os_window_get_placement(OS_WindowPlacement *out) {
     if (!out || !g_win.dpy || !g_win.win) return 0;
-    x11_sync_wm_state();
-    x11_capture_normal_geom();
+    if (!g_win.normal_geom.has_pos) {
+        x11_sync_wm_state();
+        x11_capture_normal_geom();
+    }
     *out = g_win.normal_geom;
     out->maximized = g_win.maximized ? 1 : 0;
     return (out->w > 0 && out->h > 0) ? 1 : 0;
@@ -768,7 +789,8 @@ f32 os_window_refresh_hz(void) {
 }
 
 b32 os_window_wait_vsync(void) {
-    return 0;
+    if (!g_win.dpy) return 0;
+    return x11_wait_vsync_pace(os_window_refresh_hz(), g_win.last_present_mono, &g_win.vsync_next_mono);
 }
 
 void os_window_poll(OS_Input *inp) {

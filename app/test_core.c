@@ -137,6 +137,9 @@ static i32 g_tests_failed = 0;
 #include "app/test_base.h"
 #include "app/test_state.h"
 #include "app/test_extra.h"
+#include "app/test_board_ui.h"
+#include "app/test_ram_treemap.h"
+#include "app/test_updater.h"
 
 static void test_comment_html_parser(void) {
     Arena a = arena_create(KB(128));
@@ -425,7 +428,7 @@ static void test_sort_dropdown_and_hovercard(void) {
     CHECK(nr_settings == 1);
     i32 sp_x = i32_clamp(6, settings_btn_x + nav_w - 270, i32_max(6, W - 270 - 6));
     CHECK(fb[(nav_bot + 2) * W + sp_x + 10] == border_px);            /* top border of Settings popover */
-    CHECK(fb[(nav_bot + 2 + 363 - 1) * W + sp_x + 10] == border_px);  /* bottom border of Settings popover */
+    CHECK(fb[(nav_bot + 2 + 436 - 1) * W + sp_x + 10] == border_px);  /* bottom border of Settings popover */
 
     /* Verify whole-UI scale at 150% zoom (chrome bars + Settings popover all scale proportionally!) */
     app->zoom = 1.5f;
@@ -491,7 +494,7 @@ static void test_sort_dropdown_and_hovercard(void) {
         app->hover_quote.anchor_x = W - 40;
         app->hover_quote.anchor_y = 350;
         b32 rd = 0;
-        draw_quote_hovercard(app, &app->tabs[0], &canvas, &inp, 1.1, &rd);
+        draw_quote_hovercard(app, &app->tabs[0], &canvas, rect_make(0, 0, W, H), &inp, 1.1, &rd);
         i32 bpx_cnt = 0;
         for (i32 i = 0; i < W * H; ++i) {
             if (fb[i] == 0xFF111111u) bpx_cnt++;
@@ -946,6 +949,12 @@ static i32 run_all_tests(void) {
     test_large_image_bounds_and_fit();
     test_embed_evict_owner_layout_gen();
     test_settings_quick_boards_and_find_overlay();
+    test_font_rendering_and_screen_detection();
+    test_ram_treemap();
+    test_updater_changelog();
+    test_hovercard_mouse_tracking_and_offsets();
+    test_rect_cut_primitives();
+    test_main_bar_home_sort_and_classic_view();
     os_scratch_release();
     test_log(0, "Core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

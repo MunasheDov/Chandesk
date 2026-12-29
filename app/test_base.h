@@ -305,7 +305,7 @@ static void test_address_bar_and_link_copying(void) {
 
     /* First click on address bar focuses & selects all */
     i32 nav_y = (i32)app->tw.tab_bar_h + 16;
-    inp.mouse_x = 120;
+    inp.mouse_x = 150;
     inp.mouse_y = nav_y;
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
@@ -365,7 +365,7 @@ static void test_address_bar_and_link_copying(void) {
     cstr_copy_cstr(g_last_clip_text, (isize)sizeof(g_last_clip_text), "boards.4chan.org/tv/thread/777");
     inp.btn_down[OS_MBTN_LEFT] = 0;
     inp.btn_pressed[OS_MBTN_LEFT] = 0;
-    inp.mouse_x = 120;
+    inp.mouse_x = 150;
     inp.mouse_y = nav_y;
     inp.btn_down[OS_MBTN_RIGHT] = 1;
     inp.btn_pressed[OS_MBTN_RIGHT] = 1;
@@ -402,17 +402,27 @@ static void test_address_bar_and_link_copying(void) {
     CHECK(str_eq(str_from_cstr(app->ctx_menu.link_url), STR("https://example.org/foo")));
     CHECK(!app->ctx_menu.can_open_new_tab);
 
-    /* 4. Post filter remembers scroll position on cancel (clear+click-off or Escape) and commits on Enter */
+    /* 4. In-thread Ctrl+F behaves like conventional websearch: no post filtering, per-occurrence
+     *    matching, highlights matched strings, excludes "Anonymous" names, and connects flush to top chrome */
     app->popover = POP_NONE;
+    app->scroll_smooth = 0;
     inp.btn_pressed[OS_MBTN_RIGHT] = 0;
     BrowserTab *ftab = app_cur_tab(app);
     Arena *ta = &ftab->thread.arena;
     *ta = arena_create(KB(64));
     StrBuf jb = sb_from_buf(arena_push_raw(ta, char, KB(16)), KB(16));
-    sb_cstr(&jb, "{\"posts\":[{\"no\":777,\"resto\":0,\"time\":1000,\"com\":\"op post\"}");
+    sb_cstr(&jb, "{\"posts\":[{\"no\":777,\"resto\":0,\"time\":1000,\"name\":\"Anonymous\",\"sub\":\"OP subj\",\"com\":\"op needle one and needle two\"}");
     for (i32 pi = 1; pi <= 25; ++pi) {
-        sb_fmt(&jb, ",{\"no\":%d,\"resto\":777,\"time\":%d,\"com\":\"reply line %d %s\"}",
-               777 + pi, 1000 + pi, pi, (pi == 3) ? "needle_match" : "filler text block");
+        if (pi == 3) {
+            sb_fmt(&jb, ",{\"no\":%d,\"resto\":777,\"time\":%d,\"name\":\"AnonHero\",\"com\":\"reply line %d needle_match\"}",
+                   777 + pi, 1000 + pi, pi);
+        } else if (pi == 20) {
+            sb_fmt(&jb, ",{\"no\":%d,\"resto\":777,\"time\":%d,\"name\":\"Anonymous\",\"com\":\"far reply needle_tail\"}",
+                   777 + pi, 1000 + pi);
+        } else {
+            sb_fmt(&jb, ",{\"no\":%d,\"resto\":777,\"time\":%d,\"name\":\"Anonymous\",\"com\":\"reply line %d filler text block\"}",
+                   777 + pi, 1000 + pi, pi);
+        }
     }
     sb_cstr(&jb, "]}");
     CHECK(boundary_parse_thread_json(&ftab->thread, STR("tv"), 777, str_make(jb.buf, jb.len)));
@@ -428,75 +438,98 @@ static void test_address_bar_and_link_copying(void) {
     app_update_and_render(app, &inp, &canvas, 2.05);
     CHECK(f32_abs(ftab->scroll.cur_y - 420.0f) < 1.0f);
 
-    /* Ctrl+F, type "needle" (never press Enter) -> jumps to 0 while remembering 420 */
+    /* Ctrl+F + type "needle": all 26 posts stay visible (NOT filtered), 4 occurrences total */
     inp.keys[0] = (OS_KeyEvent){ OS_KEY_F, OS_MOD_CTRL };
     inp.key_count = 1;
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 2.1);
     inp.key_count = 0;
-    CHECK(app->focus == FOCUS_FILTER);
+    CHECK(app->focus == FOCUS_FILTER && app->find_open == 1);
 
     mem_copy(inp.text_utf8, "needle", 6);
     inp.text_len = 6;
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 2.15);
     inp.text_len = 0;
-    CHECK(ftab->has_filter_saved_scroll && f32_abs(ftab->filter_saved_scroll_y - 420.0f) < 1.0f);
-    CHECK(ftab->scroll.cur_y < 1.0f);
+    CHECK(ftab->find_match_count == 4);
+    for (isize pi = 0; pi < ftab->thread.post_count; ++pi) {
+        CHECK(ftab->post_heights[pi] > 0);
+    }
+    /* Scrolled to y=420: nearest match at/below viewport is match #3 (post 20), NOT y=0 */
+    CHECK(ftab->find_match_idx == 3);
+    CHECK(ftab->scroll.cur_y > 420.0f);
 
-    /* Clear filter box (Ctrl+A + Backspace) and click off -> restores scroll to 420! */
-    inp.keys[0] = (OS_KeyEvent){ OS_KEY_A, OS_MOD_CTRL };
-    inp.keys[1] = (OS_KeyEvent){ OS_KEY_BACKSPACE, 0 };
-    inp.key_count = 2;
-    canvas_init(&canvas, fb, W, H);
-    app_update_and_render(app, &inp, &canvas, 2.2);
-    inp.key_count = 0;
-    inp.mouse_x = 400;
-    inp.mouse_y = 300;
-    inp.btn_down[OS_MBTN_LEFT] = 1;
-    inp.btn_pressed[OS_MBTN_LEFT] = 1;
-    canvas_init(&canvas, fb, W, H);
-    app_update_and_render(app, &inp, &canvas, 2.25);
-    inp.btn_down[OS_MBTN_LEFT] = 0;
-    inp.btn_pressed[OS_MBTN_LEFT] = 0;
-    CHECK(app->focus == FOCUS_NONE && !ftab->has_filter_saved_scroll);
-    CHECK(f32_abs(ftab->scroll.cur_y - 420.0f) < 1.0f);
-
-    /* Escape while filtering without Enter also clears filter & restores 420 */
-    inp.keys[0] = (OS_KeyEvent){ OS_KEY_F, OS_MOD_CTRL };
-    inp.key_count = 1;
-    canvas_init(&canvas, fb, W, H);
-    app_update_and_render(app, &inp, &canvas, 2.3);
-    inp.key_count = 0;
-    mem_copy(inp.text_utf8, "needle", 6);
-    inp.text_len = 6;
-    canvas_init(&canvas, fb, W, H);
-    app_update_and_render(app, &inp, &canvas, 2.35);
-    inp.text_len = 0;
-    CHECK(ftab->scroll.cur_y < 1.0f);
-    inp.keys[0] = (OS_KeyEvent){ OS_KEY_ESCAPE, 0 };
-    inp.key_count = 1;
-    canvas_init(&canvas, fb, W, H);
-    app_update_and_render(app, &inp, &canvas, 2.4);
-    inp.key_count = 0;
-    CHECK(app->focus == FOCUS_NONE && ftab->filter_box.len == 0);
-    CHECK(f32_abs(ftab->scroll.cur_y - 420.0f) < 1.0f);
-
-    /* Pressing Enter commits filter so clearing later stays at 0 */
-    inp.keys[0] = (OS_KeyEvent){ OS_KEY_F, OS_MOD_CTRL };
-    inp.key_count = 1;
-    canvas_init(&canvas, fb, W, H);
-    app_update_and_render(app, &inp, &canvas, 2.45);
-    inp.key_count = 0;
-    mem_copy(inp.text_utf8, "needle", 6);
-    inp.text_len = 6;
+    /* Enter wraps forward to match 0 (OP) while staying focused in find bar; Shift+Enter wraps back to 3 */
     inp.keys[0] = (OS_KeyEvent){ OS_KEY_RETURN, 0 };
     inp.key_count = 1;
     canvas_init(&canvas, fb, W, H);
-    app_update_and_render(app, &inp, &canvas, 2.5);
-    inp.text_len = 0;
+    app_update_and_render(app, &inp, &canvas, 2.2);
     inp.key_count = 0;
-    CHECK(app->focus == FOCUS_NONE && !ftab->has_filter_saved_scroll);
+    CHECK(app->focus == FOCUS_FILTER && app->find_open == 1);
+    CHECK(ftab->find_match_idx == 0);
+    CHECK(ftab->scroll.cur_y < 50.0f);
+
+    /* Let find widget finish animating open and verify it connects flush to top chrome (seam erased) */
+    for (i32 ai = 0; ai < 25; ++ai) {
+        canvas_init(&canvas, fb, W, H);
+        app_update_and_render(app, &inp, &canvas, 2.21 + (f64)ai * 0.03);
+    }
+    CHECK(app->find_anim == 1.0f);
+    const ThemePalette *cur_th = app_theme(app);
+    i32 top_seam_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h - 1;
+    i32 sbar_w = (i32)app->tw.sbar_w;
+    i32 find_x = (W - sbar_w) - 320 - 8;
+    CHECK(fb[(usize)top_seam_y * (usize)W + (usize)(find_x + 40)] == color_pack_xrgb(cur_th->bar_bg));
+    CHECK(fb[(usize)top_seam_y * (usize)W + (usize)find_x] == color_pack_xrgb(cur_th->bar_border));
+
+    /* Verify highlighted pixels (active orange + passive yellow) are actually rendered in the viewport */
+    u32 px_cur = color_pack_xrgb(cur_th->find_cur_bg);
+    u32 px_hl  = color_pack_xrgb(cur_th->find_hl_bg);
+    i32 cnt_cur = 0, cnt_hl = 0;
+    for (i32 yy = top_seam_y + 1; yy < H - (i32)app->tw.status_bar_h; ++yy) {
+        for (i32 xx = 0; xx < W - sbar_w; ++xx) {
+            u32 px = fb[(usize)yy * (usize)W + (usize)xx];
+            if (px == px_cur) cnt_cur++;
+            else if (px == px_hl) cnt_hl++;
+        }
+    }
+    CHECK(cnt_cur > 10 && cnt_hl > 10);
+
+    /* Shift+Enter moves backward to match 3 */
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_RETURN, OS_MOD_SHIFT };
+    inp.key_count = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 3.0);
+    inp.key_count = 0;
+    CHECK(ftab->find_match_idx == 3 && app->focus == FOCUS_FILTER);
+
+    /* Poster names: "Anonymous" is excluded, while custom name "AnonHero" IS included */
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_A, OS_MOD_CTRL };
+    inp.key_count = 1;
+    mem_copy(inp.text_utf8, "anon", 4);
+    inp.text_len = 4;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 3.05);
+    inp.key_count = 0;
+    inp.text_len = 0;
+    /* Note: Ctrl+A happens after text_utf8 in textbox_handle_input; replace cleanly via clear + type */
+    textbox_clear(&ftab->filter_box);
+    mem_copy(inp.text_utf8, "anon", 4);
+    inp.text_len = 4;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 3.10);
+    inp.text_len = 0;
+    CHECK(ftab->find_match_count == 1); /* Only post 3's custom name "AnonHero", none of the 25 "Anonymous" posts! */
+
+    /* Escape closes find bar & clears highlights without yanking scroll back to 420 */
+    f32 scroll_before_esc = ftab->scroll.cur_y;
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_ESCAPE, 0 };
+    inp.key_count = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 3.15);
+    inp.key_count = 0;
+    CHECK(app->focus == FOCUS_NONE && app->find_open == 0 && ftab->filter_box.len == 0);
+    CHECK(f32_abs(ftab->scroll.cur_y - scroll_before_esc) < 1.0f);
 
     os_mem_free(fb);
     app_shutdown(app);

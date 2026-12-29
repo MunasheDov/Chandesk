@@ -64,40 +64,60 @@ CommentLayout layout_comment_tokens(Arena *a, const AppState *app, const Post *p
             isize seg_start = pos;
             isize seg_end = pos;
             i32 seg_w = 0;
+            i32 seg_w_26_6 = 0;
+            u32 prev_cp = 0;
             isize last_space_end = -1;
             i32 last_space_w = 0;
+            i32 last_space_w_26_6 = 0;
 
             const u8 *cur = tok->text.data + pos;
             const u8 *end = tok->text.data + tok->text.len;
             while (cur < end) {
                 u8 b0 = *cur;
                 u32 cp = 0;
-                i32 adv = 0;
+                i32 adv_26_6 = 0;
+                i32 kern_26_6 = 0;
                 if (pg && b0 >= (u8)COMMENT_ASCII_FIRST && b0 < (u8)COMMENT_ASCII_END) {
                     cp = b0;
-                    adv = (i32)pg->ascii_adv[b0 - (u8)COMMENT_ASCII_FIRST];
+                    i32 idx = (i32)b0 - COMMENT_ASCII_FIRST;
+                    adv_26_6 = (i32)pg->ascii_adv_26_6[idx];
+                    if (prev_cp >= (u32)COMMENT_ASCII_FIRST && prev_cp < (u32)COMMENT_ASCII_END) {
+                        kern_26_6 = (i32)pg->ascii_kern_26_6[(i32)prev_cp - COMMENT_ASCII_FIRST][idx];
+                    }
                     cur++;
                 } else {
                     cp = utf8_next(&cur, end);
-                    adv = (cp == '\n' || cp == '\r') ? 0
-                            : (cp == '\t') ? tab_w
-                                           : os_font_glyph(st, px, cp).advance;
+                    if (cp == '\n' || cp == '\r') {
+                        adv_26_6 = 0;
+                    } else if (cp == '\t') {
+                        adv_26_6 = tab_w << OS_FONT_ADV_SHIFT;
+                    } else {
+                        adv_26_6 = os_font_glyph(st, px, cp).adv_26_6;
+                        if (prev_cp) kern_26_6 = os_font_kerning_26_6(st, px, prev_cp, cp);
+                    }
                 }
-                if (pen_x + seg_w + adv > max_w && (pen_x > 0 || seg_end > seg_start)) {
+                i32 next_w_26_6 = seg_w_26_6 + kern_26_6 + adv_26_6;
+                i32 next_w = (next_w_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+                if (pen_x + next_w > max_w && (pen_x > 0 || seg_end > seg_start)) {
                     if (last_space_end > seg_start) {
                         seg_end = last_space_end;
                         seg_w   = last_space_w;
+                        seg_w_26_6 = last_space_w_26_6;
                     } else if (pen_x > 0) {
                         seg_end = seg_start;
                         seg_w   = 0;
+                        seg_w_26_6 = 0;
                     }
                     break;
                 }
-                seg_w += adv;
+                seg_w_26_6 = next_w_26_6;
+                seg_w = next_w;
+                prev_cp = cp;
                 seg_end = (isize)(cur - tok->text.data);
                 if (cp == ' ' || cp == '/' || cp == '-' || cp == '_') {
                     last_space_end = seg_end;
                     last_space_w = seg_w;
+                    last_space_w_26_6 = seg_w_26_6;
                 }
             }
 
@@ -463,9 +483,10 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
     ui.f.cursor = ctx->out_cursor;
     ui.f.needs_redraw = ctx->out_needs_redraw;
 
-    i32 f13 = ui_font_px(z, app->tw.font_ui_md);
-    i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 f11 = ui_font_px(z, app->tw.font_ui_xs);
+    f32 fs = app_font_scale(app);
+    i32 f13 = ui_font_px(z * fs, app->tw.font_ui_md);
+    i32 f12 = ui_font_px(z * fs, app->tw.font_ui_sm);
+    i32 f11 = ui_font_px(z * fs, app->tw.font_ui_xs);
     OS_FontMetrics fm13 = os_font_metrics(OS_FONT_REGULAR, f13);
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
     OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);

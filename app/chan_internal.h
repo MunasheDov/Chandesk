@@ -12,6 +12,8 @@ typedef struct {
     UiFrame             f;
     const ThemePalette *th;
     f64                 now_sec;
+    b32                 has_dirty_strip;
+    Rect                dirty_strip;
 } ChanUi;
 
 typedef struct {
@@ -19,10 +21,14 @@ typedef struct {
     Rect settings_btn;
     Rect boards_btn;
     Rect sort_btn;
+    Rect view_btn;
+    Rect home_btn;
     Rect find_rect;
+    Rect ram_tm_rect;
     b32  clicked_chrome_toggle;
     b32  textbox_clicked;
     b32  hit_find_overlay;
+    b32  hit_ram_treemap;
     b32  hit_quote;
     b32  hit_media;
     b32  hit_tooltip;
@@ -88,6 +94,13 @@ typedef struct {
     b32            *out_media_found;
     i32            *out_media_rel_y;
     i32            *out_media_h;
+    Str             find_query;
+    i32             find_post_match_cnt;
+    i32             find_local_active;
+    i32             find_local_target;
+    b32            *out_find_found;
+    i32            *out_find_rel_y;
+    i32            *out_find_h;
 } PostRenderCtx;
 
 typedef struct {
@@ -99,6 +112,12 @@ typedef struct {
 void app_mark_session_dirty(AppState *app, f64 delay_sec);
 b32  app_load_config(AppState *app);
 b32  app_reload_config_if_changed(AppState *app, f64 now_sec);
+void app_ensure_font_families(AppState *app);
+void app_apply_font_family_live(AppState *app, const char *family_name);
+void app_set_font_family(AppState *app, const char *family_name);
+void app_set_font_size(AppState *app, i32 px);
+void app_apply_font_render_live(AppState *app, OS_FontRenderMode mode);
+void app_set_font_render_mode(AppState *app, OS_FontRenderMode mode);
 
 /* ---- app/chan_nav.c ---- */
 void app_set_status(AppState *app, const char *fmt, ...) BASE_PRINTF(2, 3);
@@ -219,6 +238,7 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
 void draw_find_overlay(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, ChromeAnchors *ca,
                        Rect viewport);
 void draw_status_bar(ChanUi *ui, ChromeAnchors *ca);
+void ram_treemap_shutdown(AppState *app);
 
 /* ---- Shared Post, Comment & Embed Layout Constants ---- */
 enum {
@@ -306,11 +326,11 @@ enum {
     POST_HDR_MAX_SEGS        = 16,
     POST_HDR_ID_EXTRA_W      = 8,
     POST_TEXT_PX_MIN         = 9,
-    POST_TEXT_PX_MAX         = 36,
+    POST_TEXT_PX_MAX         = 44,
     POST_FILE_PX_MIN         = 8,
-    POST_FILE_PX_MAX         = 30,
+    POST_FILE_PX_MAX         = 38,
     POST_BL_PX_MIN           = 8,
-    POST_BL_PX_MAX           = 32,
+    POST_BL_PX_MAX           = 38,
     POST_PAD_V_MIN           = 4,
     POST_PAD_H_MIN           = 7,
     POST_BQ_L_PREV_MIN       = 14,
@@ -356,14 +376,10 @@ enum {
     POST_COM_BOUNDS_PAD_H    = 4,
     POST_EXP_MSG_PAD_MIN     = 6,
 
-    HOVER_MARGIN             = 10,
     HOVER_MIN_W              = 300,
-    HOVER_SPACE_ABOVE_OFF    = 16,
-    HOVER_SPACE_BELOW_OFF    = 20,
-    HOVER_AX_OFF             = 24,
-    HOVER_SIDE_MAX_MIN       = 540,
-    HOVER_SIDE_PCT           = 46,
-    HOVER_PCT_DEN            = 100,
+    HOVER_OFFSET_X_MIN       = 22,
+    HOVER_OFFSET_Y_MIN       = 60,
+    HOVER_FLIP_MARGIN_MIN    = 200,
     HOVER_MIN_H              = 40,
     HOVER_SHADOW_OFF         = 2,
     HOVER_SHADOW_A           = 55,
@@ -441,6 +457,9 @@ static const f32 kPostBadgePadH         = 3.0f;
 static const f32 kPostExpMsgPad         = 12.0f;
 static const f32 kHoverQuoteMaxW        = 880.0f;
 static const f32 kHoverQuoteZoomCap     = 1.35f;
+static const f32 kHoverOffsetX          = 45.0f;
+static const f32 kHoverOffsetY          = 120.0f;
+static const f32 kHoverFlipMargin       = 400.0f;
 static const f32 kHoverNfPadW           = 24.0f;
 static const f32 kHoverNfPadH           = 18.0f;
 static const f32 kHoverNfTextX          = 12.0f;

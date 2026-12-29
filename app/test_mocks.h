@@ -20,8 +20,58 @@ static i32 g_mock_vsync_calls = 0;
 static b32 g_mock_has_hw_vsync = 0;
 static i64 g_mock_unix_time = 1700000000;
 
+static char g_mock_font_family[OS_FONT_NAME_CAP] = "Arimo";
+static i32  g_mock_font_set_calls = 0;
+static OS_FontRenderMode g_mock_font_render_mode = OS_FONT_RENDER_AUTO;
+static i32  g_mock_font_render_calls = 0;
+static OS_ScreenFontInfo g_mock_screen_info = {
+    OS_FONT_RENDER_RGB, OS_SCREEN_REASON_DEFAULT, 96, 0, 0
+};
+
+b32 os_font_set_family(const char *family_name) {
+    const char *t = (family_name && family_name[0]) ? family_name : "Arimo";
+    cstr_copy_cstr(g_mock_font_family, (isize)sizeof(g_mock_font_family), t);
+    g_mock_font_set_calls++;
+    return 1;
+}
+void os_font_set_render_mode(OS_FontRenderMode mode) {
+    g_mock_font_render_mode = mode;
+    g_mock_font_render_calls++;
+}
+OS_FontRenderMode os_font_get_render_mode(void) { return g_mock_font_render_mode; }
+OS_FontRenderMode os_font_effective_render_mode(void) {
+    return g_mock_font_render_mode == OS_FONT_RENDER_AUTO
+        ? g_mock_screen_info.detected_mode
+        : g_mock_font_render_mode;
+}
+OS_ScreenFontInfo os_font_screen_info(void) { return g_mock_screen_info; }
+void os_font_refresh_screen_info(void) {}
+isize os_font_list_families(OS_FontFamily *out_families, isize max_families) {
+    static const char *const kMockFonts[] = { "Arimo", "Roboto", "DejaVu Sans", "Liberation Sans", "Noto Sans" };
+    isize n = isize_min((isize)countof(kMockFonts), max_families);
+    for (isize i = 0; i < n; ++i) {
+        cstr_copy_cstr(out_families[i].name, (isize)OS_FONT_NAME_CAP, kMockFonts[i]);
+    }
+    return n;
+}
 OS_FontMetrics os_font_metrics(OS_FontStyle st, i32 px) { return (OS_FontMetrics){ (px * 4) / 5, px / 5, px + 3 }; }
-OS_Glyph os_font_glyph(OS_FontStyle st, i32 px, u32 cp) { return (OS_Glyph){ 0, 0, 0, 0, 0, i32_max(5, px / 2) }; }
+OS_Glyph os_font_glyph(OS_FontStyle st, i32 px, u32 cp) {
+    (void)st;
+    (void)cp;
+    i32 adv = i32_max(5, px / 2);
+    return (OS_Glyph){ 0, 0, 0, 0, 0, adv, adv << OS_FONT_ADV_SHIFT, OS_GLYPH_GRAY };
+}
+OS_Glyph os_font_glyph_subpx(OS_FontStyle st, i32 px, u32 cp, i32 phase) {
+    (void)phase;
+    return os_font_glyph(st, px, cp);
+}
+i32 os_font_kerning_26_6(OS_FontStyle st, i32 px, u32 prev_cp, u32 cur_cp) {
+    (void)st;
+    (void)px;
+    (void)prev_cp;
+    (void)cur_cp;
+    return 0;
+}
 const OS_FontPage *os_font_page(OS_FontStyle st, i32 px) {
     (void)st;
     (void)px;
@@ -43,7 +93,37 @@ b32  os_window_wait_vsync(void) {
     return 1;
 }
 i64  os_unix_time_sec(void) { return g_mock_unix_time; }
-f64  os_rss_mb(void) { return 0.0; }
+static OS_MemInfo g_mock_mem_info = {0};
+static u64 g_mock_fb_bytes = 0;
+static i32 g_mock_fb_count = 0;
+static i32 g_mock_fb_w = 0;
+static i32 g_mock_fb_h = 0;
+static OS_FontAtlasStat g_mock_font_stats[8];
+static isize g_mock_font_stat_count = 0;
+static u64 g_mock_video_ram_bytes = 0;
+static i32 g_mock_video_ram_count = 0;
+
+f64  os_rss_mb(void) { return (f64)g_mock_mem_info.rss_bytes / (1024.0 * 1024.0); }
+b32  os_mem_info(OS_MemInfo *out) {
+    if (!out || g_mock_mem_info.rss_bytes == 0) return 0;
+    *out = g_mock_mem_info;
+    return 1;
+}
+u64  os_window_fb_bytes(i32 *out_buf_count, i32 *out_w, i32 *out_h) {
+    if (out_buf_count) *out_buf_count = g_mock_fb_count;
+    if (out_w) *out_w = g_mock_fb_w;
+    if (out_h) *out_h = g_mock_fb_h;
+    return g_mock_fb_bytes;
+}
+isize os_font_atlas_stats(OS_FontAtlasStat *out, isize cap) {
+    isize n = isize_min(g_mock_font_stat_count, cap);
+    if (out && n > 0) mem_copy(out, g_mock_font_stats, (usize)n * sizeof(OS_FontAtlasStat));
+    return g_mock_font_stat_count;
+}
+u64  os_video_ram_bytes(i32 *out_active_count) {
+    if (out_active_count) *out_active_count = g_mock_video_ram_count;
+    return g_mock_video_ram_bytes;
+}
 void os_mem_trim(void) {}
 f32  os_detect_scroll_multiplier(void) { return 1.0f; }
 f32  os_detect_dpi_scale(void) { return g_mock_dpi_scale; }
@@ -217,8 +297,21 @@ void chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_id
     (void)max_media_idle_sec;
     (void)max_thumb_idle_sec;
 }
+static ChanImgRamItem g_mock_img_ram[16];
+static isize g_mock_img_ram_count = 0;
+static u64 g_mock_img_retired_bytes = 0;
+
 void chan_image_flush_retired(void) {}
-void chan_image_clear_ram_cache(void) {}
+void chan_image_clear_ram_cache(void) {
+    g_mock_img_ram_count = 0;
+    g_mock_img_retired_bytes = 0;
+}
+isize chan_image_ram_snapshot(ChanImgRamItem *out, isize cap, u64 *out_retired_bytes) {
+    if (out_retired_bytes) *out_retired_bytes = g_mock_img_retired_bytes;
+    isize n = isize_min(g_mock_img_ram_count, cap);
+    if (out && n > 0) mem_copy(out, g_mock_img_ram, (usize)n * sizeof(ChanImgRamItem));
+    return g_mock_img_ram_count;
+}
 void chan_save_media_async(const char *url, const char *fn) {
     (void)url;
     (void)fn;
@@ -252,9 +345,16 @@ void os_http_get_batch(OS_HttpBatchPullFn pull_fn, OS_HttpBatchDoneFn done_fn, v
 }
 void os_http_batch_wake(void) {}
 
-static u32 g_mock_vid_open_count = 0, g_mock_vid_close_count = 0;
+static u32 g_mock_vid_open_count = 0;
+static u32 g_mock_vid_close_count = 0;
 static b32 g_mock_vid_last_muted = 0;
 static f64 g_mock_vid_dur_sec = 0.0;
+b32 os_font_prewarm_step(OS_FontStyle st, i32 px, i32 max_glyphs) {
+    (void)st;
+    (void)px;
+    (void)max_glyphs;
+    return 0;
+}
 OS_VideoHandle os_video_open(const char *url, f32 vol, b32 loop) {
     (void)url;
     (void)vol;

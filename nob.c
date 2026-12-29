@@ -40,6 +40,7 @@ static const char *const kAppCoreSrcs[] = {
     "app/chan_post.c",
     "app/chan_views.c",
     "app/chan_popovers.c",
+    "app/chan_ram_treemap.c",
 };
 
 static const char *const kAppRuntimeSrcs[] = {
@@ -675,6 +676,8 @@ static b32 run_dist(i32 jobs) {
     }
 
     static const char *const kFonts[] = {
+        "Arimo-Bold.ttf",
+        "Arimo-Regular.ttf",
         "JetBrainsMono-Regular.ttf",
         "Roboto-Bold.ttf",
         "Roboto-Regular.ttf",
@@ -719,8 +722,16 @@ static b32 run_dist(i32 jobs) {
     free(lin_data);
     free(win_data);
 
-    char manifest[1024];
-    isize mlen = cstr_fmt(manifest, (isize)sizeof(manifest),
+    char *cl_raw = 0;
+    isize cl_raw_len = 0;
+    cl_raw = nob_read_file("CHANGELOG.md", &cl_raw_len);
+    usize mcap = 2048u + (usize)UPD_CHANGELOG_CAP;
+    char *manifest = (char *)calloc(1, mcap);
+    if (!manifest) {
+        free(cl_raw);
+        return 0;
+    }
+    isize mlen = cstr_fmt(manifest, (isize)mcap,
         "version = %s\n"
         "notes = ChanDesk v%s\n"
         "linux_url = chandesk-linux-x64\n"
@@ -732,7 +743,44 @@ static b32 run_dist(i32 jobs) {
         CHAN_VERSION_STR, CHAN_VERSION_STR,
         lin_sha, (i64)lin_len,
         win_sha, (i64)win_len);
-    if (!nob_write_file("dist/chandesk-manifest.ini", manifest, mlen)) return 0;
+    if (cl_raw && cl_raw_len > 0) {
+        Str rem = str_make(cl_raw, cl_raw_len);
+        isize sec_start = -1;
+        char *cl_out = (char *)calloc(1, (usize)UPD_CHANGELOG_CAP);
+        isize cl_out_len = 0;
+        isize pos = 0;
+        while (pos <= rem.len) {
+            isize eol = pos;
+            while (eol < rem.len && rem.data[eol] != '\n') eol++;
+            Str line = str_trim(str_slice(rem, pos, eol));
+            b32 is_hdr = (pos < rem.len) && upd_changelog_parse_header(line, 0, 0);
+            if ((is_hdr || pos == rem.len) && sec_start >= 0) {
+                Str sec = str_trim(str_slice(rem, sec_start, pos));
+                isize need = sec.len + (cl_out_len > 0 ? 2 : 0);
+                if (sec.len > 0 && cl_out && cl_out_len + need < UPD_CHANGELOG_CAP) {
+                    if (cl_out_len > 0) {
+                        cl_out[cl_out_len++] = '\n';
+                        cl_out[cl_out_len++] = '\n';
+                    }
+                    mem_copy(cl_out + cl_out_len, sec.data, (usize)sec.len);
+                    cl_out_len += sec.len;
+                } else if (sec.len > 0) {
+                    break;
+                }
+            }
+            if (is_hdr) sec_start = pos;
+            if (pos == rem.len) break;
+            pos = (eol < rem.len) ? (eol + 1) : rem.len;
+        }
+        if (cl_out && cl_out_len > 0 && mlen + cl_out_len + 16 < (isize)mcap) {
+            mlen += cstr_fmt(manifest + mlen, (isize)mcap - mlen, "\n[changelog]\n%.*s\n", (i32)cl_out_len, cl_out);
+        }
+        free(cl_out);
+    }
+    free(cl_raw);
+    b32 wrote_ok = nob_write_file("dist/chandesk-manifest.ini", manifest, mlen);
+    free(manifest);
+    if (!wrote_ok) return 0;
 
     nob_print("[DIST] v%s\n", CHAN_VERSION_STR);
     nob_print("  Linux: dist/chandesk-linux-x64 (%lld bytes)\n", (i64)lin_len);

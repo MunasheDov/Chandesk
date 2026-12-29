@@ -270,7 +270,7 @@ static inline void bench_step(const char *bench_dir, AppState *app, OS_Input *in
         app->hover_quote.anchor_x = fb_w - 60;
         app->hover_quote.anchor_y = 420;
         canvas_init(&sc2, sc2.pixels, fb_w, fb_h);
-        draw_quote_hovercard(app, tab, &sc2, inp, os_now_sec(), animating);
+        draw_quote_hovercard(app, tab, &sc2, rect_make(0, 0, fb_w, fb_h), inp, os_now_sec(), animating);
         char p3[512];
         cstr_fmt(p3, (isize)sizeof(p3), "%s/hovercard.ppm", bench_dir);
         bench_write_ppm(p3, sc2.pixels, fb_w, fb_h);

@@ -5,6 +5,16 @@
  * Included by app/chan_views.c so each file stays well under 1,000 LOC.
  */
 
+enum {
+    CHROME_TOP_NAV_COUNT = 4,
+    CHROME_MIN_SORT_W    = 76,
+    CHROME_MIN_VIEW_W    = 66,
+    CHROME_MIN_BTN_PAD   = 8,
+};
+static const f32 CHROME_SORT_W_DP  = 118.0f;
+static const f32 CHROME_VIEW_W_DP  = 96.0f;
+static const f32 CHROME_BTN_PAD_DP = 14.0f;
+
 static inline void top_bar_set_tooltip(ChanUi *ui, ChromeAnchors *ca, Rect r, Str tip) {
     AppState *app = ui->app;
     if (app->popover != POP_NONE || !tip.len) return;
@@ -29,42 +39,52 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
 
-    draw_rect_fill(c, rect_make(0, top_y, c->w, top_h), th->bar_bg);
-    draw_rect_fill(c, rect_make(0, top_y + top_h - 1, c->w, 1), th->bar_border);
+    Rect bar = rect_make(0, top_y, c->w, top_h);
+    draw_rect_fill(c, bar, th->bar_bg);
+    draw_rect_fill(c, rect_get_bottom(bar, 1), th->bar_border);
 
     UiFrame top_f = ui->f;
     top_f.allow_input = !ca->autoscroll_swallow;
 
     i32 pad_y = ui_sc(z, VW_BAR_PAD_Y_DP, VW_MIN_BAR_PAD_Y);
-    i32 by = top_y + pad_y;
-    i32 bh = i32_max(VW_MIN_BTN_H, top_h - pad_y * 2);
     i32 nav_w = ui_sc(z, VW_NAV_W_DP, VW_MIN_NAV_W);
     i32 gap_s = ui_sc(z, VW_GAP_S_DP, VW_MIN_GAP_S);
     i32 gap_l = ui_sc(z, VW_GAP_L_DP, VW_MIN_GAP_L);
-    i32 bx = gap_l;
+    Rect row = rect_pad_xy(bar, gap_l, pad_y);
+    row.h = i32_max(VW_MIN_BTN_H, row.h);
 
-    if (ui_icon_button(&top_f, rect_make(bx, by, nav_w, bh), DRAW_ICON_ARROW_LEFT,
+    if (ui_icon_button(&top_f, rect_cut_left(&row, nav_w), DRAW_ICON_ARROW_LEFT,
                        tab_can_back(tab), 0, 0, 0).clicked)
         app_go_back(app);
-    bx += nav_w + gap_s;
+    (void)rect_cut_left(&row, gap_s);
 
-    if (ui_icon_button(&top_f, rect_make(bx, by, nav_w, bh), DRAW_ICON_ARROW_RIGHT,
+    if (ui_icon_button(&top_f, rect_cut_left(&row, nav_w), DRAW_ICON_ARROW_RIGHT,
                        tab_can_fwd(tab), 0, 0, 0).clicked)
         app_go_forward(app);
-    bx += nav_w + gap_s;
+    (void)rect_cut_left(&row, gap_s);
 
-    if (ui_icon_button(&top_f, rect_make(bx, by, nav_w, bh), DRAW_ICON_REFRESH,
+    if (ui_icon_button(&top_f, rect_cut_left(&row, nav_w), DRAW_ICON_REFRESH,
                        cur_entry != 0 && tab->fetch_state != TAB_FETCH_LOADING, 0, 0, 0).clicked) {
         tab_fetch_current(app, app->active_tab, (cur_entry && cur_entry->kind == VIEW_CATALOG) ? 1 : 0);
     }
-    bx += nav_w + gap_l;
+    (void)rect_cut_left(&row, gap_s);
+
+    b32 can_home = (cur_entry != 0 && cur_entry->kind == VIEW_THREAD && cur_entry->board[0] != 0);
+    ca->home_btn = rect_cut_left(&row, nav_w);
+    if (ui_icon_button(&top_f, ca->home_btn, DRAW_ICON_HOME, can_home, 0, 0, 0).clicked && can_home) {
+        tab_navigate_catalog(app, app->active_tab, cur_entry->board, 0);
+        *ui->f.needs_redraw = 1;
+    }
+    if (top_f.allow_input && rect_contains(ca->home_btn, inp->mouse_x, inp->mouse_y)) {
+        Str htip = can_home ? str_fmt(&app->frame, "Back to /%s/", cur_entry->board) : STR("Board index");
+        top_bar_set_tooltip(ui, ca, ca->home_btn, htip);
+    }
+    (void)rect_cut_left(&row, gap_l);
 
     /* Right-aligned controls (left to right): [Stats] [Expand] [Prefetch] [Settings] */
-    i32 rx = c->w - gap_l;
     i32 icon_w = nav_w;
 
-    rx -= icon_w;
-    ca->settings_btn = rect_make(rx, by, icon_w, bh);
+    ca->settings_btn = rect_cut_right(&row, icon_w);
     if (ui_icon_button(&top_f, ca->settings_btn, DRAW_ICON_GEAR, 1, app->popover == POP_SETTINGS, 0, 0).clicked) {
         app_toggle_popover(app, tab, POP_SETTINGS);
         ca->clicked_chrome_toggle = 1;
@@ -75,8 +95,8 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
 
     b32 in_thread = (tab && cur_entry && cur_entry->kind == VIEW_THREAD && tab->has_thread);
 
-    rx -= (icon_w + gap_s);
-    Rect pref_r = rect_make(rx, by, icon_w, bh);
+    (void)rect_cut_right(&row, gap_s);
+    Rect pref_r = rect_cut_right(&row, icon_w);
     b32 pref_on = (in_thread && tab->prefetch_images);
     if (ui_icon_toggle_button(&top_f, pref_r, DRAW_ICON_BOLT, in_thread, pref_on).clicked && in_thread) {
         tab->prefetch_images = !tab->prefetch_images;
@@ -95,8 +115,8 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
         top_bar_set_tooltip(ui, ca, pref_r, ptip);
     }
 
-    rx -= (icon_w + gap_s);
-    Rect exp_r = rect_make(rx, by, icon_w, bh);
+    (void)rect_cut_right(&row, gap_s);
+    Rect exp_r = rect_cut_right(&row, icon_w);
     b32 expand_on = (in_thread && (tab->images_expanded || tab->expanded_count > 0));
     if (ui_icon_toggle_button(&top_f, exp_r, DRAW_ICON_EXPAND, in_thread, expand_on).clicked && in_thread) {
         if (expand_on) {
@@ -149,22 +169,40 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
     }
     if (stats_s.len > 0) {
         i32 st_w = os_text_width(OS_FONT_REGULAR, f12, stats_s);
-        if (rx - gap_l - st_w > bx + VW_MIN_JUMP_W) {
-            rx -= (st_w + gap_l);
-            i32 st_ty = by + (bh - fm12.line_height) / 2;
-            draw_text(c, OS_FONT_REGULAR, f12, rx, st_ty, stats_s, th->muted_text);
-            Rect st_r = rect_make(rx, by, st_w, bh);
+        if (row.w - gap_l - st_w > VW_MIN_JUMP_W) {
+            (void)rect_cut_right(&row, gap_l);
+            Rect st_r = rect_cut_right(&row, st_w);
+            i32 st_ty = st_r.y + (st_r.h - fm12.line_height) / 2;
+            draw_text(c, OS_FONT_REGULAR, f12, st_r.x, st_ty, stats_s, th->muted_text);
             if (top_f.allow_input && rect_contains(st_r, inp->mouse_x, inp->mouse_y)) {
                 top_bar_set_tooltip(ui, ca, st_r, stats_tip);
             }
         }
     }
 
+    b32 on_board_view = (tab != 0 && cur_entry != 0 && cur_entry->kind == VIEW_CATALOG);
     i32 boards_btn_w = ui_sc(z, VW_SET_W_DP, VW_MIN_SET_W);
+    Str sort_lbl = STR_EMPTY;
+    Str view_lbl = STR_EMPTY;
+    b32 is_classic = 0;
+    i32 sort_btn_w = 0;
+    i32 view_btn_w = 0;
+    i32 mid_btns_w = boards_btn_w;
+    if (on_board_view) {
+        sort_lbl = str_from_cstr(kSortLabels[i32_clamp(0, (i32)tab->sort_mode, SORT_COUNT - 1)]);
+        sort_btn_w = i32_max(ui_sc(z, CHROME_SORT_W_DP, CHROME_MIN_SORT_W),
+                             os_text_width(OS_FONT_REGULAR, f12, sort_lbl) + ui_sc(z, CHROME_BTN_PAD_DP, CHROME_MIN_BTN_PAD));
+        is_classic = (app->board_view_mode == BOARD_DISP_CLASSIC);
+        view_lbl = is_classic ? STR("View: Classic") : STR("View: Catalog");
+        view_btn_w = i32_max(ui_sc(z, CHROME_VIEW_W_DP, CHROME_MIN_VIEW_W),
+                             os_text_width(OS_FONT_REGULAR, f12, view_lbl) + ui_sc(z, CHROME_BTN_PAD_DP, CHROME_MIN_BTN_PAD));
+        mid_btns_w = boards_btn_w + gap_s + sort_btn_w + gap_s + view_btn_w;
+    }
+
     i32 addr_def = ui_sc(z, VW_JUMP_DEF_DP, VW_MIN_JUMP_DEF);
-    i32 addr_w = i32_min(addr_def, rx - bx - boards_btn_w - gap_l * 2);
+    i32 addr_w = i32_min(addr_def, row.w - mid_btns_w - gap_l * 2);
     if (addr_w >= VW_MIN_JUMP_W) {
-        Rect addr_r = rect_make(bx, by, addr_w, bh);
+        Rect addr_r = rect_cut_left(&row, addr_w);
         b32 was_focused = (app->focus == FOCUS_JUMP);
         if (ui_textbox(&top_f, addr_r, &app->jump_box,
                        STR("https://boards.4chan.org/board/ (Ctrl+L)"), was_focused)) {
@@ -178,13 +216,16 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
             ca->opened_ctx = 1;
             *ui->f.needs_redraw = 1;
         }
-        bx += addr_w + gap_l;
+        (void)rect_cut_left(&row, gap_l);
     }
 
-    i32 qb_ty = by + (bh - fm12.line_height) / 2;
-    i32 qb_limit = rx - boards_btn_w - ui_sc(z, VW_QB_PAD_DP, VW_MIN_QB_PAD);
-    if (bx + ui_sc(z, VW_QB_ROOM_DP, VW_MIN_QB_ROOM) < qb_limit) {
-        bx += draw_text(c, OS_FONT_REGULAR, f12, bx, qb_ty, STR("["), th->muted_text) + ui_sc(z, VW_GAP_XS_DP, 1);
+    i32 qb_ty = row.y + (row.h - fm12.line_height) / 2;
+    i32 qb_pad = ui_sc(z, VW_QB_PAD_DP, VW_MIN_QB_PAD);
+    i32 qb_max_w = row.w - mid_btns_w - qb_pad;
+    if (row.w >= mid_btns_w && ui_sc(z, VW_QB_ROOM_DP, VW_MIN_QB_ROOM) < qb_max_w) {
+        Rect qb_r = rect_cut_left(&row, qb_max_w);
+        i32 open_w = draw_text(c, OS_FONT_REGULAR, f12, qb_r.x, qb_ty, STR("["), th->muted_text);
+        (void)rect_cut_left(&qb_r, open_w + ui_sc(z, VW_GAP_XS_DP, 1));
         Str qb_src = str_from_cstr(app->quick_boards);
         isize qp = 0;
         isize drawn_qb = 0;
@@ -208,10 +249,13 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
             char code_buf[BOARD_CODE_CAP];
             cstr_copy(code_buf, (isize)sizeof(code_buf), tok);
             i32 cw = os_text_width(OS_FONT_BOLD, f12, tok) + ui_sc(z, VW_GAP_L_DP, VW_MIN_QB_CW);
-            if (bx + cw + ui_sc(z, VW_QB_PAD_DP, VW_MIN_QB_PAD) > qb_limit) break;
-            if (drawn_qb > 0) bx += draw_text(c, OS_FONT_REGULAR, f12, bx, qb_ty, STR("/"), th->muted_text);
+            if (cw + qb_pad > qb_r.w) break;
+            if (drawn_qb > 0) {
+                i32 sl_w = draw_text(c, OS_FONT_REGULAR, f12, qb_r.x, qb_ty, STR("/"), th->muted_text);
+                (void)rect_cut_left(&qb_r, sl_w);
+            }
             b32 is_cur_b = (cur_entry && str_eq_nocase(str_from_cstr(cur_entry->board), tok));
-            Rect qr = rect_make(bx, by, cw, bh);
+            Rect qr = rect_cut_left(&qb_r, cw);
             b32 qhot = rect_contains(qr, inp->mouse_x, inp->mouse_y);
             if (qhot) {
                 *ui->f.cursor = OS_CURSOR_HAND;
@@ -226,23 +270,59 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
                     *ui->f.needs_redraw = 1;
                 }
             }
-            draw_text_deco(c, is_cur_b ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, bx + ui_sc(z, VW_GAP_S_DP, VW_MIN_GAP_S), qb_ty, tok,
+            draw_text_deco(c, is_cur_b ? OS_FONT_BOLD : OS_FONT_REGULAR, f12,
+                           qr.x + ui_sc(z, VW_GAP_S_DP, VW_MIN_GAP_S), qb_ty, tok,
                            is_cur_b ? th->subject : (qhot ? th->quotelink : th->link),
                            qhot ? DECO_UNDERLINE : DECO_NONE);
-            bx += cw;
             drawn_qb++;
         }
-        bx += draw_text(c, OS_FONT_REGULAR, f12, bx + ui_sc(z, VW_GAP_XS_DP, 1), qb_ty, STR("]"), th->muted_text) +
-              ui_sc(z, VW_QB_END_DP, VW_MIN_QB_END);
+        i32 close_w = draw_text(c, OS_FONT_REGULAR, f12, qb_r.x + ui_sc(z, VW_GAP_XS_DP, 1), qb_ty, STR("]"), th->muted_text);
+        (void)rect_cut_left(&qb_r, close_w + ui_sc(z, VW_QB_END_DP, VW_MIN_QB_END));
+        row.x = qb_r.x;
+        row.w += qb_r.w;
     }
 
-    ca->boards_btn = rect_make(i32_min(bx, rx - boards_btn_w - gap_l), by, boards_btn_w, bh);
-    i32 min_boards_x = nav_w * VW_TOP_NAV_COUNT + gap_s * (VW_TOP_NAV_COUNT - 1) + gap_l * 2;
-    if (ca->boards_btn.x < min_boards_x) ca->boards_btn.x = min_boards_x;
+    i32 min_mid_x = nav_w * CHROME_TOP_NAV_COUNT + gap_s * (CHROME_TOP_NAV_COUNT - 1) + gap_l * 2;
+    i32 gx = i32_min(row.x, row.x + row.w - mid_btns_w - gap_l);
+    if (gx < min_mid_x) gx = min_mid_x;
+    Rect mid_r = rect_make(gx, row.y, mid_btns_w, row.h);
+
+    ca->boards_btn = rect_cut_left(&mid_r, boards_btn_w);
     if (ui_button(&top_f, ca->boards_btn, STR("Boards"), f12, 1, app->popover == POP_BOARDS, 0, 0).clicked) {
         app_toggle_popover(app, tab, POP_BOARDS);
         ca->clicked_chrome_toggle = 1;
         *ui->f.needs_redraw = 1;
+    }
+    (void)rect_cut_left(&mid_r, gap_s);
+
+    if (on_board_view) {
+        ca->sort_btn = rect_cut_left(&mid_r, sort_btn_w);
+        if (ui_button(&top_f, ca->sort_btn, sort_lbl, f12, 1, app->popover == POP_SORT, 0, 0).clicked) {
+            app_toggle_popover(app, tab, POP_SORT);
+            ca->clicked_chrome_toggle = 1;
+            *ui->f.needs_redraw = 1;
+        }
+        if (top_f.allow_input && rect_contains(ca->sort_btn, inp->mouse_x, inp->mouse_y))
+            top_bar_set_tooltip(ui, ca, ca->sort_btn, STR("Sort order"));
+        (void)rect_cut_left(&mid_r, gap_s);
+
+        ca->view_btn = rect_cut_left(&mid_r, view_btn_w);
+        if (ui_button(&top_f, ca->view_btn, view_lbl, f12, 1, is_classic, 0, 0).clicked) {
+            app->board_view_mode = is_classic ? BOARD_DISP_CATALOG : BOARD_DISP_CLASSIC;
+            tab->scroll.cur_y = 0.0f;
+            tab->scroll.target_y = 0.0f;
+            tab->layout_gen++;
+            app->config_save_state = CFG_SAVE_IMMEDIATE;
+            *ui->f.needs_redraw = 1;
+        }
+        if (top_f.allow_input && rect_contains(ca->view_btn, inp->mouse_x, inp->mouse_y)) {
+            top_bar_set_tooltip(ui, ca, ca->view_btn,
+                                is_classic ? STR("Board view: Classic (click for Catalog)")
+                                           : STR("Board view: Catalog (click for Classic)"));
+        }
+    } else {
+        ca->sort_btn = rect_make(0, 0, 0, 0);
+        ca->view_btn = rect_make(0, 0, 0, 0);
     }
 }
 
@@ -259,11 +339,10 @@ static void draw_window_controls(ChanUi *ui, i32 x0, i32 bar_h, i32 btn_w, b32 i
     Color base_fg = th->text;
     if (!inp->focused) base_fg.a = VW_WIN_UNFOCUSED_A;
 
+    Rect ctrl = rect_make(x0, 0, i32_max(btn_w * VW_WIN_BTN_COUNT, c->w - x0), bar_h);
     for (i32 bi = 0; bi < VW_WIN_BTN_COUNT; ++bi) {
-        i32 bx = x0 + bi * btn_w;
-        i32 bw = (bi == VW_WIN_BTN_COUNT - 1) ? i32_max(btn_w, c->w - bx) : btn_w;
-        Rect hit_r = rect_make(bx, 0, bw, bar_h);
-        Rect vis_r = rect_make(bx, 0, bw, draw_h);
+        Rect hit_r = rect_cut_left(&ctrl, bi == VW_WIN_BTN_COUNT - 1 ? ctrl.w : btn_w);
+        Rect vis_r = rect_get_top(hit_r, draw_h);
         b32 hot = in_win && rect_contains(hit_r, inp->mouse_x, inp->mouse_y);
         b32 is_close = (bi == VW_WIN_BTN_COUNT - 1);
 
@@ -326,8 +405,9 @@ void draw_tab_bar(ChanUi *ui, const HistoryEntry *cur_entry, ChromeAnchors *ca) 
     b32 is_fs = os_window_is_fullscreen();
     b32 flush_top = (is_max || is_fs) ? 1 : 0;
 
-    draw_rect_fill(c, rect_make(0, 0, c->w, tabs_h), th->tab_bg);
-    draw_rect_fill(c, rect_make(0, tabs_h - 1, c->w, 1), th->bar_border);
+    Rect bar = rect_make(0, 0, c->w, tabs_h);
+    draw_rect_fill(c, bar, th->tab_bg);
+    draw_rect_fill(c, rect_get_bottom(bar, 1), th->bar_border);
 
     i32 gap_s = ui_sc(z, VW_GAP_S_DP, VW_MIN_GAP_S);
     i32 gap_m = ui_sc(z, VW_GAP_M_DP, VW_MIN_GAP_M);
@@ -335,17 +415,20 @@ void draw_tab_bar(ChanUi *ui, const HistoryEntry *cur_entry, ChromeAnchors *ca) 
     i32 tab_top_pad = flush_top ? 0 : ui_sc(z, VW_TAB_TOP_PAD_DP, VW_MIN_TAB_TOP_PAD);
     i32 win_btn_w = tabs_h;
     i32 win_ctrl_w = custom_chrome ? (win_btn_w * VW_WIN_BTN_COUNT) : 0;
-    i32 win_ctrl_x0 = c->w - win_ctrl_w;
+    Rect win_ctrl_r = rect_cut_right(&bar, win_ctrl_w);
+    i32 win_ctrl_x0 = win_ctrl_r.x;
     i32 drag_min_w = custom_chrome ? ui_sc(z, VW_WIN_DRAG_MIN_DP, VW_MIN_WIN_DRAG_W) : 0;
 
     i32 new_tab_w = ui_sc(z, VW_ZPM_W_DP, VW_MIN_ZPM_W);
-    i32 right_reserve = win_ctrl_w + drag_min_w + new_tab_w + ui_sc(z, VW_TAB_RES_DP, VW_MIN_TAB_RES);
-    i32 avail_tabs_w = i32_max(VW_MIN_TAB_W, c->w - tab_start_x - right_reserve);
+    i32 right_reserve = drag_min_w + new_tab_w + ui_sc(z, VW_TAB_RES_DP, VW_MIN_TAB_RES);
+    i32 avail_tabs_w = i32_max(VW_MIN_TAB_W, bar.w - tab_start_x - right_reserve);
     i32 tab_slot_cap = i32_max(VW_MIN_TAB_W, avail_tabs_w / i32_max(1, app->tab_count) - gap_s);
     i32 tab_max_w = i32_min(ui_sc(z, VW_TAB_CAP_DP, VW_MIN_TAB_CAP), tab_slot_cap);
     i32 tab_min_w = i32_min(ui_sc(z, VW_TAB_MIN_W_DP, VW_MIN_TAB_W), tab_max_w);
 
-    i32 tx = tab_start_x;
+    (void)rect_cut_left(&bar, tab_start_x);
+    (void)rect_cut_top(&bar, tab_top_pad);
+    Rect strip = bar;
     i32 close_tab_idx = IDX_NONE;
     i32 switch_tab_idx = IDX_NONE;
     i32 tab_x_w = ui_sc(z, VW_TAB_XW_DP, VW_MIN_TAB_XW);
@@ -389,13 +472,16 @@ void draw_tab_bar(ChanUi *ui, const HistoryEntry *cur_entry, ChromeAnchors *ca) 
                      ? i32_clamp(tab_min_w, ui_sc(z, VW_CAT_TAB_W_DP, VW_MIN_CAT_TAB_W) + badge_w, tab_max_w)
                      : i32_clamp(tab_min_w,
                                  os_text_width(OS_FONT_BOLD, f12, tlabel) + badge_w + ui_sc(z, VW_TAB_TW_PAD_DP, VW_MIN_TAB_TW_PAD), tab_max_w);
-        Rect tr = rect_make(tx, tab_top_pad, tw, tabs_h - tab_top_pad);
+        Rect tr = rect_cut_left(&strip, tw);
+        (void)rect_cut_left(&strip, gap_s);
         tab_rects[ti] = tr;
         b32 is_act = (ti == app->active_tab);
         b32 is_drag_src = (drag_vis && ti == app->dragging_tab_idx);
 
-        Rect xr = rect_make(tr.x + tr.w - tab_x_off, tr.y + gap_s,
-                            tab_x_w, i32_max(VW_MIN_TAB_X_H, tr.h - gap_s * 2));
+        Rect tab_in = rect_pad_xy(tr, 0, gap_s);
+        (void)rect_cut_right(&tab_in, i32_max(0, tab_x_off - tab_x_w));
+        Rect xr = rect_cut_right(&tab_in, tab_x_w);
+        xr.h = i32_max(VW_MIN_TAB_X_H, xr.h);
         b32 xhot = ui->f.allow_input && rect_contains(xr, inp->mouse_x, inp->mouse_y);
         b32 thot = ui->f.allow_input && rect_contains(tr, inp->mouse_x, inp->mouse_y);
 
@@ -454,10 +540,9 @@ void draw_tab_bar(ChanUi *ui, const HistoryEntry *cur_entry, ChromeAnchors *ca) 
         draw_text(c, OS_FONT_BOLD, f12, xr.x + i32_max(1, (xr.w - x_tw) / 2),
                   xr.y + (xr.h - fm12.line_height) / 2,
                   STR("x"), x_col);
-        tx += tw + gap_s;
     }
 
-    i32 plus_x = i32_min(tx, i32_max(tab_start_x, win_ctrl_x0 - new_tab_w - gap_m));
+    i32 plus_x = i32_min(strip.x, i32_max(tab_start_x, win_ctrl_x0 - new_tab_w - gap_m));
     i32 plus_y = flush_top ? 0 : tab_top_pad;
     i32 plus_h = flush_top ? i32_max(VW_MIN_NEW_TAB_H, tabs_h - 1)
                            : i32_max(VW_MIN_NEW_TAB_H, tabs_h - tab_top_pad - gap_s);

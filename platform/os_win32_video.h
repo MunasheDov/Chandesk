@@ -890,3 +890,26 @@ void win32_video_close_all(void) {
         g_mf.ok = 0;
     }
 }
+
+u64 os_video_ram_bytes(i32 *out_active_count) {
+    u64 total = 0;
+    i32 active = 0;
+    AcquireSRWLockShared(&g_vid_mu);
+    for (i32 i = 0; i < WIN_VIDEO_SLOTS; ++i) {
+        if (!g_videos[i].used || !g_videos[i].st) continue;
+        WinVidState *st = g_videos[i].st;
+        active++;
+        total += (u64)sizeof(*st);
+        AcquireSRWLockShared(&st->lock);
+        if (st->pixels && st->w > 0 && st->h > 0) {
+            total += (u64)st->w * (u64)st->h * (u64)sizeof(u32);
+        }
+        if (st->front_pixels && st->front_w > 0 && st->front_h > 0) {
+            total += (u64)st->front_w * (u64)st->front_h * (u64)sizeof(u32);
+        }
+        ReleaseSRWLockShared(&st->lock);
+    }
+    ReleaseSRWLockShared(&g_vid_mu);
+    if (out_active_count) *out_active_count = active;
+    return total;
+}

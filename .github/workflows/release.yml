@@ -61,6 +61,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
+          ver="${{ steps.ver.outputs.version }}"
+          awk -v ver="$ver" '
+            /^## / {
+              if (in_sec) exit
+              if ($0 ~ "^## \\[?v?" ver "(\\]|[[:space:]]|$)") { in_sec = 1; next }
+            }
+            in_sec { print }
+          ' CHANGELOG.md > dist/release-notes.md || true
           assets=(
             dist/chandesk-manifest.ini
             dist/chandesk-win64.exe
@@ -68,6 +76,14 @@ jobs:
           )
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" --clobber "${assets[@]}"
+            if [ -s dist/release-notes.md ]; then
+              gh release edit "$tag" --notes-file dist/release-notes.md
+            fi
+          elif [ -s dist/release-notes.md ]; then
+            gh release create "$tag" "${assets[@]}" \
+              --title "ChanDesk $tag" \
+              --latest \
+              --notes-file dist/release-notes.md
           else
             gh release create "$tag" "${assets[@]}" \
               --title "ChanDesk $tag" \

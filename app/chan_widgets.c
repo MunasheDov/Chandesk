@@ -506,9 +506,9 @@ void chan_hover_quote_set(AppState *app, Str board_opt, i64 thread_no, i64 targe
         hq->target_thread = is_cross ? thread_no : 0;
         if (is_cross) cstr_copy(hq->target_board, (isize)sizeof(hq->target_board), board_opt);
         else hq->target_board[0] = 0;
-        hq->anchor_x = inp->mouse_x;
-        hq->anchor_y = inp->mouse_y;
     }
+    hq->anchor_x = inp->mouse_x;
+    hq->anchor_y = inp->mouse_y;
     if (is_cross) {
         i32 failed_status = 0;
         if (!chan_find_cross_thread_data(app, hq->target_board, hq->target_thread, now_sec, &failed_status) &&
@@ -611,28 +611,29 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
     i32 cpad = ui_sc(z, WID_BTN_PAD_DP, WID_BTN_PAD_MIN);
     i32 cgap = ui_sc(z, WID_BTN_PAD_DP, WID_BTN_PAD_MIN);
     i32 cy_pad = ui_sc(z, WID_BTN_YPAD_DP, WID_BTN_PAD_MIN);
-    i32 cx = cbar.x + cpad;
-    i32 cy = cbar.y + cy_pad;
     i32 bh = i32_max(WID_BAR_MIN_H, cbar.h - cy_pad * 2);
+    Rect row = rect_center_y(rect_pad_xy(cbar, cpad, 0), bh);
     i32 vf12 = ui_font_px(z, app->tw.font_ui_sm);
     i32 vf11 = ui_font_px(z, app->tw.font_ui_xs);
 
     i32 play_w = ui_sc(z, WID_BTN_PLAY_W_DP, WID_BTN_PLAY_MIN_W);
-    if (ui_button(&ui->f, rect_make(cx, cy, play_w, bh), vp->playing ? STR("||") : STR(">"), vf12, 1, 0, 0, 0).clicked) {
+    Rect play_r = rect_cut_left(&row, play_w);
+    rect_cut_left(&row, cgap);
+    if (ui_button(&ui->f, play_r, vp->playing ? STR("||") : STR(">"), vf12, 1, 0, 0, 0).clicked) {
         vp->playing = !vp->playing;
         os_video_set_playing(vp->video, vp->playing);
     }
-    cx += play_w + cgap;
 
-    i32 rx = cbar.x + cbar.w - cpad;
     i32 xbtn_w = ui_sc(z, WID_BTN_X_W_DP, WID_BTN_X_MIN_W);
-    rx -= xbtn_w;
-    if (ui_button(&ui->f, rect_make(rx, cy, xbtn_w, bh), STR("x"), vf12, 1, 0, 0, 0).clicked) {
+    Rect close_r = rect_cut_right(&row, xbtn_w);
+    rect_cut_right(&row, cgap);
+    if (ui_button(&ui->f, close_r, STR("x"), vf12, 1, 0, 0, 0).clicked) {
         close_clicked = 1;
     }
 
-    rx -= (xbtn_w + cgap);
-    if (ui_button(&ui->f, rect_make(rx, cy, xbtn_w, bh), STR("R"), vf11, 1, vp->loop, 0, 0).clicked) {
+    Rect loop_r = rect_cut_right(&row, xbtn_w);
+    rect_cut_right(&row, cgap);
+    if (ui_button(&ui->f, loop_r, STR("R"), vf11, 1, vp->loop, 0, 0).clicked) {
         vp->loop = !vp->loop;
         os_video_set_loop(vp->video, vp->loop);
     }
@@ -645,8 +646,8 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
         cstr_fmt(vlbl, (isize)sizeof(vlbl), "%d%%", vpct);
     }
     i32 vol_w = ui_sc(z, WID_BTN_VOL_W_DP, WID_BTN_VOL_MIN_W);
-    rx -= (vol_w + cgap);
-    if (ui_button(&ui->f, rect_make(rx, cy, vol_w, bh), str_from_cstr(vlbl), vf11, 1, vp->muted, 0, 0).clicked) {
+    Rect vol_r = rect_cut_right(&row, vol_w);
+    if (ui_button(&ui->f, vol_r, str_from_cstr(vlbl), vf11, 1, vp->muted, 0, 0).clicked) {
         vp->muted = !vp->muted;
         os_video_set_volume(vp->video, app->volume, vp->muted);
     }
@@ -660,11 +661,12 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
              d_s / WID_SEC_PER_MIN, d_s % WID_SEC_PER_MIN);
     OS_FontMetrics fm_vt = os_font_metrics(OS_FONT_REGULAR, vf11);
     i32 tw = os_text_width(OS_FONT_REGULAR, vf11, str_from_cstr(tlbl)) + ui_sc(z, WID_TIME_PAD_DP, WID_TIME_PAD_MIN);
-    rx -= tw;
-    draw_text(c, OS_FONT_REGULAR, vf11, rx + ui_sc(z, WID_TIME_PAD_X_DP, 1), cy + (bh - fm_vt.line_height) / 2,
+    Rect time_r = rect_cut_right(&row, tw);
+    draw_text(c, OS_FONT_REGULAR, vf11, time_r.x + ui_sc(z, WID_TIME_PAD_X_DP, 1), time_r.y + (time_r.h - fm_vt.line_height) / 2,
               str_from_cstr(tlbl), th->muted_text);
 
-    Rect scr = rect_make(cx + 2, cy, i32_max(ui_sc(z, WID_SCR_MIN_W_DP, WID_SCR_MIN_W), rx - cx - ui_sc(z, WID_SCR_GAP_DP, WID_SCR_GAP_MIN)), bh);
+    i32 scr_w = i32_max(ui_sc(z, WID_SCR_MIN_W_DP, WID_SCR_MIN_W), row.w - ui_sc(z, WID_SCR_GAP_DP, WID_SCR_GAP_MIN));
+    Rect scr = rect_make(row.x + 2, row.y, scr_w, row.h);
     b32 scr_hot = ui->f.allow_input && rect_contains(scr, inp->mouse_x, inp->mouse_y);
     if (scr_hot && ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
     if (scr_hot && inp->btn_pressed[OS_MBTN_LEFT] && vf.dur_sec > 0.0) {
@@ -693,18 +695,18 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
     }
 
     i32 trk_h = (scr_hot || vp->scrub_state == VSCRUB_DRAGGING) ? ui_sc(z, WID_TRK_H_HOT_DP, WID_TRK_H_HOT_MIN) : ui_sc(z, WID_TRK_H_DP, WID_TRK_H_MIN);
-    i32 trk_y = scr.y + (scr.h - trk_h) / 2;
-    draw_rect_fill(c, rect_make(scr.x, trk_y, scr.w, trk_h), th->input_bg);
+    Rect trk = rect_center_y(scr, trk_h);
+    draw_rect_fill(c, trk, th->input_bg);
     f64 frac = (vf.dur_sec > WID_DUR_MIN_EPS) ? f64_clamp(0.0, disp_pos / vf.dur_sec, 1.0) : 0.0;
     i32 fill_w = (i32)(frac * (f64)scr.w + 0.5);
-    if (fill_w > 0) draw_rect_fill(c, rect_make(scr.x, trk_y, fill_w, trk_h), th->quotelink);
+    if (fill_w > 0) draw_rect_fill(c, rect_get_left(trk, fill_w), th->quotelink);
     if (scr_hot && vp->scrub_state != VSCRUB_DRAGGING) {
         draw_rect_fill(c, rect_make(inp->mouse_x, scr.y + 2, 1, scr.h - WID_SCR_CURSOR_PAD), rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, WID_SCR_CURSOR_A));
     }
     i32 knob_w = ui_sc(z, WID_KNOB_W_DP, WID_KNOB_W_MIN);
     i32 knob_h = i32_min(scr.h, ui_sc(z, WID_KNOB_H_DP, WID_KNOB_H_MIN));
     i32 knob_x = i32_clamp(scr.x, scr.x + fill_w - knob_w / 2, scr.x + scr.w - knob_w);
-    draw_rect_fill(c, rect_make(knob_x, scr.y + (scr.h - knob_h) / 2, knob_w, knob_h), th->text);
+    draw_rect_fill(c, rect_center_y(rect_make(knob_x, scr.y, knob_w, scr.h), knob_h), th->text);
     return close_clicked;
 }
 
@@ -741,7 +743,10 @@ isize wrap_next_line(Str text, isize start, OS_FontStyle st, i32 px, i32 max_w,
     isize end = start;
     isize last_sp = -1;
     i32 lw = 0;
-    i32 last_sp_w = 0;
+    i32 lw_26_6 = 0;
+    u32 prev_cp = 0;
+    b32 prev_bold = 0;
+    i32 last_sp_trim_w = 0;
     const u8 *p = text.data + start;
     const u8 *pe = text.data + text.len;
     while (p < pe) {
@@ -750,28 +755,43 @@ isize wrap_next_line(Str text, isize start, OS_FontStyle st, i32 px, i32 max_w,
         isize byte_off = (isize)(p - text.data);
         b32 is_bold = (bold_end > 0 && byte_off < bold_end);
         const OS_FontPage *pg = is_bold ? pg_bold : pg_reg;
+        OS_FontStyle cur_st = is_bold ? OS_FONT_BOLD : st;
         u32 cp = 0;
-        i32 adv = 0;
+        i32 adv_26_6 = 0;
+        i32 kern_26_6 = 0;
         if (pg && b0 >= WID_ASCII_SPACE && b0 < WID_ASCII_DEL) {
             cp = b0;
-            adv = (i32)pg->ascii_adv[b0 - WID_ASCII_SPACE];
+            i32 idx = (i32)b0 - WID_ASCII_SPACE;
+            adv_26_6 = (i32)pg->ascii_adv_26_6[idx];
+            if (is_bold == prev_bold && prev_cp >= WID_ASCII_SPACE && prev_cp < WID_ASCII_DEL) {
+                kern_26_6 = (i32)pg->ascii_kern_26_6[(i32)prev_cp - WID_ASCII_SPACE][idx];
+            }
             p++;
         } else {
             cp = utf8_next(&p, pe);
-            adv = os_font_glyph(is_bold ? OS_FONT_BOLD : st, px, cp).advance;
+            adv_26_6 = os_font_glyph(cur_st, px, cp).adv_26_6;
+            if (is_bold == prev_bold && prev_cp) {
+                kern_26_6 = os_font_kerning_26_6(cur_st, px, prev_cp, cp);
+            }
         }
-        if (lw + adv > max_w && end > start) {
+        i32 next_w_26_6 = lw_26_6 + kern_26_6 + adv_26_6;
+        i32 next_w = (next_w_26_6 + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+        if (next_w > max_w && end > start) {
             if (last_sp > start) {
                 end = last_sp;
-                lw = last_sp_w;
+                lw = last_sp_trim_w;
             }
             break;
         }
-        lw += adv;
+        i32 prev_lw = lw;
+        lw_26_6 = next_w_26_6;
+        lw = next_w;
+        prev_cp = cp;
+        prev_bold = is_bold;
         end = (isize)(p - text.data);
         if (cp == ' ' || cp == '/' || cp == '-') {
             last_sp = end;
-            last_sp_w = lw;
+            last_sp_trim_w = (cp == ' ') ? prev_lw : next_w;
         }
     }
     if (end == start) {
@@ -813,4 +833,93 @@ WrappedTextLines wrap_plain_text_lines(Arena *a, Str text, OS_FontStyle st, i32 
     out.lines = lines.data;
     out.count = lines.len;
     return out;
+}
+
+void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_needs_redraw) {
+    HoverMediaState *hm = &app->hover_media;
+    if (!hm->active) return;
+
+    i32 gap = HOVER_MEDIA_GAP;
+    i32 right_avail = c->w - hm->anchor_x - gap - HOVER_MEDIA_PAD_X;
+    i32 left_avail  = hm->anchor_x - gap - HOVER_MEDIA_PAD_X;
+    i32 max_w = i32_max(HOVER_MEDIA_MIN_W, hm->place_right ? right_avail : left_avail);
+    i32 max_h = i32_max(HOVER_MEDIA_MIN_H, c->h - HOVER_MEDIA_PAD_V);
+
+    const u32 *pixels = 0;
+    i32 src_w = 0, src_h = 0;
+    b32 ready = 0, failed = 0;
+
+    if (hm->is_video) {
+        b32 new_vf = 0;
+        OS_VideoFrame vf = os_video_poll(hm->video, &new_vf);
+        if (vf.has_audio && !hm->has_audio) {
+            hm->has_audio = 1;
+            hm->hud_until = now_sec + kHoverMediaHudSec;
+        }
+        ready = vf.ready;
+        failed = vf.failed;
+        pixels = vf.pixels;
+        src_w = vf.w;
+        src_h = vf.h;
+        if (!failed) *out_needs_redraw = 1;
+    } else {
+        ChanImageView iv = chan_image_request(hm->media_hash, hm->url, max_w, max_h, 0, now_sec, out_needs_redraw);
+        ready = iv.ready;
+        failed = iv.failed;
+        pixels = iv.pixels;
+        src_w = iv.w;
+        src_h = iv.h;
+    }
+
+    if (failed) {
+        hover_media_stop(app);
+        return;
+    }
+
+    f32 z = app->zoom;
+    i32 ov_px = ui_font_px(z, app->tw.font_ui_md);
+    OS_FontMetrics fm_ov = os_font_metrics(OS_FONT_REGULAR, ov_px);
+    i32 disp_w = 0, disp_h = 0;
+    if (ready && src_w > 0 && src_h > 0) {
+        f32 sc = f32_min(1.0f, f32_min((f32)max_w / (f32)src_w, (f32)max_h / (f32)src_h));
+        disp_w = i32_max(HOVER_MEDIA_DISP_MIN, (i32)((f32)src_w * sc + 0.5f));
+        disp_h = i32_max(HOVER_MEDIA_DISP_MIN, (i32)((f32)src_h * sc + 0.5f));
+    } else {
+        Str badge = str_fmt(&app->frame, "Loading %s (%dx%d)…",
+                            hm->is_video ? "video" : "image", hm->nat_w, hm->nat_h);
+        disp_w = os_text_width(OS_FONT_REGULAR, ov_px, badge) + ui_sc(z, kHoverMediaLoadPadW, HOVER_MEDIA_LOAD_PAD_W);
+        disp_h = fm_ov.line_height + ui_sc(z, kHoverMediaLoadPadH, HOVER_MEDIA_LOAD_PAD_H);
+    }
+
+    i32 px = hm->place_right ? (hm->anchor_x + gap) : (hm->anchor_x - gap - disp_w);
+    px = i32_clamp(HOVER_MEDIA_CLAMP_X, px, i32_max(HOVER_MEDIA_CLAMP_X, c->w - disp_w - HOVER_MEDIA_CLAMP_X));
+    i32 py = i32_clamp(HOVER_MEDIA_CLAMP_Y, hm->anchor_y - disp_h / 2, i32_max(HOVER_MEDIA_CLAMP_Y, c->h - disp_h - HOVER_MEDIA_CLAMP_Y));
+
+    Rect box = rect_make(px, py, disp_w + 2, disp_h + 2);
+    draw_rect_fill(c, rect_make(box.x + HOVER_MEDIA_SHADOW_OFF, box.y + HOVER_MEDIA_SHADOW_OFF, box.w, box.h), rgba(0, 0, 0, HOVER_MEDIA_SHADOW_A));
+    draw_rect_fill(c, box, rgb_hex(HOVER_MEDIA_BG_HEX));
+
+    if (ready && pixels) {
+        draw_image_scaled(c, pixels, src_w, src_h, rect_make(px + 1, py + 1, disp_w, disp_h));
+    } else {
+        Str badge = str_fmt(&app->frame, "Loading %s (%dx%d)…",
+                            hm->is_video ? "video" : "image", hm->nat_w, hm->nat_h);
+        draw_text(c, OS_FONT_REGULAR, ov_px, px + ui_sc(z, kHoverMediaTextX, HOVER_MEDIA_TEXT_X_MIN),
+                  py + 1 + (disp_h - fm_ov.line_height) / 2, badge, rgb_hex(HOVER_MEDIA_FG_HEX));
+    }
+    draw_rect_outline(c, box, app_theme(app)->bar_border, 1);
+
+    if (hm->is_video && hm->has_audio && now_sec < hm->hud_until) {
+        i32 pct = (i32)(app->volume * kHoverMediaVolPct + 0.5f);
+        Str hud = str_fmt(&app->frame, "Vol: %d%%", pct);
+        OS_FontMetrics fm_hb = os_font_metrics(OS_FONT_BOLD, ov_px);
+        i32 hpad = ui_sc(z, kHoverMediaHudPad, HOVER_MEDIA_HUD_PAD_MIN);
+        i32 hw = os_text_width(OS_FONT_BOLD, ov_px, hud) + hpad * 2;
+        i32 hh = fm_hb.line_height + ui_sc(z, kHoverMediaHudPad, HOVER_MEDIA_HUD_PAD_MIN);
+        Rect hr = rect_make(box.x + box.w - hw - hpad, box.y + hpad, hw, hh);
+        draw_rect_fill(c, hr, rgba(0, 0, 0, HOVER_MEDIA_HUD_BG_A));
+        draw_text(c, OS_FONT_BOLD, ov_px, hr.x + hpad, hr.y + (hh - fm_hb.line_height) / 2,
+                  hud, rgba(RGBA_MAX, RGBA_MAX, RGBA_MAX, RGBA_MAX));
+        *out_needs_redraw = 1;
+    }
 }

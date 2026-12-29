@@ -267,6 +267,7 @@ static b32 chan_upd_try_local_binary(const char *base_dir, const char *current_v
         cstr_copy_cstr(g_upd_info.download_url, (isize)sizeof(g_upd_info.download_url), cand);
         cstr_copy_cstr(g_upd_info.expected_sha256, (isize)sizeof(g_upd_info.expected_sha256), cand_sha);
         cstr_fmt(g_upd_info.notes, (isize)sizeof(g_upd_info.notes), "Local binary: %s", cand);
+        g_upd_info.changelog[0] = 0;
         g_upd_info.expected_size = (i64)blen;
         g_upd_info.error[0] = 0;
         g_upd_info.stage = differs ? UPD_STAGE_AVAILABLE : UPD_STAGE_UP_TO_DATE;
@@ -284,7 +285,11 @@ static void chan_exec_upd_check_job(const ChanWorkerJob *job) {
     isize len = 0;
     char err[UPD_ERR_CAP] = {0};
     char manifest_ref[UPD_URL_CAP] = {0};
-    UpdateManifest m = {0};
+    UpdateManifest *m = (UpdateManifest *)os_mem_calloc(1, sizeof(UpdateManifest));
+    if (!m) {
+        chan_upd_set_error_and_wake("Out of memory");
+        return;
+    }
     b32 parsed = 0;
     b32 is_http = str_url_is_http(job->url);
 
@@ -296,12 +301,14 @@ static void chan_exec_upd_check_job(const ChanWorkerJob *job) {
             cstr_copy(manifest_ref, (isize)sizeof(manifest_ref), u);
         }
         if (!chan_upd_read_ref(manifest_ref, CHAN_UPD_MANIFEST_MAX_BYTES, &data, &len, err, (isize)sizeof(err))) {
+            os_mem_free(m);
             chan_upd_set_error_and_wake(err);
             return;
         }
-        parsed = upd_manifest_parse(str_make(data, len), &m);
+        parsed = upd_manifest_parse(str_make(data, len), m);
         os_mem_free(data);
         if (!parsed) {
+            os_mem_free(m);
             chan_upd_set_error_and_wake("Invalid update manifest");
             return;
         }
@@ -309,6 +316,7 @@ static void chan_exec_upd_check_job(const ChanWorkerJob *job) {
         char clean_ref[UPD_URL_CAP];
         chan_upd_trim_ref(job->url, clean_ref, (isize)sizeof(clean_ref));
         if (!clean_ref[0]) {
+            os_mem_free(m);
             chan_upd_set_error_and_wake("Empty update path");
             return;
         }
@@ -318,7 +326,7 @@ static void chan_exec_upd_check_job(const ChanWorkerJob *job) {
         for (isize mi = 0; mi < countof(kRelManifests); ++mi) {
             chan_upd_join_rel(clean_ref, kRelManifests[mi], manifest_ref, (isize)sizeof(manifest_ref));
             if (os_fs_read_file(manifest_ref, CHAN_UPD_MANIFEST_MAX_BYTES, &data, &len) && data && len > 0) {
-                parsed = upd_manifest_parse(str_make(data, len), &m);
+                parsed = upd_manifest_parse(str_make(data, len), m);
                 os_mem_free(data);
                 data = 0;
                 if (parsed) break;
@@ -328,6 +336,7 @@ static void chan_exec_upd_check_job(const ChanWorkerJob *job) {
             }
         }
         if (!parsed) {
+            os_mem_free(m);
             char running_sha[UPD_SHA256_HEX_CAP] = {0};
             chan_upd_running_exe_sha(running_sha);
             if (chan_upd_try_local_binary(clean_ref, job->save_name, running_sha)) return;
@@ -337,19 +346,19 @@ static void chan_exec_upd_check_job(const ChanWorkerJob *job) {
     }
 
 #ifdef _WIN32
-    const char *raw_asset = m.win_url;
-    const char *raw_sha   = m.win_sha256;
-    i64         raw_size  = m.win_size;
+    const char *raw_asset = m->win_url;
+    const char *raw_sha   = m->win_sha256;
+    i64         raw_size  = m->win_size;
 #else
-    const char *raw_asset = m.linux_url;
-    const char *raw_sha   = m.linux_sha256;
-    i64         raw_size  = m.linux_size;
+    const char *raw_asset = m->linux_url;
+    const char *raw_sha   = m->linux_sha256;
+    i64         raw_size  = m->linux_size;
 #endif
 
     char resolved_url[UPD_URL_CAP];
     upd_resolve_asset_ref(manifest_ref, raw_asset, resolved_url, (isize)sizeof(resolved_url));
 
-    b32 newer = (upd_semver_cmp(m.version, job->save_name) > 0);
+    b32 newer = (upd_semver_cmp(m->version, job->save_name) > 0);
     if (!newer && !is_http && raw_sha[0]) {
         char running_sha[UPD_SHA256_HEX_CAP] = {0};
         if (chan_upd_running_exe_sha(running_sha) &&
@@ -360,12 +369,14 @@ static void chan_exec_upd_check_job(const ChanWorkerJob *job) {
 
     os_mutex_lock(g_pool_mu);
     cstr_copy_cstr(g_upd_info.current_version, (isize)sizeof(g_upd_info.current_version), job->save_name);
-    cstr_copy_cstr(g_upd_info.available_version, (isize)sizeof(g_upd_info.available_version), m.version);
+    cstr_copy_cstr(g_upd_info.available_version, (isize)sizeof(g_upd_info.available_version), m->version);
     cstr_copy_cstr(g_upd_info.download_url, (isize)sizeof(g_upd_info.download_url), resolved_url);
     cstr_copy_cstr(g_upd_info.expected_sha256, (isize)sizeof(g_upd_info.expected_sha256), raw_sha);
-    cstr_copy_cstr(g_upd_info.notes, (isize)sizeof(g_upd_info.notes), m.notes);
+    cstr_copy_cstr(g_upd_info.notes, (isize)sizeof(g_upd_info.notes), m->notes);
+    cstr_copy_cstr(g_upd_info.changelog, (isize)sizeof(g_upd_info.changelog), m->changelog);
     g_upd_info.expected_size = raw_size;
     g_upd_info.error[0] = 0;
+    os_mem_free(m);
 
     if (newer) {
         if (!resolved_url[0]) {

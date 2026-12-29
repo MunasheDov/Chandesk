@@ -14,18 +14,19 @@ static inline Str json_read_html_string(JsonReader *r, Arena *a) {
     return html_unescape(a, raw);
 }
 
-static inline b32 boundary_parse_post_object(JsonReader *r, Arena *a, Post *p) {
+static inline b32 boundary_parse_post_object_ex(JsonReader *r, Arena *a, Post *p, b32 parse_last_replies) {
     enum {
-        PKL_COM           = 3,
-        PKL_TIME          = 4,
-        PKL_RESTO         = 5,
-        PKL_STICKY        = 6,
-        PKL_REPLIES       = 7,
-        PKL_FILENAME      = 8,
-        PKL_UNIQUE_IPS    = 10,
-        PKL_FILEDELETED   = 11,
-        PKL_COUNTRY_NAME  = 12,
-        PKL_LAST_MODIFIED = 13,
+        PKL_COM            = 3,
+        PKL_TIME           = 4,
+        PKL_RESTO          = 5,
+        PKL_STICKY         = 6,
+        PKL_REPLIES        = 7,
+        PKL_FILENAME       = 8,
+        PKL_UNIQUE_IPS     = 10,
+        PKL_FILEDELETED    = 11,
+        PKL_COUNTRY_NAME   = 12,
+        PKL_LAST_MODIFIED  = 13,
+        PKL_OMITTED_IMAGES = 14,
     };
     mem_zero(p, sizeof(*p));
     if (!json_obj_begin(r)) return 0;
@@ -93,10 +94,25 @@ static inline b32 boundary_parse_post_object(JsonReader *r, Arena *a, Post *p) {
                 break;
             case PKL_COUNTRY_NAME:
                 if (str_eq(key, STR("country_name"))) p->country_name = json_read_html_string(r, a);
-                else json_skip_value(r);
+                else if (parse_last_replies && str_eq(key, STR("last_replies")) && json_peek(r, '[') && json_arr_begin(r)) {
+                    PostSlice replies = {0};
+                    while (json_arr_next(r)) {
+                        Post rp = {0};
+                        if (boundary_parse_post_object_ex(r, a, &rp, 0)) {
+                            post_slice_append(a, &replies, rp);
+                        }
+                    }
+                    p->last_replies = replies.data;
+                    p->last_reply_count = (i32)replies.len;
+                } else json_skip_value(r);
                 break;
             case PKL_LAST_MODIFIED:
                 if (str_eq(key, STR("last_modified"))) p->last_modified = json_read_i64(r);
+                else if (str_eq(key, STR("omitted_posts"))) p->omitted_posts = (i32)json_read_i64(r);
+                else json_skip_value(r);
+                break;
+            case PKL_OMITTED_IMAGES:
+                if (str_eq(key, STR("omitted_images"))) p->omitted_images = (i32)json_read_i64(r);
                 else json_skip_value(r);
                 break;
             default:
@@ -105,6 +121,10 @@ static inline b32 boundary_parse_post_object(JsonReader *r, Arena *a, Post *p) {
         }
     }
     return !r->error;
+}
+
+static inline b32 boundary_parse_post_object(JsonReader *r, Arena *a, Post *p) {
+    return boundary_parse_post_object_ex(r, a, p, 0);
 }
 
 static inline isize boundary_parse_boards_json(Arena *a, Str body, Board **out_boards) {
@@ -157,11 +177,14 @@ static inline b32 boundary_parse_catalog_json(CatalogData *cat, Str board_code, 
                     } else if (str_eq(key, STR("threads")) && json_arr_begin(&r)) {
                         while (json_arr_next(&r)) {
                             Post p = {0};
-                            if (boundary_parse_post_object(&r, a, &p)) {
+                            if (boundary_parse_post_object_ex(&r, a, &p, 1)) {
                                 p.bump_index = bump_idx++;
                                 p.page_no = page_no;
                                 if (p.last_modified == 0) p.last_modified = p.time;
                                 post_finalize(a, &p, bcode, p.no, 0);
+                                for (i32 ri = 0; ri < p.last_reply_count; ++ri) {
+                                    post_finalize(a, &p.last_replies[ri], bcode, p.no, 0);
+                                }
                                 post_slice_append(a, &threads, p);
                             }
                         }

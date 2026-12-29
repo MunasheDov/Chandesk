@@ -10,10 +10,21 @@
 #include "app/chan_parse.h"
 #include "app/chan_version.h"
 #include "gen/tweaks.h"
+#define CHAN_SCROLL_BLIT_TYPES_ONLY
+#include "app/chan_scroll_blit.h"
+#undef CHAN_SCROLL_BLIT_TYPES_ONLY
 
 /* ---- Constants ---- */
 
 #define CHAN_DEFAULT_QUICK_BOARDS "g v vg a tv mu lit sci his fit diy ck p o wg k pol b r9k"
+#define CHAN_DEFAULT_FONT_FAMILY  "Arimo"
+
+enum {
+    CHAN_DEFAULT_FONT_SIZE = 13,
+    CHAN_FONT_SIZE_MIN     = 9,
+    CHAN_FONT_SIZE_MAX     = 24,
+    MAX_FONT_FAMILIES      = 512,
+};
 
 static const char *const kQuickBoardsNSFW[] = {
     "pol", "b", "r9k", "gif", "h", "s", "hc", "hm", "e", "u", "d", "y", "t", "hr", "aco", "r", "s4s", "bant", "soc"
@@ -61,13 +72,16 @@ enum {
     FOCUS_BOARD_SEARCH,
     FOCUS_UPDATER_URL,
     FOCUS_QUICK_BOARDS,
+    FOCUS_FONT_SEARCH,
 };
 
 typedef u8 SettingsSubMenu;
 enum {
-    SETTINGS_SUB_NONE  = 0,
-    SETTINGS_SUB_THEME = 1,
-    SETTINGS_SUB_SORT  = 2,
+    SETTINGS_SUB_NONE        = 0,
+    SETTINGS_SUB_THEME       = 1,
+    SETTINGS_SUB_SORT        = 2,
+    SETTINGS_SUB_FONT        = 3,
+    SETTINGS_SUB_FONT_RENDER = 4,
 };
 
 /* ---- Unified Video Playback & Interactive Thread State ---- */
@@ -117,9 +131,11 @@ enum {
 
 typedef u8 PreviewKind;
 enum {
-    PREVIEW_NONE  = 0,
-    PREVIEW_THEME = 1,
-    PREVIEW_SORT  = 2,
+    PREVIEW_NONE        = 0,
+    PREVIEW_THEME       = 1,
+    PREVIEW_SORT        = 2,
+    PREVIEW_FONT        = 3,
+    PREVIEW_FONT_RENDER = 4,
 };
 
 typedef u8 ConfigSaveState;
@@ -134,6 +150,15 @@ enum {
     HOVER_PREF_IDLE  = 0,
     HOVER_PREF_ARMED = 1,
     HOVER_PREF_FIRED = 2,
+};
+
+typedef u8 FindAction;
+enum {
+    FIND_ACT_NONE   = 0,
+    FIND_ACT_QUERY  = 1,
+    FIND_ACT_NEXT   = 2,
+    FIND_ACT_PREV   = 3,
+    FIND_ACT_REVEAL = 4,
 };
 
 typedef u8 AutoScrollMode;
@@ -253,6 +278,8 @@ typedef struct {
     b32          has_filter_saved_scroll;
     f32          filter_saved_scroll_y;
     i32          find_match_idx;
+    i32          find_match_count;
+    FindAction   pending_find_action;
 
     ThreadData    thread;
     b32           has_thread;
@@ -265,6 +292,7 @@ typedef struct {
     i32          cached_layout_w;
     i32          cached_zoom_pct;
     u64          layout_gen;
+    u64          classic_cache_sig;
 
     i64          highlighted_post_no;
     i64          pending_scroll_post;
@@ -358,10 +386,15 @@ typedef struct {
     f64          last_click_t;
 } TextSelection;
 
+typedef struct RamTreemapState RamTreemapState;
+
 typedef struct {
     Arena         frame;
 
-    ThemeId       theme_id;
+    ThemeId           theme_id;
+    char              font_family[OS_FONT_NAME_CAP];
+    i32               font_size;
+    OS_FontRenderMode font_render_mode;
     b32           sfw_only;
     f32           zoom;
     f32           volume;
@@ -370,6 +403,7 @@ typedef struct {
     f32           scroll_speed;
     f32           os_scroll_mult;
     b32           show_video_type;
+    BoardDisplayMode board_view_mode;
     char          initial_board[BOARD_CODE_CAP];
     char          quick_boards[QUICK_BOARDS_CAP];
     OS_WindowPlacement saved_win;
@@ -401,7 +435,15 @@ typedef struct {
     TextBox       board_search_box;
     TextBox       updater_url_box;
     TextBox       quick_boards_box;
+    TextBox       font_search_box;
     ScrollState   board_pop_scroll;
+    ScrollState   font_pop_scroll;
+    ScrollState   updater_pop_scroll;
+    b32           updater_source_open;
+    Arena         font_list_arena;
+    OS_FontFamily *font_families;
+    isize         font_family_count;
+    b32           font_families_loaded;
     char          update_url[URL_CAP];
     UpdaterInfo   updater;
     ActivePopover   popover;
@@ -410,13 +452,17 @@ typedef struct {
     b32             find_open;
     f32             find_anim;
     b32             dragging_scroll_slider;
-    PreviewKind   preview_kind;
-    ThemeId       preview_orig_theme;
-    CatalogSort   preview_orig_sort;
+    PreviewKind       preview_kind;
+    ThemeId           preview_orig_theme;
+    CatalogSort       preview_orig_sort;
+    char              preview_orig_font[OS_FONT_NAME_CAP];
+    OS_FontRenderMode preview_orig_font_render;
     char          status_msg[STATUS_MSG_CAP];
     f64           last_rss_check_t;
     f64           rss_mb;
     f64           last_frame_ms;
+    b32           ram_treemap_open;
+    RamTreemapState *ram_treemap;
 
     HoverQuoteState   hover_quote;
     HoverMediaState   hover_media;
@@ -424,6 +470,8 @@ typedef struct {
     TextSelection     selection;
     MediaContextMenu  ctx_menu;
     AutoScrollState   autoscroll;
+    ImgScaleCache     img_scale_cache;
+    ScrollBlitCache   scroll_blit;
 
     ConfigSaveState    config_save_state;
     f64                config_save_at;
@@ -456,6 +504,13 @@ typedef struct {
 
 static inline const ThemePalette *app_theme(const AppState *app) {
     return &kThemes[i32_clamp(0, (i32)app->theme_id, THEME_COUNT - 1)];
+}
+
+static inline f32 app_font_scale(const AppState *app) {
+    i32 sz = (app && app->font_size > 0)
+                 ? i32_clamp(CHAN_FONT_SIZE_MIN, app->font_size, CHAN_FONT_SIZE_MAX)
+                 : CHAN_DEFAULT_FONT_SIZE;
+    return (f32)sz / (f32)CHAN_DEFAULT_FONT_SIZE;
 }
 
 static inline f32 app_effective_scroll_mult(const AppState *app) {
@@ -555,5 +610,6 @@ void tab_navigate_catalog(AppState *app, i32 tab_idx, const char *board, b32 for
 void tab_navigate_thread(AppState *app, i32 tab_idx, const char *board, i64 thread_no, Str title, i64 scroll_to_post);
 void app_go_back(AppState *app);
 void tab_toggle_inline(AppState *app, BrowserTab *tab, u64 parent_id, i64 target_no, i32 parent_depth);
-void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, const OS_Input *inp, f64 now_sec, b32 *out_needs_redraw);
+void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, Rect viewport, const OS_Input *inp, f64 now_sec, b32 *out_needs_redraw);
 Str  format_time_delta(Arena *a, i64 now_unix, i64 post_unix);
+f64  app_ram_treemap_next_refresh_sec(const AppState *app);

@@ -313,6 +313,55 @@ f64 os_rss_mb(void) {
     return ((f64)rss * (f64)(ps > 0 ? ps : LINUX_DEFAULT_PAGESIZE)) / (LINUX_BYTES_PER_KB * LINUX_BYTES_PER_KB);
 }
 
+static b32 linux_parse_proc_kb_line(Str line, Str key, u64 *out_kb) {
+    if (!str_starts_with(line, key)) return 0;
+    Str rest = str_trim(str_slice(line, key.len, line.len));
+    Cut num = str_cut(rest, ' ');
+    i64 v = 0;
+    if (!str_parse_i64(num.head, &v) || v < 0) return 0;
+    *out_kb = (u64)v;
+    return 1;
+}
+
+b32 os_mem_info(OS_MemInfo *out) {
+    if (!out) return 0;
+    mem_zero(out, sizeof(*out));
+    int fd = open("/proc/self/smaps_rollup", O_RDONLY);
+    if (fd >= 0) {
+        char buf[LINUX_CONFIG_BUF_CAP];
+        isize n = linux_read_all(fd, (u8 *)buf, (isize)sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) {
+            u64 rss_kb = 0, sc_kb = 0, sd_kb = 0, pc_kb = 0, pd_kb = 0;
+            b32 got_rss = 0;
+            Str rem = str_make(buf, n);
+            while (rem.len > 0) {
+                Cut ln = str_cut(rem, '\n');
+                rem = ln.tail;
+                if (linux_parse_proc_kb_line(ln.head, STR("Rss:"), &rss_kb)) got_rss = 1;
+                else if (linux_parse_proc_kb_line(ln.head, STR("Shared_Clean:"), &sc_kb)) {}
+                else if (linux_parse_proc_kb_line(ln.head, STR("Shared_Dirty:"), &sd_kb)) {}
+                else if (linux_parse_proc_kb_line(ln.head, STR("Private_Clean:"), &pc_kb)) {}
+                else if (linux_parse_proc_kb_line(ln.head, STR("Private_Dirty:"), &pd_kb)) {}
+            }
+            if (got_rss && rss_kb > 0) {
+                u64 kb_mul = (u64)KB(1);
+                out->rss_bytes = rss_kb * kb_mul;
+                out->shared_bytes = (sc_kb + sd_kb) * kb_mul;
+                out->private_bytes = (pc_kb + pd_kb) * kb_mul;
+                out->has_split = 1;
+                return 1;
+            }
+        }
+    }
+    f64 mb = os_rss_mb();
+    if (mb > 0.0) {
+        out->rss_bytes = (u64)(mb * LINUX_BYTES_PER_KB * LINUX_BYTES_PER_KB);
+        return 1;
+    }
+    return 0;
+}
+
 f32 os_detect_scroll_multiplier(void) {
     const char *home = getenv("HOME");
     if (!home || !home[0]) {

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "platform/os_display_edid.h"
+#include "platform/os_font_gpos.h"
+
 /*
  * Additional unit tests included by app/test_core.c:
  * - Cross-thread reply link parsing ("  (Cross-thread)" suffix) & hover card lifecycle
@@ -402,22 +405,156 @@ static void test_settings_quick_boards_and_find_overlay(void) {
     inp.key_count = 0;
     CHECK(app->settings_sub_open == SETTINGS_SUB_NONE && app->theme_id == THEME_TOMORROW);
 
-    /* Open Catalog Sort dropdown -> pick item 2 (SORT_REPLIES) */
-    i32 sort_btn_y = pop_y + 8 + 20 + 26 + 26 + 7 + 20 + 21 + 23 + 17 + 26;
+    /* Default font is Arimo and default font_size is 13 */
+    CHECK(cstr_eq(app->font_family, "Arimo") && app->font_size == CHAN_DEFAULT_FONT_SIZE);
+
+    /* Open Font searchable dropdown -> hover row 1 (Roboto) -> Escape reverts */
+    i32 font_btn_y = pop_y + 8 + 20 + 26;
     inp.mouse_x = dd_x + 20;
-    inp.mouse_y = sort_btn_y + 10;
+    inp.mouse_y = font_btn_y + 10;
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&cv, fb, W, H);
-    CHECK(app_update_and_render(app, &inp, &cv, 2.2) == 1 && app->settings_sub_open == SETTINGS_SUB_SORT);
-    i32 sort_sub_x = dd_x + 136 - 150;
-    i32 sort_sub_y = sort_btn_y + 22 + 2;
-    inp.mouse_x = sort_sub_x + 30;
-    inp.mouse_y = sort_sub_y + 4 + 2 * 21 + 8;
+    CHECK(app_update_and_render(app, &inp, &cv, 2.16) == 1);
+    CHECK(app->settings_sub_open == SETTINGS_SUB_FONT && app->focus == FOCUS_FONT_SEARCH);
+    CHECK(app->font_family_count >= 5 && cstr_eq(app->font_families[0].name, "Arimo"));
+
+    i32 font_sub_x = dd_x + 136 - 224;
+    i32 font_sub_y = font_btn_y + 22 + 2;
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.mouse_x = font_sub_x + 30;
+    inp.mouse_y = font_sub_y + 8 + 20 + 5 + 20 + 5; /* row 1 = Roboto */
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.17);
+    CHECK(cstr_eq(app->font_family, "Roboto"));
+
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_ESCAPE, 0 };
+    inp.key_count = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.175);
+    inp.key_count = 0;
+    CHECK(app->settings_sub_open == SETTINGS_SUB_NONE && app->focus == FOCUS_NONE);
+    CHECK(cstr_eq(app->font_family, "Arimo"));
+
+    /* Re-open Font dropdown, type "lib" to search, press Enter -> commits "Liberation Sans" */
+    inp.mouse_x = dd_x + 20;
+    inp.mouse_y = font_btn_y + 10;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&cv, fb, W, H);
-    CHECK(app_update_and_render(app, &inp, &cv, 2.25) == 1 && app->tabs[0].sort_mode == SORT_REPLIES);
-    CHECK(app->settings_sub_open == SETTINGS_SUB_NONE);
+    app_update_and_render(app, &inp, &cv, 2.18);
+    CHECK(app->settings_sub_open == SETTINGS_SUB_FONT && app->focus == FOCUS_FONT_SEARCH);
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    mem_copy(inp.text_utf8, "lib", 3);
+    inp.text_len = 3;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.185);
+    inp.text_len = 0;
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_RETURN, 0 };
+    inp.key_count = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.19);
+    inp.key_count = 0;
+    CHECK(app->settings_sub_open == SETTINGS_SUB_NONE && app->focus == FOCUS_NONE);
+    CHECK(cstr_eq(app->font_family, "Liberation Sans") && cstr_eq(g_mock_font_family, "Liberation Sans"));
+
+    /* Font size stepper: +, reset, - */
+    i32 fsz_y = pop_y + 8 + 20 + 26 * 2;
+    i32 step_x0 = sp_x + 270 - 12 - (26 * 2 + 54 + 4 * 2);
+    inp.mouse_x = step_x0 + 26 + 4 + 54 + 4 + 10; /* "+" button */
+    inp.mouse_y = fsz_y + 10;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.192);
+    CHECK(app->font_size == CHAN_DEFAULT_FONT_SIZE + 1);
+    inp.mouse_x = step_x0 + 10; /* "-" button */
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.194);
+    CHECK(app->font_size == CHAN_DEFAULT_FONT_SIZE);
+    inp.mouse_x = step_x0 + 10; /* "-" again -> 12px */
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.196);
+    CHECK(app->font_size == CHAN_DEFAULT_FONT_SIZE - 1);
+
+    /* Font rendering dropdown: open -> hover BGR live preview -> Escape revert -> reopen & commit Grayscale -> persist */
+    CHECK(app->font_render_mode == OS_FONT_RENDER_AUTO);
+    i32 rnd_btn_y = pop_y + 8 + 20 + 26 * 3;
+    inp.mouse_x = dd_x + 20;
+    inp.mouse_y = rnd_btn_y + 10;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    CHECK(app_update_and_render(app, &inp, &cv, 2.197) == 1 && app->settings_sub_open == SETTINGS_SUB_FONT_RENDER);
+    i32 rnd_sub_y = rnd_btn_y + 22 + 2;
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.mouse_x = dd_x + 20;
+    inp.mouse_y = rnd_sub_y + 4 + 2 * 22 + 8; /* item 2 = Subpixel BGR */
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.1975);
+    CHECK(app->font_render_mode == OS_FONT_RENDER_BGR && g_mock_font_render_mode == OS_FONT_RENDER_BGR);
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_ESCAPE, 0 };
+    inp.key_count = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.198);
+    inp.key_count = 0;
+    CHECK(app->settings_sub_open == SETTINGS_SUB_NONE && app->font_render_mode == OS_FONT_RENDER_AUTO);
+    inp.mouse_x = dd_x + 20;
+    inp.mouse_y = rnd_btn_y + 10;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.1985);
+    CHECK(app->settings_sub_open == SETTINGS_SUB_FONT_RENDER);
+    inp.mouse_y = rnd_sub_y + 4 + 3 * 22 + 8; /* item 3 = Grayscale */
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.199);
+    CHECK(app->settings_sub_open == SETTINGS_SUB_NONE && app->font_render_mode == OS_FONT_RENDER_GRAYSCALE);
+
+    /* Verify font + font_size + font_render persist through config save & reload */
+    app_save_config(app);
+    {
+        AppState *reloaded = (AppState *)os_mem_calloc(1, sizeof(AppState));
+        app_init(reloaded);
+        CHECK(cstr_eq(reloaded->font_family, "Liberation Sans"));
+        CHECK(reloaded->font_size == CHAN_DEFAULT_FONT_SIZE - 1);
+        CHECK(reloaded->font_render_mode == OS_FONT_RENDER_GRAYSCALE);
+        app_shutdown(reloaded);
+        os_mem_free(reloaded);
+    }
+    app_set_font_family(app, "Arimo");
+    app_set_font_size(app, CHAN_DEFAULT_FONT_SIZE);
+    app_set_font_render_mode(app, OS_FONT_RENDER_AUTO);
+
+    /* Click "Classic board view" checkbox in Settings popover -> BOARD_DISP_CLASSIC */
+    i32 classic_chk_y = pop_y + 8 + 20 + 26 * 5 + 7 + 20 + 21 + 21;
+    inp.mouse_x = dd_x + 20;
+    inp.mouse_y = classic_chk_y + 8;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    CHECK(app_update_and_render(app, &inp, &cv, 2.2) == 1 && app->board_view_mode == BOARD_DISP_CLASSIC);
+
+    /* Verify board_view=classic persists through config save & reload */
+    app_save_config(app);
+    {
+        AppState *reloaded = (AppState *)os_mem_calloc(1, sizeof(AppState));
+        app_init(reloaded);
+        CHECK(reloaded->board_view_mode == BOARD_DISP_CLASSIC);
+        app_shutdown(reloaded);
+        os_mem_free(reloaded);
+    }
+
+    /* Click again -> back to BOARD_DISP_CATALOG */
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    CHECK(app_update_and_render(app, &inp, &cv, 2.25) == 1 && app->board_view_mode == BOARD_DISP_CATALOG);
 
     /* Close Settings, load catalog with page=2 + thread with images & unique_ips */
     app_close_popover(app, &app->tabs[0], 0);
@@ -576,6 +713,261 @@ static void test_settings_quick_boards_and_find_overlay(void) {
         CHECK(tt->scroll.cur_y == tt->scroll.target_y && tt->scroll.cur_y > (f32)p9_y && tt->scroll.cur_y < (f32)(p9_y + 80));
         inp.win_h = H;
     }
+
+    os_mem_free(fb);
+    app_shutdown(app);
+    os_mem_free(app);
+}
+
+static void test_make_edid(u8 out[128], u8 w_cm, u8 h_cm, const char *name) {
+    mem_zero(out, 128);
+    static const u8 kMagic[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+    mem_copy(out, kMagic, 8);
+    out[21] = w_cm;
+    out[22] = h_cm;
+    if (name && name[0]) {
+        u8 *d = out + 54;
+        d[3] = 0xFC;
+        isize i = 0;
+        while (name[i] && i < 13) {
+            d[5 + i] = (u8)name[i];
+            i++;
+        }
+        if (i < 13) d[5 + i] = 0x0A;
+    }
+}
+
+static void test_font_rendering_and_screen_detection(void) {
+    /* 1. Exact IEC 61966-2-1 sRGB <-> 12-bit linear roundtrip */
+    b32 rt_ok = 1;
+    for (u32 v = 0; v < 256u; ++v) {
+        if (kTextLin12ToSrgb[kTextSrgbToLin12[v]] != (u8)v) {
+            rt_ok = 0;
+            break;
+        }
+    }
+    CHECK(rt_ok);
+
+    /* 2. Polarity-aware enhanced contrast: dark text boosted, bright text pure linear */
+    const u8 *clut_dark  = text_select_contrast_lut(rgba(0, 0, 0, 255));
+    const u8 *clut_light = text_select_contrast_lut(rgba(230, 230, 230, 255));
+    CHECK(clut_light[128] == 128);
+    CHECK(clut_dark[128] > 128 && clut_dark[0] == 0 && clut_dark[255] == 255);
+
+    /* 3. True RGB subpixel linear blending updates R, G, B independently in linear light */
+    u32 px_buf[4] = { 0xFF000000u, 0xFF000000u, 0xFF000000u, 0xFF000000u };
+    u8 subpx_cov[3] = { 255, 128, 0 }; /* R=100%, G=50%, B=0% */
+    OS_Glyph sg = { subpx_cov, 1, 1, 0, 0, 1, 64, OS_GLYPH_SUBPX_RGB };
+    text_blit_glyph_subpx_linear(px_buf, 2, rect_make(0, 0, 2, 2), &sg, 0, 0, rgba(255, 255, 255, 255), clut_light);
+    u32 r_out = (px_buf[0] >> 16) & 0xFFu;
+    u32 g_out = (px_buf[0] >> 8) & 0xFFu;
+    u32 b_out = px_buf[0] & 0xFFu;
+    /* In linear light, 50% coverage of white on black is ~187 sRGB (vs 128 in non-linear sRGB) */
+    CHECK(r_out == 255u && g_out >= 184u && g_out <= 190u && b_out == 0u);
+
+    /* 3b. 1/3-px shifted LCD blitting (shift=1 moves [255,128,0] -> px0=[0,255,128], px1=[0,0,0] for RGB) */
+    u32 sh_buf[4] = { 0xFF000000u, 0xFF000000u, 0xFF000000u, 0xFF000000u };
+    u8 sh_cov[3] = { 255, 128, 64 };
+    OS_Glyph shg = { sh_cov, 1, 1, 0, 0, 1, 64, OS_GLYPH_SUBPX_RGB };
+    text_blit_glyph_subpx_shifted(sh_buf, 2, rect_make(0, 0, 2, 1), &shg, 0, 0, 1, rgba(255, 255, 255, 255), clut_light);
+    CHECK(((sh_buf[0] >> 16) & 0xFFu) == 0u && ((sh_buf[0] >> 8) & 0xFFu) == 255u && (sh_buf[0] & 0xFFu) >= 184u);
+    CHECK(((sh_buf[1] >> 16) & 0xFFu) > 120u && ((sh_buf[1] >> 8) & 0xFFu) == 0u && (sh_buf[1] & 0xFFu) == 0u);
+
+    /* 3c. BGR subpixel order swaps physical left/right into B/R channels */
+    u32 bgr_buf[2] = { 0xFF000000u, 0xFF000000u };
+    OS_Glyph bgrg = { subpx_cov, 1, 1, 0, 0, 1, 64, OS_GLYPH_SUBPX_BGR };
+    text_blit_glyph_subpx_shifted(bgr_buf, 2, rect_make(0, 0, 2, 1), &bgrg, 0, 0, 0, rgba(255, 255, 255, 255), clut_light);
+    CHECK(((bgr_buf[0] >> 16) & 0xFFu) == 0u && ((bgr_buf[0] >> 8) & 0xFFu) >= 184u && (bgr_buf[0] & 0xFFu) == 255u);
+
+    /* 4. Screen-type EDID parser & auto-detection: never degrade OLED / HiDPI / rotated / flat screens */
+    u8 edid_1080p[128];
+    test_make_edid(edid_1080p, 53, 30, "DELL U2415");
+    OS_ScreenFontInfo si = os_screen_decide_render_mode(1.0f, 1920, 1080, 0, OS_SUBPX_PREF_UNKNOWN, edid_1080p, 128, 0);
+    CHECK(si.detected_mode == OS_FONT_RENDER_RGB && si.reason == OS_SCREEN_REASON_DEFAULT && si.ppi >= 88 && si.ppi <= 96 && !si.is_oled);
+
+    /* OS preference BGR on standard LCD */
+    si = os_screen_decide_render_mode(1.0f, 1920, 1080, 0, OS_SUBPX_PREF_BGR, edid_1080p, 128, 0);
+    CHECK(si.detected_mode == OS_FONT_RENDER_BGR && si.reason == OS_SCREEN_REASON_OS_PREF);
+
+    /* 180-degree flipped RGB panel -> BGR */
+    si = os_screen_decide_render_mode(1.0f, 1920, 1080, 180, OS_SUBPX_PREF_RGB, edid_1080p, 128, 0);
+    CHECK(si.detected_mode == OS_FONT_RENDER_BGR && si.reason == OS_SCREEN_REASON_OS_PREF);
+
+    /* 90-degree portrait rotated monitor -> Grayscale (vertical stripes) */
+    si = os_screen_decide_render_mode(1.0f, 1080, 1920, 90, OS_SUBPX_PREF_RGB, edid_1080p, 128, 0);
+    CHECK(si.detected_mode == OS_FONT_RENDER_GRAYSCALE && si.reason == OS_SCREEN_REASON_ROTATED && si.is_rotated);
+
+    /* 27" 4K HiDPI monitor (163 PPI) even at 1.0x logical DPI -> Grayscale */
+    u8 edid_4k[128];
+    test_make_edid(edid_4k, 60, 34, "DELL U2723QE");
+    si = os_screen_decide_render_mode(1.0f, 3840, 2160, 0, OS_SUBPX_PREF_RGB, edid_4k, 128, 0);
+    CHECK(si.detected_mode == OS_FONT_RENDER_GRAYSCALE && si.reason == OS_SCREEN_REASON_HIDPI && si.ppi >= 155);
+
+    /* Logical 1.5x DPI scale -> Grayscale */
+    si = os_screen_decide_render_mode(1.5f, 1920, 1080, 0, OS_SUBPX_PREF_RGB, edid_1080p, 128, 0);
+    CHECK(si.detected_mode == OS_FONT_RENDER_GRAYSCALE && si.reason == OS_SCREEN_REASON_HIDPI);
+
+    /* OLED / QD-OLED panel EDID (109 PPI) -> Grayscale */
+    u8 edid_oled[128];
+    test_make_edid(edid_oled, 80, 34, "AW3423DW");
+    si = os_screen_decide_render_mode(1.0f, 3440, 1440, 0, OS_SUBPX_PREF_RGB, edid_oled, 128, 0);
+    CHECK(si.detected_mode == OS_FONT_RENDER_GRAYSCALE && si.reason == OS_SCREEN_REASON_OLED && si.is_oled);
+
+    /* OS ClearType / Xft disabled (FLAT/NONE) or vertical subpixel order -> Grayscale */
+    si = os_screen_decide_render_mode(1.0f, 1920, 1080, 0, OS_SUBPX_PREF_NONE, edid_1080p, 128, 0);
+    CHECK(si.detected_mode == OS_FONT_RENDER_GRAYSCALE && si.reason == OS_SCREEN_REASON_FLAT);
+    si = os_screen_decide_render_mode(1.0f, 1920, 1080, 0, OS_SUBPX_PREF_VERTICAL, edid_1080p, 128, 0);
+    CHECK(si.detected_mode == OS_FONT_RENDER_GRAYSCALE && si.reason == OS_SCREEN_REASON_VERTICAL);
+
+    /* 5. OpenType GPOS PairPos Format 1 kerning parser (synthetic minimal GPOS table: gid 36 + gid 57 -> -100 funits) */
+    static const u8 kMiniGpos[] = {
+        /* GPOS Header (10B): major=1, minor=0, scriptList=10, featureList=12, lookupList=26 */
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x0C, 0x00, 0x1A,
+        /* ScriptList @10 (2B): count=0 */
+        0x00, 0x00,
+        /* FeatureList @12 (14B): count=1, tag='kern', off=8 -> FeatureTable @20: params=0, lcnt=1, lidx=0 */
+        0x00, 0x01, 'k', 'e', 'r', 'n', 0x00, 0x08,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        /* LookupList @26 (4B): count=1, off=4 -> Lookup @30 */
+        0x00, 0x01, 0x00, 0x04,
+        /* Lookup @30 (8B): type=2 (PairPos), flag=0, subCount=1, subOff=8 -> PairPos @38 */
+        0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x08,
+        /* PairPos Format 1 @38 (12B): fmt=1, covOff=12 (@50), vf1=4 (XAdv), vf2=0, pairSetCnt=1, pairSetOff=18 (@56) */
+        0x00, 0x01, 0x00, 0x0C, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12,
+        /* Coverage Format 1 @50 (6B): fmt=1, count=1, gid=36 ('A') */
+        0x00, 0x01, 0x00, 0x01, 0x00, 0x24,
+        /* PairSet @56 (6B): pairValCnt=1, secondGlyph=57 ('V'), xAdv=-100 (0xFF9C) */
+        0x00, 0x01, 0x00, 0x39, 0xFF, 0x9C,
+    };
+    u16 gids[OS_ASCII_GLYPH_CAP] = {0};
+    gids['A' - ASCII_SPACE] = 36;
+    gids['V' - ASCII_SPACE] = 57;
+    i16 kern_tbl[OS_ASCII_GLYPH_CAP][OS_ASCII_GLYPH_CAP];
+    mem_zero(kern_tbl, sizeof(kern_tbl));
+    CHECK(os_gpos_fill_ascii_kern(kMiniGpos, (isize)sizeof(kMiniGpos), gids, 1000, 20, kern_tbl));
+    /* -100 funits / 1000 upem * 20 px * 64 = -128 (-2.00 px in 26.6) */
+    CHECK(kern_tbl['A' - ASCII_SPACE]['V' - ASCII_SPACE] == -128);
+    CHECK(kern_tbl['V' - ASCII_SPACE]['A' - ASCII_SPACE] == 0);
+    CHECK(os_gpos_lookup_pair_26_6(kMiniGpos, (isize)sizeof(kMiniGpos), 36, 57, 1000, 20) == -128);
+}
+
+static void test_find_border_bbox(const u32 *fb, i32 w, i32 h, u32 border_px,
+                                  i32 *out_x0, i32 *out_y0, i32 *out_x1, i32 *out_y1) {
+    i32 x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (i32 y = 0; y < h; ++y) {
+        for (i32 x = 0; x < w; ++x) {
+            if (fb[y * w + x] == border_px) {
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+            }
+        }
+    }
+    *out_x0 = x0;
+    *out_y0 = y0;
+    *out_x1 = x1;
+    *out_y1 = y1;
+}
+
+static void test_hovercard_mouse_tracking_and_offsets(void) {
+    g_mock_config_len = 0;
+    g_mock_dpi_scale = 1.0f;
+    AppState *app = (AppState *)os_mem_alloc(sizeof(AppState));
+    app_init(app);
+    app->theme_id = THEME_TOMORROW;
+    app->zoom = 1.0f;
+
+    const i32 W = 1360, H = 860;
+    Rect vp = rect_make(0, 53, W - 12, H - 53 - 21);
+    u32 *fb = (u32 *)os_mem_alloc((usize)W * (usize)H * sizeof(u32));
+    SwCanvas canvas = {0};
+    OS_Input inp = {0};
+    inp.win_w = W;
+    inp.win_h = H;
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+
+    Str tjson = STR(
+        "{\"posts\":["
+        "{\"no\":100,\"resto\":0,\"time\":1000,\"now\":\"12/28/26(Mon)16:39:44\",\"com\":\"OP post\"},"
+        "{\"no\":101,\"resto\":100,\"time\":1005,\"now\":\"12/28/26(Mon)16:39:44\","
+        "\"com\":\"Wrong. He simply has amnesia, and that treacherous zombie dragged him away to her pack.\"},"
+        "{\"no\":102,\"resto\":100,\"time\":1010,\"now\":\"12/28/26(Mon)16:40:00\","
+        "\"com\":\"Line 1<br>Line 2<br>Line 3<br>Line 4<br>Line 5<br>Line 6<br>Line 7<br>Line 8<br>Line 9<br>Line 10\"}"
+        "]}");
+    app->tabs[0].thread.arena = arena_create(KB(64));
+    CHECK(boundary_parse_thread_json(&app->tabs[0].thread, STR("a"), 100, tjson));
+    app->tabs[0].has_thread = 1;
+
+    /* 1. Continuous mouse tracking on same quote target updates anchor_x/anchor_y */
+    b32 hit_q = 0;
+    inp.mouse_x = 200;
+    inp.mouse_y = 300;
+    chan_hover_quote_set(app, STR_EMPTY, 0, 101, 100, &inp, 1.0, &hit_q);
+    CHECK(hit_q == 1 && app->hover_quote.active == 1);
+    CHECK(app->hover_quote.anchor_x == 200 && app->hover_quote.anchor_y == 300);
+
+    inp.mouse_x = 237;
+    inp.mouse_y = 342;
+    chan_hover_quote_set(app, STR_EMPTY, 0, 101, 100, &inp, 1.016, &hit_q);
+    CHECK(app->hover_quote.anchor_x == 237 && app->hover_quote.anchor_y == 342);
+
+    /* 2. Exact (+45, -120) offset at 1.0x zoom */
+    i32 x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    b32 rd = 0;
+    canvas_init(&canvas, fb, W, H);
+    canvas_clear(&canvas, rgb_hex(0x1D1F21));
+    draw_quote_hovercard(app, &app->tabs[0], &canvas, vp, &inp, 1.02, &rd);
+    test_find_border_bbox(fb, W, H, 0xFF111111u, &x0, &y0, &x1, &y1);
+    CHECK(x0 == 237 + 45);
+    CHECK(y0 == 342 - 120);
+
+    /* 3. Exact (+68, -180) offset at 1.5x zoom */
+    app->zoom = 1.5f;
+    inp.mouse_x = 235;
+    inp.mouse_y = 300;
+    chan_hover_quote_set(app, STR_EMPTY, 0, 101, 100, &inp, 1.04, &hit_q);
+    canvas_init(&canvas, fb, W, H);
+    canvas_clear(&canvas, rgb_hex(0x1D1F21));
+    draw_quote_hovercard(app, &app->tabs[0], &canvas, vp, &inp, 1.04, &rd);
+    test_find_border_bbox(fb, W, H, 0xFF111111u, &x0, &y0, &x1, &y1);
+    CHECK(x0 == 235 + 68);
+    CHECK(y0 == 300 - 180);
+
+    /* 4. Pushed down flush to top of viewport (vp.y) when mouse is near top */
+    app->zoom = 1.0f;
+    inp.mouse_x = 160;
+    inp.mouse_y = vp.y + 40;
+    chan_hover_quote_set(app, STR_EMPTY, 0, 101, 100, &inp, 1.06, &hit_q);
+    canvas_init(&canvas, fb, W, H);
+    canvas_clear(&canvas, rgb_hex(0x1D1F21));
+    draw_quote_hovercard(app, &app->tabs[0], &canvas, vp, &inp, 1.06, &rd);
+    test_find_border_bbox(fb, W, H, 0xFF111111u, &x0, &y0, &x1, &y1);
+    CHECK(x0 == 160 + 45);
+    CHECK(y0 == vp.y);
+
+    /* 5. Clamped flush to bottom of viewport when a tall card would clip the bottom */
+    inp.mouse_x = 160;
+    inp.mouse_y = vp.y + vp.h - 10;
+    chan_hover_quote_set(app, STR_EMPTY, 0, 102, 100, &inp, 1.08, &hit_q);
+    canvas_init(&canvas, fb, W, H);
+    canvas_clear(&canvas, rgb_hex(0x1D1F21));
+    draw_quote_hovercard(app, &app->tabs[0], &canvas, vp, &inp, 1.08, &rd);
+    test_find_border_bbox(fb, W, H, 0xFF111111u, &x0, &y0, &x1, &y1);
+    CHECK(x0 == 160 + 45);
+    CHECK(y1 == vp.y + vp.h - 1);
+
+    /* 6. Flipped to left side of mouse (right edge at mouse_x - 45) when within 400px of right edge */
+    inp.mouse_x = vp.w - 300;
+    inp.mouse_y = 350;
+    chan_hover_quote_set(app, STR_EMPTY, 0, 101, 100, &inp, 1.10, &hit_q);
+    canvas_init(&canvas, fb, W, H);
+    canvas_clear(&canvas, rgb_hex(0x1D1F21));
+    draw_quote_hovercard(app, &app->tabs[0], &canvas, vp, &inp, 1.10, &rd);
+    test_find_border_bbox(fb, W, H, 0xFF111111u, &x0, &y0, &x1, &y1);
+    CHECK(x1 == inp.mouse_x - 45 - 1);
+    CHECK(y0 == 350 - 120);
 
     os_mem_free(fb);
     app_shutdown(app);

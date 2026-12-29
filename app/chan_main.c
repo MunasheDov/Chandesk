@@ -10,6 +10,7 @@
 #include "base/base_prof.h"
 #include "app/chan_jobs.h"
 #include "app/chan_ui.h"
+#include "app/chan_prewarm.h"
 #ifndef _WIN32
 #include "gen/icon_data.h"
 #endif
@@ -78,6 +79,10 @@ static f64 chan_next_timer_deadline(const AppState *app) {
         f64 p_at = app->last_api_req_t + app->tw.api_min_interval_sec;
         if (next_t <= 0.0 || p_at < next_t) next_t = p_at;
     }
+    f64 ram_at = app_ram_treemap_next_refresh_sec(app);
+    if (ram_at > 0.0 && (next_t <= 0.0 || ram_at < next_t)) {
+        next_t = ram_at;
+    }
     return next_t;
 }
 
@@ -133,6 +138,7 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
 #ifndef _WIN32
     os_set_window_icon(kChanWindowIcons, countof(kChanWindowIcons));
 #endif
+    os_font_refresh_screen_info();
 
     i32 fb_w = 0;
     i32 fb_h = 0;
@@ -155,6 +161,9 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
     }
     OS_Loop loop = {0};
     loop.dirty = 1;
+    b32 prewarm_pending = 1;
+    f32 prev_zoom = app->zoom;
+    f64 last_activity_t = os_now_sec();
 
 #ifdef CHANDESK_BENCH
     static const f64 kBenchStartupSec = 1.8;
@@ -165,6 +174,7 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
     while (!os_window_should_close()) {
         f64 now = 0.0;
         f64 next_timer = chan_next_timer_deadline(app);
+        loop_cfg.max_wait_ms = (prewarm_pending && !loop.animating) ? PREWARM_IDLE_WAIT_MS : 0;
 #ifdef CHANDESK_BENCH
         if (startup_only) {
             f64 stop_at = start_t + kBenchStartupSec;
@@ -172,10 +182,12 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
         }
 #endif
         b32 woke = chan_jobs_take_wakeup();
+        if (woke) scroll_blit_invalidate_cache(&app->scroll_blit);
         OS_StepAction act = os_loop_step(&loop, &loop_cfg, &inp, woke, next_timer, &now);
         if (os_window_should_close()) break;
 
         if (act == OS_STEP_RENDER) {
+            last_activity_t = now;
             u32 *pixels = os_window_pixels(&fb_w, &fb_h);
             if (pixels && fb_w > 0 && fb_h > 0) {
                 PROF_BEGIN("frame_total");
@@ -186,6 +198,10 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
                 os_window_present();
                 PROF_END();
                 chan_image_flush_retired();
+                if (f32_abs(app->zoom - prev_zoom) >= kPrewarmZoomEps) {
+                    prev_zoom = app->zoom;
+                    prewarm_pending = 1;
+                }
                 PROF_END();
             }
         } else if (act == OS_STEP_TIMER_ONLY) {
@@ -203,6 +219,9 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
                 app->page_cat_pending_board[0]) {
                 app_tick_background_tasks(app, now);
             }
+        } else if (prewarm_pending && !loop.animating && !loop.dirty &&
+                   (now - last_activity_t) >= kPrewarmIdleDelaySec) {
+            prewarm_pending = app_idle_prewarm_zoom_step(app);
         }
 
 #ifdef CHANDESK_BENCH

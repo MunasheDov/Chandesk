@@ -42,6 +42,7 @@ enum {
     CHAN_THUMB_MAX_MB        = 4,
     CHAN_BOARDS_MAX_MB       = 4,
     CHAN_FNV_OFFSET_LO       = 0,
+    CHAN_IMG_LABEL_CAP       = 48,
 };
 
 static const f64 kMsToSec = 0.001;
@@ -137,8 +138,19 @@ void          chan_image_bump_view_gen(void);
 void          chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max_count);
 void          chan_prefetch_thread_images(const ThreadData *td, i32 max_w, i32 max_h, i32 max_count);
 void          chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_idle_sec);
+typedef struct {
+    u64  key_hash;
+    u64  mem_bytes;
+    i32  w;
+    i32  h;
+    i32  frame_count;
+    b32  is_thumb;
+    char label[CHAN_IMG_LABEL_CAP];
+} ChanImgRamItem;
+
 void          chan_image_flush_retired(void);
 void          chan_image_clear_ram_cache(void);
+isize         chan_image_ram_snapshot(ChanImgRamItem *out, isize cap, u64 *out_retired_bytes);
 void          chan_save_media_async(const char *url, const char *suggested_filename);
 void          chan_clipboard_copy_media_async(const char *url);
 b32           chan_clipboard_poll_status(char out_msg[ERR_CAP]);

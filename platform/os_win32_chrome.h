@@ -172,3 +172,38 @@ void os_window_toggle_maximize(void) {
 b32 os_window_is_maximized(void) {
     return (g_win.hwnd && !g_win.fullscreen && IsZoomed(g_win.hwnd)) ? 1 : 0;
 }
+
+b32 os_mem_info(OS_MemInfo *out) {
+    if (!out) return 0;
+    mem_zero(out, sizeof(*out));
+    PROCESS_MEMORY_COUNTERS_EX pmc = {0};
+    pmc.cb = sizeof(pmc);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof(pmc))) {
+        u64 rss = (u64)pmc.WorkingSetSize;
+        u64 priv = (u64)pmc.PrivateUsage;
+        u64 priv_ws = priv < rss ? priv : rss;
+        out->rss_bytes = rss;
+        out->private_bytes = priv_ws;
+        out->shared_bytes = rss > priv_ws ? (rss - priv_ws) : 0;
+        out->has_split = 1;
+        return 1;
+    }
+    return 0;
+}
+
+f64 os_rss_mb(void) {
+    OS_MemInfo info = {0};
+    if (os_mem_info(&info)) {
+        return (f64)info.rss_bytes / WIN32_BYTES_PER_MB;
+    }
+    return 0.0;
+}
+
+u64 os_window_fb_bytes(i32 *out_buf_count, i32 *out_w, i32 *out_h) {
+    i32 n = (g_win.dib && g_win.pixels && g_win.fb_w > 0 && g_win.fb_h > 0) ? 1 : 0;
+    if (out_buf_count) *out_buf_count = n;
+    if (out_w) *out_w = g_win.fb_w;
+    if (out_h) *out_h = g_win.fb_h;
+    if (n <= 0) return 0;
+    return (u64)g_win.fb_w * (u64)g_win.fb_h * (u64)sizeof(u32);
+}

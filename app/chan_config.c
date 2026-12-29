@@ -28,8 +28,10 @@ enum {
     INI_WIN_POS_BOTH  = 3,
     INI_SETTINGS_HDR_LEN = 11,
     INI_QUICK_BOARDS_HDR_LEN = 13,
+    INI_FONT_HDR_LEN     = 5,
     INI_HIDDEN_HDR_LEN   = 10,
     INI_READ_HDR_LEN     = 8,
+    INI_FONT_ARENA_KB    = 64,
 };
 
 static i64 g_last_saved_cfg_mtime = 0;
@@ -122,6 +124,20 @@ static void ini_apply_setting_kv(AppState *app, Str key, Str val, i32 *out_activ
                 break;
             }
         }
+    } else if (str_eq_nocase(key, STR("font"))) {
+        Str v = str_trim(val);
+        if (v.len > 0) {
+            cstr_copy(app->font_family, (isize)sizeof(app->font_family), v);
+        }
+    } else if (str_eq_nocase(key, STR("font_size")) && str_parse_i64(val, &iv)) {
+        app->font_size = i32_clamp(CHAN_FONT_SIZE_MIN, (i32)iv, CHAN_FONT_SIZE_MAX);
+    } else if (str_eq_nocase(key, STR("font_render"))) {
+        for (i32 i = 0; i < OS_FONT_RENDER_COUNT; ++i) {
+            if (str_eq_nocase(val, str_from_cstr(kFontRenderKeys[i]))) {
+                app->font_render_mode = (OS_FontRenderMode)i;
+                break;
+            }
+        }
     } else if (str_eq_nocase(key, STR("board"))) {
         if (str_is_board_code(val)) {
             cstr_copy(app->initial_board, (isize)sizeof(app->initial_board), val);
@@ -143,6 +159,13 @@ static void ini_apply_setting_kv(AppState *app, Str key, Str val, i32 *out_activ
         app->scroll_speed = f32_clamp(app->tw.scroll_speed_min, fv, app->tw.scroll_speed_max);
     } else if (str_eq_nocase(key, STR("show_video_type")) && str_parse_i64(val, &iv)) {
         app->show_video_type = (iv != 0);
+    } else if (str_eq_nocase(key, STR("board_view"))) {
+        for (i32 i = 0; i < BOARD_DISP_COUNT; ++i) {
+            if (str_eq_nocase(val, str_from_cstr(kBoardDisplayKeys[i]))) {
+                app->board_view_mode = (BoardDisplayMode)i;
+                break;
+            }
+        }
     } else if (out_active_tab && str_eq_nocase(key, STR("width")) && str_parse_i64(val, &iv)) {
         app->saved_win.w = i32_clamp(INI_WIN_MIN_W, (i32)iv, INI_WIN_MAX_W);
     } else if (out_active_tab && str_eq_nocase(key, STR("height")) && str_parse_i64(val, &iv)) {
@@ -171,6 +194,9 @@ static void ini_apply_setting_kv(AppState *app, Str key, Str val, i32 *out_activ
 b32 app_load_config(AppState *app) {
     app->tw              = chan_tweaks_defaults();
     app->theme_id        = THEME_TOMORROW;
+    cstr_copy_cstr(app->font_family, (isize)sizeof(app->font_family), CHAN_DEFAULT_FONT_FAMILY);
+    app->font_size       = CHAN_DEFAULT_FONT_SIZE;
+    app->font_render_mode = OS_FONT_RENDER_AUTO;
     app->sfw_only        = 1;
     app->zoom            = 1.0f;
     app->volume          = 0.5f;
@@ -179,6 +205,7 @@ b32 app_load_config(AppState *app) {
     app->scroll_speed    = 1.0f;
     app->os_scroll_mult  = os_detect_scroll_multiplier();
     app->show_video_type = 0;
+    app->board_view_mode = BOARD_DISP_CATALOG;
     app->saved_win       = (OS_WindowPlacement){ 0, 0, app->tw.default_win_w, app->tw.default_win_h, 0, 0 };
     cstr_copy_cstr(app->update_url, (isize)sizeof(app->update_url), CHAN_DEFAULT_UPDATE_URL);
     app->next_tab_id     = 1;
@@ -374,9 +401,84 @@ b32 app_reload_config_if_changed(AppState *app, f64 now_sec) {
         else if (sec == INI_SEC_TWEAKS) (void)chan_tweaks_apply_kv(&app->tw, key, val);
     }
     arena_temp_end(tmp);
+    (void)os_font_set_family(app->font_family);
+    os_font_set_render_mode(app->font_render_mode);
     for (i32 i = 0; i < app->tab_count; ++i) app->tabs[i].layout_gen++;
     app_set_status(app, "Reloaded config.ini");
     return 1;
+}
+
+void app_ensure_font_families(AppState *app) {
+    if (!app || app->font_families_loaded) return;
+    app->font_families_loaded = 1;
+    if (!app->font_list_arena.base) {
+        app->font_list_arena = arena_create(KB(INI_FONT_ARENA_KB));
+    }
+    OS_FontFamily *buf = arena_push(&app->font_list_arena, OS_FontFamily, MAX_FONT_FAMILIES);
+    if (!buf) return;
+    isize n = os_font_list_families(buf, MAX_FONT_FAMILIES);
+    app->font_families = buf;
+    app->font_family_count = n;
+}
+
+void app_apply_font_family_live(AppState *app, const char *family_name) {
+    if (!app) return;
+    const char *target = (family_name && family_name[0]) ? family_name : CHAN_DEFAULT_FONT_FAMILY;
+    if (cstr_eq(app->font_family, target)) return;
+    if (!os_font_set_family(target)) return;
+    cstr_copy_cstr(app->font_family, (isize)sizeof(app->font_family), target);
+    app->hover_quote.active = 0;
+    for (i32 i = 0; i < app->tab_count; ++i) app->tabs[i].layout_gen++;
+}
+
+void app_set_font_family(AppState *app, const char *family_name) {
+    if (!app) return;
+    const char *target = (family_name && family_name[0]) ? family_name : CHAN_DEFAULT_FONT_FAMILY;
+    b32 changed = !cstr_eq(app->font_family, target);
+    if (changed) {
+        if (!os_font_set_family(target)) return;
+        cstr_copy_cstr(app->font_family, (isize)sizeof(app->font_family), target);
+        app->hover_quote.active = 0;
+        for (i32 i = 0; i < app->tab_count; ++i) app->tabs[i].layout_gen++;
+    }
+    app->config_save_state = CFG_SAVE_IMMEDIATE;
+    app_set_status(app, "Font: %s", app->font_family);
+}
+
+void app_set_font_size(AppState *app, i32 px) {
+    if (!app) return;
+    i32 clamped = i32_clamp(CHAN_FONT_SIZE_MIN, px, CHAN_FONT_SIZE_MAX);
+    if (clamped == app->font_size) return;
+    app->font_size = clamped;
+    app->config_save_state = CFG_SAVE_IMMEDIATE;
+    app->hover_quote.active = 0;
+    for (i32 i = 0; i < app->tab_count; ++i) app->tabs[i].layout_gen++;
+    app_set_status(app, "Font size: %dpx", clamped);
+}
+
+void app_apply_font_render_live(AppState *app, OS_FontRenderMode mode) {
+    if (!app || mode >= OS_FONT_RENDER_COUNT) return;
+    if (app->font_render_mode == mode) return;
+    app->font_render_mode = mode;
+    os_font_set_render_mode(mode);
+    app->hover_quote.active = 0;
+    for (i32 i = 0; i < app->tab_count; ++i) app->tabs[i].layout_gen++;
+}
+
+void app_set_font_render_mode(AppState *app, OS_FontRenderMode mode) {
+    if (!app || mode >= OS_FONT_RENDER_COUNT) return;
+    app->font_render_mode = mode;
+    os_font_set_render_mode(mode);
+    app->hover_quote.active = 0;
+    for (i32 i = 0; i < app->tab_count; ++i) app->tabs[i].layout_gen++;
+    app->config_save_state = CFG_SAVE_IMMEDIATE;
+    if (mode == OS_FONT_RENDER_AUTO) {
+        OS_FontRenderMode eff = os_font_effective_render_mode();
+        const char *eff_lbl = (eff < OS_FONT_RENDER_COUNT) ? kFontRenderLabels[eff] : "Grayscale";
+        app_set_status(app, "Font rendering: Auto (%s)", eff_lbl);
+    } else {
+        app_set_status(app, "Font rendering: %s", kFontRenderLabels[mode]);
+    }
 }
 
 void app_save_config(const AppState *app) {
@@ -389,6 +491,12 @@ void app_save_config(const AppState *app) {
 
     ini_raw(&io, "[settings]\n", INI_SETTINGS_HDR_LEN);
     ini_fmt(&io, "theme=%s\n", app_theme(app)->key);
+    ini_raw(&io, "font=", INI_FONT_HDR_LEN);
+    ini_sanitized_cstr(&io, app->font_family[0] ? app->font_family : CHAN_DEFAULT_FONT_FAMILY);
+    ini_raw(&io, "\n", 1);
+    ini_fmt(&io, "font_size=%d\n", app->font_size > 0 ? app->font_size : CHAN_DEFAULT_FONT_SIZE);
+    ini_fmt(&io, "font_render=%s\n",
+            kFontRenderKeys[app->font_render_mode < OS_FONT_RENDER_COUNT ? app->font_render_mode : OS_FONT_RENDER_AUTO]);
     ini_fmt(&io, "board=%s\n", board);
     ini_raw(&io, "quick_boards=", INI_QUICK_BOARDS_HDR_LEN);
     ini_sanitized_cstr(&io, app->quick_boards);
@@ -400,6 +508,7 @@ void app_save_config(const AppState *app) {
     ini_fmt(&io, "scroll_override=%d\n", app->scroll_override ? 1 : 0);
     ini_fmt(&io, "scroll_speed=%.2f\n", (f64)app->scroll_speed);
     ini_fmt(&io, "show_video_type=%d\n", app->show_video_type ? 1 : 0);
+    ini_fmt(&io, "board_view=%s\n", kBoardDisplayKeys[i32_clamp(0, (i32)app->board_view_mode, BOARD_DISP_COUNT - 1)]);
     ini_fmt(&io, "width=%d\n", app->saved_win.w);
     ini_fmt(&io, "height=%d\n", app->saved_win.h);
     if (app->saved_win.has_pos) {

@@ -20,6 +20,8 @@ enum {
     PARSE_BOARD_MAX_LEN    = 12,
     PARSE_THREAD_KW_LEN    = 7,
     PARSE_RES_KW_LEN       = 4,
+    PARSE_CATALOG_PFX_LEN  = 8,
+    PARSE_HEX_SHIFT        = 4,
     PARSE_YT_ID_MIN        = 10,
     PARSE_YT_ID_MAX        = 16,
     PARSE_SHORTS_LEN       = 8,
@@ -93,9 +95,45 @@ static inline b32 is_4chan_host(Str host) {
            str_eq_nocase(host, STR("a.4cdn.org"));
 }
 
-static inline b32 parse_4chan_ref(Str raw, b32 allow_shorthand,
-                                  Str *out_board, i64 *out_thread, i64 *out_post) {
+static inline i32 parse_hex_nibble(u8 c) {
+    if (c >= '0' && c <= '9') return (i32)(c - '0');
+    if (c >= 'a' && c <= 'f') return (i32)(c - 'a' + PARSE_DEC_BASE);
+    if (c >= 'A' && c <= 'F') return (i32)(c - 'A' + PARSE_DEC_BASE);
+    return -1;
+}
+
+static inline isize chan_decode_search_query(char *dst, isize cap, Str src) {
+    if (!dst || cap <= 0) return 0;
+    isize out = 0;
+    for (isize i = 0; i < src.len && out + 1 < cap; ++i) {
+        if (src.data[i] == '%' && i + 2 < src.len) {
+            i32 hi = parse_hex_nibble(src.data[i + 1]);
+            i32 lo = parse_hex_nibble(src.data[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                u8 byte = (u8)((hi << PARSE_HEX_SHIFT) | lo);
+                if (byte != 0) dst[out++] = (char)byte;
+                i += 2;
+                continue;
+            }
+        }
+        dst[out++] = (char)src.data[i];
+    }
+    dst[out] = 0;
+    return out;
+}
+
+static inline Str parse_catalog_frag_search(Str frag) {
+    if (frag.len >= 2 && (frag.data[0] == 's' || frag.data[0] == 'S') && frag.data[1] == '=') {
+        return str_trim(str_slice(frag, 2, frag.len));
+    }
+    return STR_EMPTY;
+}
+
+static inline b32 parse_4chan_ref_ex(Str raw, b32 allow_shorthand,
+                                     Str *out_board, i64 *out_thread, i64 *out_post,
+                                     Str *out_search) {
     Str s = str_trim(raw);
+    if (out_search) *out_search = STR_EMPTY;
     if (s.len == 0) return 0;
 
     Str path = s;
@@ -148,13 +186,20 @@ static inline b32 parse_4chan_ref(Str raw, b32 allow_shorthand,
     if (out_thread) *out_thread = 0;
     if (out_post) *out_post = 0;
 
+    Str frag_search = parse_catalog_frag_search(frag);
     if (!c1.ok || c1.tail.len == 0) {
+        if (out_search && frag_search.len > 0) *out_search = frag_search;
         return allow_shorthand || (s.len > 0 && (had_host || s.data[s.len - 1] == '/'));
     }
 
     Str rest = c1.tail;
     if (str_eq_nocase(rest, STR("catalog")) || str_eq_nocase(rest, STR("catalog.json")) ||
         str_eq_nocase(rest, STR("archive"))) {
+        if (out_search && frag_search.len > 0) *out_search = frag_search;
+        return 1;
+    }
+    if (str_starts_with_nocase(rest, STR("catalog/"))) {
+        if (out_search) *out_search = str_trim(str_slice(rest, PARSE_CATALOG_PFX_LEN, rest.len));
         return 1;
     }
     b32 had_thread_kw = str_starts_with_nocase(rest, STR("thread/"));
@@ -175,9 +220,13 @@ static inline b32 parse_4chan_ref(Str raw, b32 allow_shorthand,
     }
     i64 th_no = 0;
     if (!str_parse_i64(id_tok, &th_no) || th_no <= 0) {
+        if (allow_shorthand && !had_thread_kw && out_search) {
+            *out_search = str_trim(rest);
+        }
         return allow_shorthand;
     }
     if (!had_thread_kw && had_host && th_no <= PARSE_DEC_BASE) {
+        if (out_search && frag_search.len > 0) *out_search = frag_search;
         return 1;
     }
     if (out_thread) *out_thread = th_no;
@@ -188,6 +237,11 @@ static inline b32 parse_4chan_ref(Str raw, b32 allow_shorthand,
     }
     if (out_post) *out_post = pno;
     return 1;
+}
+
+static inline b32 parse_4chan_ref(Str raw, b32 allow_shorthand,
+                                  Str *out_board, i64 *out_thread, i64 *out_post) {
+    return parse_4chan_ref_ex(raw, allow_shorthand, out_board, out_thread, out_post, 0);
 }
 
 static inline b32 parse_href_post_no(Str href, i64 *out_no) {
@@ -749,6 +803,11 @@ static inline void parse_comment_tokens(Arena *a, Str com_html, Str board_code, 
  * Post Finalizer & Arena-Only O(N) Backlinks Builder (uses generated PostIdxMap!)
  * ============================================================================ */
 
+static inline b32 post_name_is_searchable(Str name) {
+    Str trimmed = str_trim(name);
+    return trimmed.len > 0 && !str_eq(trimmed, STR("Anonymous"));
+}
+
 static inline void post_finalize(Arena *a, Post *p, Str board_code, i64 op_no, b32 parse_tokens) {
     p->board = board_code;
     if (p->name.len == 0) p->name = STR("Anonymous");
@@ -783,11 +842,29 @@ static inline void post_finalize(Arena *a, Post *p, Str board_code, i64 op_no, b
     if (parse_tokens && p->com_raw.len > 0) {
         parse_comment_tokens(a, p->com_raw, board_code, op_no, &p->tokens, &p->token_count);
     }
+    if (p->token_count > 0) {
+        isize total_len = 0;
+        for (isize ti = 0; ti < p->token_count; ++ti) total_len += p->tokens[ti].text.len;
+        if (total_len > 0) {
+            u8 *buf = arena_push_raw(a, u8, total_len + 1);
+            isize off = 0;
+            for (isize ti = 0; ti < p->token_count; ++ti) {
+                Str tt = p->tokens[ti].text;
+                if (tt.len > 0) {
+                    mem_copy(buf + off, tt.data, (usize)tt.len);
+                    off += tt.len;
+                }
+            }
+            buf[off] = 0;
+            p->com_plain = str_make(buf, off);
+        }
+    }
 
+    Str sname = post_name_is_searchable(p->name) ? p->name : STR_EMPTY;
     p->search_blob = str_fmt(a, "%lld %.*s %.*s %.*s %.*s %.*s %.*s",
                              p->no,
                              (i32)p->sub.len, p->sub.cdata,
-                             (i32)p->name.len, p->name.cdata,
+                             (i32)sname.len, sname.cdata,
                              (i32)p->trip.len, p->trip.cdata,
                              (i32)p->poster_id.len, p->poster_id.cdata,
                              (i32)p->filename.len, p->filename.cdata,

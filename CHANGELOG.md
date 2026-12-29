@@ -1,0 +1,41 @@
+# Changelog
+
+## v0.1.7 (2026-12-29)
+- Added a classic board view alongside the catalog grid, with sort and view controls in the top bar.
+- Added font family, font size, and text rendering settings, with Arimo as the default font.
+- Added subpixel text rendering with automatic screen detection and kerning.
+- Made zooming and scrolling faster and kept your place while zooming.
+- Highlighted Ctrl+F matches inside posts and added catalog search support in the address bar.
+- Added a changelog to the updater popover.
+- Added a clickable memory breakdown panel to the status bar.
+- Fixed quote hover card placement.
+
+## v0.1.6 (2026-12-29)
+- Added post, file, IP, and page counts to the top bar in threads.
+- Added buttons to expand all images or preload thread media.
+- Changed window control buttons to square shapes.
+- Reduced scroll movement when expanding an image in a thread.
+
+## v0.1.5 (2026-12-29)
+- Shortened the top bar and moved settings under a gear button.
+- Added a find bar for threads and catalogs (Ctrl+F).
+- Raised the size limit for embedded videos.
+
+## v0.1.4 (2026-12-29)
+- Background tabs now refresh on their own timer.
+- Highlighted available updates in green on the status bar.
+
+## v0.1.3 (2026-12-29)
+- Fixed memory leaks during long browsing sessions.
+
+## v0.1.2 (2026-12-29)
+- Fixed loading of large JPEG images on Windows and Linux.
+
+## v0.1.1 (2026-12-28)
+- Added middle-click autoscroll.
+- Added hover cards for cross-thread quote links.
+- Fixed text selection and copying in posts.
+
+## v0.1.0 (2026-12-28)
+- First release of ChanDesk for Linux and Windows.
+- Includes catalog grid, thread view, tabs, media hover previews, and built-in updates.

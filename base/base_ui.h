@@ -68,6 +68,74 @@ static inline i32 ui_font_px(f32 scale, f32 base_px) {
     return i32_clamp(UI_FONT_PX_MIN, (i32)(base_px * scale + 0.5f), UI_FONT_PX_MAX);
 }
 
+/* ---- RectCut Immediate-Mode UI Layout (Zero-Allocation Rectangle Slicing) ---- */
+
+static inline Rect rect_cut_left(Rect *r, i32 a) {
+    i32 n = i32_clamp(0, a, i32_max(0, r->w));
+    Rect out = rect_make(r->x, r->y, n, r->h);
+    r->x += n;
+    r->w -= n;
+    return out;
+}
+
+static inline Rect rect_cut_right(Rect *r, i32 a) {
+    i32 n = i32_clamp(0, a, i32_max(0, r->w));
+    r->w -= n;
+    return rect_make(r->x + r->w, r->y, n, r->h);
+}
+
+static inline Rect rect_cut_top(Rect *r, i32 a) {
+    i32 n = i32_clamp(0, a, i32_max(0, r->h));
+    Rect out = rect_make(r->x, r->y, r->w, n);
+    r->y += n;
+    r->h -= n;
+    return out;
+}
+
+static inline Rect rect_cut_bottom(Rect *r, i32 a) {
+    i32 n = i32_clamp(0, a, i32_max(0, r->h));
+    r->h -= n;
+    return rect_make(r->x, r->y + r->h, r->w, n);
+}
+
+static inline Rect rect_get_left(Rect r, i32 a) {
+    i32 n = i32_clamp(0, a, i32_max(0, r.w));
+    return rect_make(r.x, r.y, n, r.h);
+}
+
+static inline Rect rect_get_right(Rect r, i32 a) {
+    i32 n = i32_clamp(0, a, i32_max(0, r.w));
+    return rect_make(r.x + r.w - n, r.y, n, r.h);
+}
+
+static inline Rect rect_get_top(Rect r, i32 a) {
+    i32 n = i32_clamp(0, a, i32_max(0, r.h));
+    return rect_make(r.x, r.y, r.w, n);
+}
+
+static inline Rect rect_get_bottom(Rect r, i32 a) {
+    i32 n = i32_clamp(0, a, i32_max(0, r.h));
+    return rect_make(r.x, r.y + r.h - n, r.w, n);
+}
+
+static inline Rect rect_pad_xy(Rect r, i32 px, i32 py) {
+    return rect_make(r.x + px, r.y + py, i32_max(0, r.w - px * 2), i32_max(0, r.h - py * 2));
+}
+
+static inline Rect rect_pad(Rect r, i32 p) {
+    return rect_pad_xy(r, p, p);
+}
+
+static inline Rect rect_center_x(Rect r, i32 w) {
+    i32 nw = i32_min(i32_max(0, w), i32_max(0, r.w));
+    return rect_make(r.x + (r.w - nw) / 2, r.y, nw, r.h);
+}
+
+static inline Rect rect_center_y(Rect r, i32 h) {
+    i32 nh = i32_min(i32_max(0, h), i32_max(0, r.h));
+    return rect_make(r.x, r.y + (r.h - nh) / 2, r.w, nh);
+}
+
 /* ---- Generic Widget Style & Per-Frame Context ---- */
 
 typedef struct {
@@ -661,21 +729,21 @@ static inline b32 ui_checkbox(const UiFrame *ui, Rect r, Str label, i32 font_px,
         draw_rect_fill(ui->c, r, st->hover_bg);
     }
     i32 box_sz = i32_clamp(UI_CHECK_BOX_MIN, ui_sc(z, UI_CHECK_BOX_SZ, UI_CHECK_BOX_MIN), i32_max(UI_CHECK_BOX_MIN, r.h - UI_CHECK_BOX_PAD));
-    i32 bx = r.x + ui_sc(z, UI_CHECK_PAD_X, UI_CHECK_INS_MIN);
-    i32 by = r.y + (r.h - box_sz) / 2;
-    Rect box = rect_make(bx, by, box_sz, box_sz);
+    Rect rem = r;
+    (void)rect_cut_left(&rem, ui_sc(z, UI_CHECK_PAD_X, UI_CHECK_INS_MIN));
+    Rect box = rect_center_y(rect_cut_left(&rem, box_sz), box_sz);
     draw_rect_fill(ui->c, box, checked ? st->accent_bg : st->input_bg);
     draw_rect_outline(ui->c, box, hot ? st->active_border : st->input_border, 1);
     if (checked) {
         i32 ins = i32_max(UI_CHECK_INS_MIN, ui_sc(z, UI_CHECK_INS, UI_CHECK_INS_MIN));
-        draw_rect_fill(ui->c, rect_make(box.x + ins, box.y + ins,
-                                        i32_max(2, box.w - ins * 2), i32_max(2, box.h - ins * 2)),
+        Rect inner_box = rect_pad(box, ins);
+        draw_rect_fill(ui->c, rect_make(inner_box.x, inner_box.y, i32_max(2, inner_box.w), i32_max(2, inner_box.h)),
                        st->highlight);
     }
     OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, font_px);
-    i32 tx = bx + box_sz + ui_sc(z, UI_CHECK_GAP, UI_CHECK_GAP_MIN);
-    i32 ty = r.y + (r.h - fm.line_height) / 2;
-    draw_text(ui->c, OS_FONT_REGULAR, font_px, tx, ty, label, st->text);
+    (void)rect_cut_left(&rem, ui_sc(z, UI_CHECK_GAP, UI_CHECK_GAP_MIN));
+    i32 ty = rem.y + (rem.h - fm.line_height) / 2;
+    draw_text(ui->c, OS_FONT_REGULAR, font_px, rem.x, ty, label, st->text);
     return hot && ui->inp->btn_pressed[OS_MBTN_LEFT];
 }
 
@@ -762,11 +830,12 @@ static inline UiMenuResult ui_menu_list(const UiFrame *ui, Rect pop_rect, i32 pa
                                         const char *const *labels, i32 count, i32 selected_idx, b32 allow_click) {
     UiMenuResult res = { -1, -1 };
     const UiStyle *st = ui->style;
-    i32 inner_x = pop_rect.x + pad;
-    i32 inner_w = i32_max(1, pop_rect.w - pad * 2);
+    Rect inner = rect_pad(pop_rect, pad);
+    if (inner.w < 1) inner.w = 1;
 
+    Rect hit_rem = inner;
     for (i32 i = 0; i < count; ++i) {
-        Rect row = rect_make(inner_x, pop_rect.y + pad + i * row_h, inner_w, row_h);
+        Rect row = rect_cut_top(&hit_rem, row_h);
         if (ui->allow_input && rect_contains(row, ui->inp->mouse_x, ui->inp->mouse_y)) {
             res.hovered_idx = i;
             if (ui->cursor) *ui->cursor = OS_CURSOR_HAND;
@@ -779,8 +848,9 @@ static inline UiMenuResult ui_menu_list(const UiFrame *ui, Rect pop_rect, i32 pa
 
     OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, font_px);
     i32 text_pad = ui_sc(ui->scale, UI_MENU_TEXT_PAD, UI_MENU_TEXT_PAD_MIN);
+    Rect draw_rem = inner;
     for (i32 i = 0; i < count; ++i) {
-        Rect row = rect_make(inner_x, pop_rect.y + pad + i * row_h, inner_w, row_h);
+        Rect row = rect_cut_top(&draw_rem, row_h);
         b32 is_hov = (i == res.hovered_idx);
         b32 is_sel = (i == selected_idx && res.hovered_idx < 0);
         if (is_hov) {

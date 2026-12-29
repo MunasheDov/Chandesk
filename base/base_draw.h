@@ -6,6 +6,7 @@
  * + O(1) ASCII font page lookup; runs identically in headless tests and platform framebuffers.
  */
 
+#include "base_img_cache.h"
 #include "base_os.h"
 
 #if defined(__SSE2__)
@@ -110,8 +111,9 @@ typedef struct {
     i32   w;
     i32   h;
     Rect  clip_stack[CLIP_STACK_MAX];
-    i32   clip_depth;
-    Rect  clip;
+    i32            clip_depth;
+    Rect           clip;
+    ImgScaleCache *img_cache;
 } SwCanvas;
 
 static inline void canvas_init(SwCanvas *c, u32 *pixels, i32 w, i32 h) {
@@ -120,6 +122,7 @@ static inline void canvas_init(SwCanvas *c, u32 *pixels, i32 w, i32 h) {
     c->h = i32_max(0, h);
     c->clip_depth = 0;
     c->clip = rect_make(0, 0, c->w, c->h);
+    c->img_cache = 0;
 }
 
 static inline void canvas_push_clip(SwCanvas *c, Rect r) {
@@ -224,6 +227,25 @@ static inline BASE_DRAW_HOT void draw_image_scaled(SwCanvas *c, const u32 *src, 
 
     i32 cw = cr.w;
     i32 ox = cr.x - dst.x;
+
+    if (c->img_cache && img_scale_cache_eligible(sw, sh, dst.w, dst.h)) {
+        u64 sig = 0;
+        const u32 *cached = img_scale_cache_lookup(c->img_cache, src, sw, sh, dst.w, dst.h, &sig);
+        if (!cached) {
+            u32 *buf = img_scale_cache_begin_insert(c->img_cache, src, sw, sh, dst.w, dst.h, sig);
+            if (buf) {
+                SwCanvas tmp;
+                canvas_init(&tmp, buf, dst.w, dst.h);
+                draw_image_scaled(&tmp, src, sw, sh, rect_make(0, 0, dst.w, dst.h));
+                cached = buf;
+            }
+        }
+        if (cached) {
+            src = cached;
+            sw = dst.w;
+            sh = dst.h;
+        }
+    }
 
     /* Fast 1:1 path with 4-pixel-wide SSE2 opaque burst copy */
     if (sw == dst.w && sh == dst.h) {
@@ -434,107 +456,106 @@ enum {
     DECO_STRIKETHROUGH    = 1u << 2,
 };
 
+#include "base_text_blend.h"
+
 static inline BASE_DRAW_HOT i32 draw_text_deco(SwCanvas *c, OS_FontStyle style, i32 px, i32 x, i32 y,
                                                Str text, Color col, TextDeco deco) {
     if (text.len <= 0 || col.a == 0) return 0;
     const OS_FontPage *pg = os_font_page(style, px);
     OS_FontMetrics fm = pg ? pg->metrics : os_font_metrics(style, px);
     i32 base_y = y + fm.ascent;
-    i32 pen_x = x;
+    i32 pen_x_26_6 = x << OS_FONT_ADV_SHIFT;
 
     if (c->pixels && (y + fm.line_height + DRAW_TEXT_CLIP_PAD < c->clip.y || y - DRAW_TEXT_CLIP_PAD >= c->clip.y + c->clip.h)) {
         return os_text_width(style, px, text);
     }
 
-    u32 col_rb = ((u32)col.r << 16) | (u32)col.b;
-    u32 col_g  = (u32)col.g;
-    u32 col_px = color_pack_xrgb(col);
-    b32 col_opaque = (col.a == RGBA_MAX);
-    i32 tab_w = pg ? (i32_max(TAB_SPACE_COUNT, (i32)pg->ascii_adv[0]) * TAB_SPACE_COUNT)
-                   : (i32_max(TAB_SPACE_COUNT, os_font_glyph(style, px, ' ').advance) * TAB_SPACE_COUNT);
+    const u8 *clut = text_select_contrast_lut(col);
+    OS_FontRenderMode eff_mode = os_font_effective_render_mode();
+    b32 is_lcd_mode = (eff_mode == OS_FONT_RENDER_RGB || eff_mode == OS_FONT_RENDER_BGR);
+    u32 str_bg = 0;
+    const TextBlendPairLut *str_lut = 0;
+    if (c->pixels && c->clip.w > 0 && c->clip.h > 0) {
+        i32 sx = i32_clamp(c->clip.x, x, c->clip.x + c->clip.w - 1);
+        i32 sy = i32_clamp(c->clip.y, y, c->clip.y + c->clip.h - 1);
+        str_bg = c->pixels[(usize)sy * (usize)c->w + (usize)sx] | ARGB_ALPHA_MASK;
+        str_lut = text_blend_lut_get(col, str_bg, clut);
+    }
+    i32 sp_adv_26_6 = (pg && pg->ascii_adv_26_6[0] > 0)
+        ? (i32)pg->ascii_adv_26_6[0]
+        : (i32_max(TAB_SPACE_COUNT, os_font_glyph_subpx(style, px, ' ', 0).advance) << OS_FONT_ADV_SHIFT);
+    i32 tab_w_26_6 = i32_max(TAB_SPACE_COUNT << OS_FONT_ADV_SHIFT, sp_adv_26_6) * TAB_SPACE_COUNT;
 
+    u32 prev_cp = 0;
     const u8 *p = text.data;
     const u8 *end = text.data + text.len;
     while (p < end) {
         u8 b0 = *p;
-        OS_Glyph g;
-        if (pg && b0 >= ASCII_SPACE && b0 < ASCII_END) {
-            g = pg->ascii_glyph[b0 - ASCII_SPACE];
+        u32 cp = 0;
+        b32 is_ascii = (pg && b0 >= ASCII_SPACE && b0 < ASCII_END);
+        if (is_ascii) {
+            cp = (u32)b0;
             p++;
+            if (prev_cp >= ASCII_SPACE && prev_cp < ASCII_END) {
+                pen_x_26_6 += (i32)pg->ascii_kern_26_6[prev_cp - ASCII_SPACE][cp - ASCII_SPACE];
+            } else if (prev_cp != 0u) {
+                pen_x_26_6 += os_font_kerning_26_6(style, px, prev_cp, cp);
+            }
         } else {
-            u32 cp = utf8_next(&p, end);
-            if (cp == '\n' || cp == '\r') continue;
-            if (cp == '\t') {
-                pen_x += tab_w;
+            cp = utf8_next(&p, end);
+            if (cp == '\n' || cp == '\r') {
+                prev_cp = 0;
                 continue;
             }
-            g = os_font_glyph(style, px, cp);
+            if (cp == '\t') {
+                pen_x_26_6 += tab_w_26_6;
+                prev_cp = 0;
+                continue;
+            }
+            if (prev_cp != 0u) {
+                pen_x_26_6 += os_font_kerning_26_6(style, px, prev_cp, cp);
+            }
         }
 
-        if (c->pixels && g.alpha && g.w > 0 && g.h > 0) {
-            i32 gx = pen_x + g.left;
+        i32 px_x = 0;
+        i32 phase = 0;
+        i32 lcd_shift = 0;
+        if (is_lcd_mode) {
+            /* Exact 1/3-px positioning via zero-cost physical subpixel shift of phase-0 LCD glyph! */
+            i32 sub_x = (pen_x_26_6 * OS_FONT_SUBPX_CH + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
+            px_x = (sub_x >= 0) ? (sub_x / OS_FONT_SUBPX_CH)
+                                : ((sub_x - (OS_FONT_SUBPX_CH - 1)) / OS_FONT_SUBPX_CH);
+            lcd_shift = sub_x - px_x * OS_FONT_SUBPX_CH;
+            phase = 0;
+        } else {
+            i32 q = pen_x_26_6 + OS_FONT_PHASE_HALF;
+            px_x = q >> OS_FONT_ADV_SHIFT;
+            phase = (q >> OS_FONT_PHASE_SHIFT) & OS_FONT_PHASE_MASK;
+        }
+        OS_Glyph g;
+        if (is_ascii && pg->ascii_subpx_ready[phase][cp - ASCII_SPACE]) {
+            g = pg->ascii_subpx[phase][cp - ASCII_SPACE];
+        } else {
+            g = os_font_glyph_subpx(style, px, cp, phase);
+        }
+
+        if (c->pixels && str_lut && g.alpha && g.w > 0 && g.h > 0) {
+            i32 gx = px_x + g.left;
             i32 gy = base_y - g.top;
-            i32 x0 = i32_max(gx, c->clip.x);
-            i32 y0 = i32_max(gy, c->clip.y);
-            i32 x1 = i32_min(gx + g.w, c->clip.x + c->clip.w);
-            i32 y1 = i32_min(gy + g.h, c->clip.y + c->clip.h);
-            i32 gw = x1 - x0;
-            i32 sx_off = x0 - gx;
-            if (col_opaque) {
-#if defined(__SSE2__)
-                __m128i vcol = _mm_set1_epi32((i32)col_px);
-#endif
-                for (i32 yy = y0; yy < y1; ++yy) {
-                    const u8 *srow = g.alpha + (usize)(yy - gy) * (usize)g.w + (usize)sx_off;
-                    u32 *drow = c->pixels + (usize)yy * (usize)c->w + (usize)x0;
-                    i32 xx = 0;
-                    for (; xx + GLYPH_U32_BATCH <= gw; xx += GLYPH_U32_BATCH) {
-                        u32 a4 = 0;
-                        mem_copy(&a4, srow + xx, GLYPH_U32_BATCH);
-                        if (a4 == 0u) continue;
-                        if (a4 == GLYPH_A4_OPAQUE) {
-#if defined(__SSE2__)
-                            _mm_storeu_si128((__m128i *)(drow + xx), vcol);
-#else
-                            drow[xx] = col_px;
-                            drow[xx + 1] = col_px;
-                            drow[xx + 2] = col_px;
-                            drow[xx + GLYPH_BATCH_OFF3] = col_px;
-#endif
-                            continue;
-                        }
-                        for (i32 k = 0; k < GLYPH_U32_BATCH; ++k) {
-                            u32 a = srow[xx + k];
-                            if (a == 0u) continue;
-                            if (a == RGBA_MAX) drow[xx + k] = col_px;
-                            else drow[xx + k] = blend_xrgb_rb(drow[xx + k], col_rb, col_g, a);
-                        }
-                    }
-                    for (; xx < gw; ++xx) {
-                        u32 a = srow[xx];
-                        if (a == 0u) continue;
-                        if (a == RGBA_MAX) drow[xx] = col_px;
-                        else drow[xx] = blend_xrgb_rb(drow[xx], col_rb, col_g, a);
-                    }
-                }
-            } else {
-                for (i32 yy = y0; yy < y1; ++yy) {
-                    const u8 *srow = g.alpha + (usize)(yy - gy) * (usize)g.w + (usize)sx_off;
-                    u32 *drow = c->pixels + (usize)yy * (usize)c->w + (usize)x0;
-                    for (i32 xx = 0; xx < gw; ++xx) {
-                        u32 a = srow[xx];
-                        if (a == 0u) continue;
-                        u32 ea = a * (u32)col.a + SWAR_ROUND;
-                        ea = (ea + (ea >> 8)) >> 8;
-                        if (ea > 0u) drow[xx] = blend_xrgb_rb(drow[xx], col_rb, col_g, ea);
-                    }
+            if (gx + g.w + 1 > c->clip.x && gx < c->clip.x + c->clip.w) {
+                if (g.format == OS_GLYPH_SUBPX_RGB || g.format == OS_GLYPH_SUBPX_BGR) {
+                    text_blit_glyph_subpx_cached(c->pixels, c->w, c->clip, &g, gx, gy, lcd_shift, col, clut, str_bg, str_lut);
+                } else {
+                    text_blit_glyph_gray_cached(c->pixels, c->w, c->clip, &g, gx, gy, col, clut, str_bg, str_lut);
                 }
             }
         }
-        pen_x += g.advance;
+        i32 adv_26_6 = (g.adv_26_6 > 0) ? g.adv_26_6 : (g.advance << OS_FONT_ADV_SHIFT);
+        pen_x_26_6 += adv_26_6;
+        prev_cp = cp;
     }
 
-    i32 w = pen_x - x;
+    i32 w = ((pen_x_26_6 - (x << OS_FONT_ADV_SHIFT)) + OS_FONT_ADV_HALF) >> OS_FONT_ADV_SHIFT;
     if (c->pixels && w > 0 && deco != DECO_NONE) {
         if (deco & DECO_UNDERLINE) {
             draw_rect_fill(c, rect_make(x, base_y + DECO_UNDER_OFF, w, 1), col);
@@ -760,6 +781,7 @@ typedef enum {
     DRAW_ICON_CLOSE,
     DRAW_ICON_EXPAND,
     DRAW_ICON_BOLT,
+    DRAW_ICON_HOME,
 } DrawIconId;
 
 enum {
@@ -799,6 +821,14 @@ static const f32 DRAW_BOLT_TIP_Y    =  0.82f;
 static const f32 DRAW_BOLT_OUT_X    =  0.54f;
 static const f32 DRAW_BOLT_IN_X     =  0.14f;
 static const f32 DRAW_BOLT_WAIST_Y  =  0.12f;
+static const f32 DRAW_HOME_ROOF_TOP = -0.68f;
+static const f32 DRAW_HOME_ROOF_W   =  0.72f;
+static const f32 DRAW_HOME_WALL_W   =  0.46f;
+static const f32 DRAW_HOME_WALL_TOP = -0.04f;
+static const f32 DRAW_HOME_WALL_BOT =  0.62f;
+static const f32 DRAW_HOME_DOOR_W   =  0.16f;
+static const f32 DRAW_HOME_DOOR_TOP =  0.22f;
+static const f32 DRAW_HOME_DOOR_BOT =  0.66f;
 
 static inline f32 draw_sdf_seg(f32 px, f32 py, f32 ax, f32 ay, f32 bx, f32 by) {
     f32 pax = px - ax;
@@ -896,6 +926,17 @@ static inline f32 draw_sdf_icon(f32 u, f32 v, DrawIconId icon, f32 sw) {
                                   DRAW_BOLT_OUT_X, -DRAW_BOLT_WAIST_Y,
                                   -DRAW_BOLT_IN_X, -DRAW_BOLT_WAIST_Y);
             return f32_min(t0, t1);
+        }
+        case DRAW_ICON_HOME: {
+            f32 roof = draw_sdf_tri(u, v, 0.0f, DRAW_HOME_ROOF_TOP,
+                                    -DRAW_HOME_ROOF_W, 0.0f, DRAW_HOME_ROOF_W, 0.0f);
+            f32 wx = f32_abs(u) - DRAW_HOME_WALL_W;
+            f32 wy = f32_max(DRAW_HOME_WALL_TOP - v, v - DRAW_HOME_WALL_BOT);
+            f32 walls = f32_max(wx, wy);
+            f32 dx = f32_abs(u) - DRAW_HOME_DOOR_W;
+            f32 dy = f32_max(DRAW_HOME_DOOR_TOP - v, v - DRAW_HOME_DOOR_BOT);
+            f32 door = f32_max(dx, dy);
+            return f32_max(f32_min(roof, walls), -door);
         }
         default: return 1.0f;
     }

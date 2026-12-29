@@ -98,6 +98,7 @@ typedef struct {
     OS_DecodedImage  img;
     i32              anim_frame;
     f64              anim_next_t;
+    char             label[CHAN_IMG_LABEL_CAP];
 } ChanImgSlot;
 
 /* ============================================================================
@@ -227,7 +228,25 @@ static void chan_img_slot_clear_locked(ChanImgSlot *s) {
     g_img_ht_inited = 0;
 }
 
-static ChanImgSlot *chan_img_alloc_slot_locked(u64 key_hash, b32 is_thumb, f64 now_sec) {
+static void chan_img_label_from_url(const char *url, char out[CHAN_IMG_LABEL_CAP]) {
+    out[0] = 0;
+    if (!url || !url[0]) return;
+    const char *end = url + cstr_len(url);
+    const char *q = cstr_find_char(url, '?');
+    if (q && q < end) end = q;
+    const char *sl = cstr_find_last_char(url, '/');
+    const char *base = (sl && sl + 1 < end) ? (sl + 1) : url;
+    if (sl && sl > url) {
+        const char *prev = sl - 1;
+        while (prev > url && *prev != '/') --prev;
+        if (*prev == '/') prev++;
+        isize blen = (isize)(sl - prev);
+        if (blen > 0 && blen <= CHAN_BOARD_CAP) base = prev;
+    }
+    cstr_copy(out, CHAN_IMG_LABEL_CAP, str_make(base, (isize)(end - base)));
+}
+
+static ChanImgSlot *chan_img_alloc_slot_locked(u64 key_hash, const char *url, b32 is_thumb, f64 now_sec) {
     i32 free_slot = -1;
     i32 lru_slot = -1;
     u64 oldest = ~(u64)0;
@@ -248,6 +267,7 @@ static ChanImgSlot *chan_img_alloc_slot_locked(u64 key_hash, b32 is_thumb, f64 n
     s->is_thumb = is_thumb;
     s->last_use = ++g_img_use_tick;
     s->last_use_sec = now_sec;
+    chan_img_label_from_url(url, s->label);
     g_img_ht_inited = 0;
     return s;
 }
@@ -760,7 +780,7 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
         return view;
     }
 
-    if (g_job_count < CHAN_JOB_QUEUE_CAP && chan_img_alloc_slot_locked(key_hash, is_thumb, now_sec)) {
+    if (g_job_count < CHAN_JOB_QUEUE_CAP && chan_img_alloc_slot_locked(key_hash, url, is_thumb, now_sec)) {
         ChanWorkerJob j = {0};
         j.kind = CHAN_JOB_IMAGE;
         j.id = key_hash;
@@ -827,13 +847,13 @@ void chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max
         const Post *p = &cat->threads[i];
         if (!post_has_media(p) || p->thumb_url.len <= 0 || p->thumb_hash == 0) continue;
         if (chan_img_ht_find_locked(p->thumb_hash) >= 0) continue;
-        if (!chan_img_alloc_slot_locked(p->thumb_hash, 1, now_sec)) break;
-
         ChanWorkerJob j = {0};
+        cstr_copy(j.url, (isize)sizeof(j.url), p->thumb_url);
+        if (!chan_img_alloc_slot_locked(p->thumb_hash, j.url, 1, now_sec)) break;
+
         j.kind = CHAN_JOB_IMAGE;
         j.id = p->thumb_hash;
         j.req_gen = g_view_gen;
-        cstr_copy(j.url, (isize)sizeof(j.url), p->thumb_url);
         j.max_w = thumb_max;
         j.max_h = thumb_max;
         j.is_thumb = 1;
@@ -853,13 +873,13 @@ void chan_prefetch_thread_images(const ThreadData *td, i32 max_w, i32 max_h, i32
         const Post *p = &td->posts[i];
         if (!post_has_media(p) || post_is_video(p) || p->media_url.len <= 0 || p->media_hash == 0) continue;
         if (chan_img_ht_find_locked(p->media_hash) >= 0) continue;
-        if (!chan_img_alloc_slot_locked(p->media_hash, 0, now_sec)) break;
-
         ChanWorkerJob j = {0};
+        cstr_copy(j.url, (isize)sizeof(j.url), p->media_url);
+        if (!chan_img_alloc_slot_locked(p->media_hash, j.url, 0, now_sec)) break;
+
         j.kind = CHAN_JOB_IMAGE;
         j.id = p->media_hash;
         j.req_gen = g_view_gen;
-        cstr_copy(j.url, (isize)sizeof(j.url), p->media_url);
         j.max_w = max_w;
         j.max_h = max_h;
         j.is_thumb = 0;
@@ -898,6 +918,37 @@ void chan_image_clear_ram_cache(void) {
     os_mutex_unlock(g_pool_mu);
     chan_image_flush_retired();
     os_mem_trim();
+}
+
+isize chan_image_ram_snapshot(ChanImgRamItem *out, isize cap, u64 *out_retired_bytes) {
+    u64 retired = 0;
+    isize count = 0;
+    if (g_pool_state == POOL_STOPPED) {
+        if (out_retired_bytes) *out_retired_bytes = 0;
+        return 0;
+    }
+    os_mutex_lock(g_pool_mu);
+    for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
+        const ChanImgSlot *s = &g_img_cache[i];
+        if (s->state != IMG_SLOT_READY || s->mem_bytes == 0) continue;
+        if (out && count < cap) {
+            ChanImgRamItem *dst = &out[count];
+            dst->key_hash = s->key_hash;
+            dst->mem_bytes = s->mem_bytes;
+            dst->w = s->img.w;
+            dst->h = s->img.h;
+            dst->frame_count = i32_max(1, s->img.frame_count);
+            dst->is_thumb = s->is_thumb;
+            cstr_copy_cstr(dst->label, CHAN_IMG_LABEL_CAP, s->label);
+        }
+        count++;
+    }
+    for (i32 i = 0; i < g_retired_count; ++i) {
+        retired += chan_img_calc_bytes(&g_retired_imgs[i]);
+    }
+    os_mutex_unlock(g_pool_mu);
+    if (out_retired_bytes) *out_retired_bytes = retired;
+    return count;
 }
 
 static void chan_enqueue_url_job(ChanJobKind kind, const char *url, const char *save_name) {

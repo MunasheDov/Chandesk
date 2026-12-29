@@ -516,3 +516,60 @@ b32 app_reopen_closed_tab(AppState *app) {
     app_mark_session_dirty(app, 0.5);
     return 1;
 }
+
+static void app_apply_catalog_search(AppState *app, Str search) {
+    BrowserTab *tab = app_cur_tab(app);
+    if (!tab) return;
+    if (search.len > 0) {
+        char qbuf[BASE_TEXTBOX_CAP];
+        isize qlen = chan_decode_search_query(qbuf, (isize)sizeof(qbuf), search);
+        Str decoded = str_trim(str_make(qbuf, qlen));
+        if (decoded.len > 0) {
+            textbox_set(&tab->filter_box, decoded);
+            app->find_open = 1;
+            tab->scroll.cur_y = 0.0f;
+            tab->scroll.target_y = 0.0f;
+            tab->layout_gen++;
+            return;
+        }
+    }
+    textbox_clear(&tab->filter_box);
+    tab->find_match_idx = 0;
+    tab->find_match_count = 0;
+    tab->pending_find_action = FIND_ACT_NONE;
+    app->find_open = 0;
+    tab->layout_gen++;
+}
+
+void app_handle_jump_submit(AppState *app) {
+    Str raw = str_trim(textbox_str(&app->jump_box));
+    if (raw.len == 0) {
+        app->focus = FOCUS_NONE;
+        app_sync_address_bar(app);
+        return;
+    }
+
+    Str board = STR_EMPTY;
+    Str search = STR_EMPTY;
+    i64 tno = 0;
+    i64 pno = 0;
+    if (!parse_4chan_ref_ex(raw, 1, &board, &tno, &pno, &search) || board.len == 0) {
+        app_set_status(app, "Invalid 4chan URL or board: %.*s", (i32)raw.len, raw.cdata);
+        textbox_select_all(&app->jump_box);
+        return;
+    }
+
+    char board_c[NAV_BOARD_CAP];
+    cstr_copy(board_c, (isize)sizeof(board_c), board);
+    char search_c[BASE_TEXTBOX_CAP];
+    search_c[0] = 0;
+    if (search.len > 0) cstr_copy(search_c, (isize)sizeof(search_c), search);
+    app->focus = FOCUS_NONE;
+    if (tno > 0) {
+        tab_navigate_thread(app, app->active_tab, board_c, tno, STR_EMPTY, pno);
+    } else {
+        tab_navigate_catalog(app, app->active_tab, board_c, 0);
+        app_apply_catalog_search(app, str_from_cstr(search_c));
+    }
+    app_sync_address_bar(app);
+}

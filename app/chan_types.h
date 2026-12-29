@@ -57,6 +57,10 @@ typedef struct {
     Color scroll_thumb;
     Color scroll_thumb_hot;
     Color selection_bg;
+    Color find_hl_bg;
+    Color find_hl_fg;
+    Color find_cur_bg;
+    Color find_cur_fg;
 } ThemePalette;
 
 #define HEX_C(h)  { (u8)(((h) >> 16) & 0xFFu), (u8)(((h) >> 8) & 0xFFu), (u8)((h) & 0xFFu), 255 }
@@ -74,6 +78,7 @@ static const ThemePalette kThemes[THEME_COUNT] = {
         HEX_C(0x373B41), HEX_C(0xC5C8C6), HEX_C(0x181A1C), HEX_C(0x4A4F57),
         HEX_C(0x222428), HEX_C(0x1D1F21), RGBA_C(255, 255, 255, 12),
         HEX_C(0x181A1C), HEX_C(0x444952), HEX_C(0x6F9EC4), RGBA_C(95, 137, 172, 110),
+        HEX_C(0xD4B43C), HEX_C(0x111111), HEX_C(0xFF9632), HEX_C(0x111111),
     },
     {
         THEME_YOTSUBA_B, "yotsuba_b", "Yotsuba B",
@@ -86,6 +91,7 @@ static const ThemePalette kThemes[THEME_COUNT] = {
         HEX_C(0x9988EE), HEX_C(0x000000), HEX_C(0xFFFFFF), HEX_C(0x98A6C0),
         HEX_C(0xC8CEE8), HEX_C(0xEEF2FF), RGBA_C(15, 12, 93, 14),
         HEX_C(0xDCE0F2), HEX_C(0x9AA5C2), HEX_C(0x6C7AA0), RGBA_C(52, 52, 92, 65),
+        HEX_C(0xFFF066), HEX_C(0x000000), HEX_C(0xFF9632), HEX_C(0x000000),
     },
     {
         THEME_YOTSUBA, "yotsuba", "Yotsuba",
@@ -98,6 +104,7 @@ static const ThemePalette kThemes[THEME_COUNT] = {
         HEX_C(0xEEAA88), HEX_C(0x800000), HEX_C(0xFFFFFF), HEX_C(0xAAA098),
         HEX_C(0xE8D4C8), HEX_C(0xFFFFEE), RGBA_C(128, 0, 0, 14),
         HEX_C(0xF4E6DC), HEX_C(0xC8A89E), HEX_C(0xA4786A), RGBA_C(204, 17, 5, 55),
+        HEX_C(0xFFEE58), HEX_C(0x000000), HEX_C(0xFF8C24), HEX_C(0x000000),
     },
 };
 
@@ -194,7 +201,7 @@ typedef struct {
     b32       is_embed_btn;
 } CommentRun;
 
-typedef struct {
+typedef struct Post {
     Str board;
     i64 no;
     i64 resto;
@@ -208,6 +215,7 @@ typedef struct {
     Str country_name;
     Str sub;
     Str com_raw;
+    Str com_plain;
     Str teaser;
     Str search_blob;
 
@@ -230,6 +238,10 @@ typedef struct {
     i32 bump_index;
     i32 page_no;
     i64 last_modified;
+    i32 omitted_posts;
+    i32 omitted_images;
+    struct Post *last_replies;
+    i32 last_reply_count;
 
     CommentToken *tokens;
     isize         token_count;
@@ -262,6 +274,7 @@ enum {
     SORT_REPLIES,
     SORT_IMAGES,
     SORT_CREATION,
+    SORT_PPM,
     SORT_COUNT,
 };
 
@@ -271,6 +284,38 @@ static const char *const kSortLabels[SORT_COUNT] = {
     "Reply count",
     "Image count",
     "Creation date",
+    "Posts per minute",
+};
+
+typedef i32 BoardDisplayMode;
+enum {
+    BOARD_DISP_CATALOG = 0,
+    BOARD_DISP_CLASSIC = 1,
+    BOARD_DISP_COUNT   = 2,
+};
+
+static const char *const kBoardDisplayKeys[BOARD_DISP_COUNT] = {
+    "catalog",
+    "classic",
+};
+
+static const char *const kBoardDisplayLabels[BOARD_DISP_COUNT] = {
+    "Catalog",
+    "Classic",
+};
+
+static const char *const kFontRenderKeys[OS_FONT_RENDER_COUNT] = {
+    "auto",
+    "rgb",
+    "bgr",
+    "grayscale",
+};
+
+static const char *const kFontRenderLabels[OS_FONT_RENDER_COUNT] = {
+    "Auto",
+    "Subpixel RGB",
+    "Subpixel BGR",
+    "Grayscale",
 };
 
 typedef i32 ViewKind;

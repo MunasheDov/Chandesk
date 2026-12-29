@@ -16,6 +16,7 @@ enum {
     UPD_SHA256_HEX_LEN = 64,
     UPD_SHA256_HEX_CAP = 68,
     UPD_NOTES_CAP      = 512,
+    UPD_CHANGELOG_CAP  = 8192,
     UPD_URL_CAP        = 512,
     UPD_ERR_CAP        = 192,
     UPD_SHA_BLOCK_LEN  = 64,
@@ -29,6 +30,7 @@ enum {
     UPD_HEX_NIBBLE_MSK = 0x0Fu,
     UPD_HEX_DEC_MAX    = 10,
     UPD_PAD_BYTE       = 0x80u,
+    UPD_CL_HDR_MIN_LEN = 3,
 };
 
 typedef u32 UpdaterStage;
@@ -45,6 +47,7 @@ enum {
 typedef struct {
     char version[UPD_VER_CAP];
     char notes[UPD_NOTES_CAP];
+    char changelog[UPD_CHANGELOG_CAP];
     char linux_url[UPD_URL_CAP];
     char linux_sha256[UPD_SHA256_HEX_CAP];
     i64  linux_size;
@@ -61,6 +64,7 @@ typedef struct {
     char         expected_sha256[UPD_SHA256_HEX_CAP];
     char         staged_path[PATH_CAP];
     char         notes[UPD_NOTES_CAP];
+    char         changelog[UPD_CHANGELOG_CAP];
     char         error[UPD_ERR_CAP];
     i64          expected_size;
 } UpdaterInfo;
@@ -208,12 +212,36 @@ static inline i32 upd_semver_cmp(const char *a, const char *b) {
 static inline b32 upd_manifest_parse(Str text, UpdateManifest *out) {
     if (!out) return 0;
     mem_zero(out, sizeof(*out));
+    b32 in_changelog = 0;
+    isize cl_len = 0;
     Str rem = text;
     while (rem.len > 0) {
         Cut ln = str_cut(rem, '\n');
         rem = ln.ok ? ln.tail : STR_EMPTY;
-        Str line = str_trim(ln.head);
-        if (line.len == 0 || line.data[0] == '#' || line.data[0] == ';' || line.data[0] == '[') continue;
+        Str raw = ln.head;
+        if (raw.len > 0 && raw.data[raw.len - 1] == '\r') raw.len--;
+        Str line = str_trim(raw);
+        if (in_changelog) {
+            if (line.len > 2 && line.data[0] == '[' && line.data[line.len - 1] == ']') {
+                in_changelog = 0;
+                continue;
+            }
+            if (cl_len == 0 && line.len == 0) continue;
+            isize need = raw.len + (cl_len > 0 ? 1 : 0);
+            if (cl_len + need >= UPD_CHANGELOG_CAP) break;
+            if (cl_len > 0) out->changelog[cl_len++] = '\n';
+            if (raw.len > 0) {
+                mem_copy(out->changelog + cl_len, raw.data, (usize)raw.len);
+                cl_len += raw.len;
+            }
+            out->changelog[cl_len] = 0;
+            continue;
+        }
+        if (line.len == 0 || line.data[0] == '#' || line.data[0] == ';') continue;
+        if (line.data[0] == '[') {
+            if (str_eq_nocase(line, STR("[changelog]"))) in_changelog = 1;
+            continue;
+        }
         Cut kv = str_cut(line, '=');
         if (!kv.ok) continue;
         Str key = str_trim(kv.head);
@@ -228,7 +256,33 @@ static inline b32 upd_manifest_parse(Str text, UpdateManifest *out) {
         else if (str_eq(key, STR("win_sha256"))) cstr_copy(out->win_sha256, (isize)sizeof(out->win_sha256), val);
         else if (str_eq(key, STR("win_size")) && str_parse_i64(val, &iv) && iv > 0) out->win_size = iv;
     }
+    while (cl_len > 0 && (out->changelog[cl_len - 1] == '\n' || out->changelog[cl_len - 1] == ' ')) {
+        out->changelog[--cl_len] = 0;
+    }
     return out->version[0] != 0;
+}
+
+/* Parses a markdown release heading ("## v0.1.7 (2026-12-29)" or "## [0.1.7] - ...").
+ * Returns 1 if line is a version heading, extracting its SemVer into out_ver and clean label into out_label. */
+static inline b32 upd_changelog_parse_header(Str line, char out_ver[UPD_VER_CAP], Str *out_label) {
+    Str s = str_trim(line);
+    if (s.len < UPD_CL_HDR_MIN_LEN || s.data[0] != '#' || s.data[1] != '#') return 0;
+    isize p = 2;
+    while (p < s.len && s.data[p] == '#') p++;
+    Str rest = str_trim(str_slice(s, p, s.len));
+    if (rest.len == 0) return 0;
+    if (out_label) *out_label = rest;
+
+    Str tok = rest;
+    if (tok.len > 0 && tok.data[0] == '[') tok = str_slice(tok, 1, tok.len);
+    if (tok.len > 0 && (tok.data[0] == 'v' || tok.data[0] == 'V')) tok = str_slice(tok, 1, tok.len);
+    isize vend = 0;
+    while (vend < tok.len && ((tok.data[vend] >= '0' && tok.data[vend] <= '9') || tok.data[vend] == '.')) {
+        vend++;
+    }
+    if (vend == 0 || !ascii_is_digit(tok.data[0])) return 0;
+    if (out_ver) cstr_copy(out_ver, UPD_VER_CAP, str_slice(tok, 0, vend));
+    return 1;
 }
 
 /* Resolves relative binary URL/path against manifest URL or local directory path. */
