@@ -1,0 +1,693 @@
+/*
+ * Windows Synchronous WinHTTP Client (Keep-Alive + Gzip/Deflate + TLS + IMS),
+ * Win32 Threading Primitives (CRITICAL_SECTION / CONDITION_VARIABLE / CreateThread),
+ * and Win32 Filesystem + Standard App Directory Helpers.
+ *
+ * Pure C11, 100% CRT-free, zero app-domain types.
+ */
+
+#include "os_win32_internal.h"
+
+#include <commdlg.h>
+#include <objbase.h>
+#include <winhttp.h>
+
+#ifndef WINHTTP_OPTION_DECOMPRESSION
+#define WINHTTP_OPTION_DECOMPRESSION 118
+#endif
+#ifndef WINHTTP_DECOMPRESSION_FLAG_ALL
+#define WINHTTP_DECOMPRESSION_FLAG_ALL 0x00000003
+#endif
+#ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+#define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
+#endif
+#ifndef WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL
+#define WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL 133
+#endif
+#ifndef WINHTTP_PROTOCOL_FLAG_HTTP2
+#define WINHTTP_PROTOCOL_FLAG_HTTP2 0x1
+#endif
+#ifndef WINHTTP_OPTION_REDIRECT_POLICY
+#define WINHTTP_OPTION_REDIRECT_POLICY 88
+#endif
+#ifndef WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
+#define WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP 1
+#endif
+
+enum {
+    WIN32_DRIVE_ROOT_LEN    = 3,
+    WIN32_IO_CHUNK_MAX      = 0x40000000,
+    WIN32_TMP_SUFFIX_CAP    = 48,
+    WINHTTP_RESOLVE_MS      = 8000,
+    WINHTTP_CONNECT_MS      = 10000,
+    WINHTTP_SEND_MS         = 15000,
+    WINHTTP_RECV_MS         = 30000,
+    WINHTTP_HOST_CAP        = 256,
+    WINHTTP_PATH_CAP        = 768,
+    WINHTTP_IMS_HDR_CAP     = 160,
+    WINHTTP_LM_WIDE_CAP     = 128,
+    WINHTTP_MAX_BODY_DEF_MB = 64,
+    WINHTTP_BUF_INIT_CAP    = 16384,
+};
+
+/* ============================================================================
+ * Win32 Threading Primitives (CRITICAL_SECTION, CONDITION_VARIABLE, CreateThread)
+ * ============================================================================ */
+
+OS_Mutex os_mutex_create(void) {
+    CRITICAL_SECTION *cs = (CRITICAL_SECTION *)os_mem_calloc(1, sizeof(CRITICAL_SECTION));
+    if (cs) InitializeCriticalSection(cs);
+    OS_Mutex m = { cs };
+    return m;
+}
+
+void os_mutex_destroy(OS_Mutex m) {
+    if (!m.h) return;
+    DeleteCriticalSection((CRITICAL_SECTION *)m.h);
+    os_mem_free(m.h);
+}
+
+void os_mutex_lock(OS_Mutex m) {
+    if (m.h) EnterCriticalSection((CRITICAL_SECTION *)m.h);
+}
+
+void os_mutex_unlock(OS_Mutex m) {
+    if (m.h) LeaveCriticalSection((CRITICAL_SECTION *)m.h);
+}
+
+OS_Cond os_cond_create(void) {
+    CONDITION_VARIABLE *cv = (CONDITION_VARIABLE *)os_mem_calloc(1, sizeof(CONDITION_VARIABLE));
+    if (cv) InitializeConditionVariable(cv);
+    OS_Cond c = { cv };
+    return c;
+}
+
+void os_cond_destroy(OS_Cond c) {
+    if (c.h) os_mem_free(c.h);
+}
+
+void os_cond_wait(OS_Cond c, OS_Mutex m) {
+    if (c.h && m.h) {
+        SleepConditionVariableCS((CONDITION_VARIABLE *)c.h, (CRITICAL_SECTION *)m.h, INFINITE);
+    }
+}
+
+void os_cond_signal(OS_Cond c) {
+    if (c.h) WakeConditionVariable((CONDITION_VARIABLE *)c.h);
+}
+
+void os_cond_broadcast(OS_Cond c) {
+    if (c.h) WakeAllConditionVariable((CONDITION_VARIABLE *)c.h);
+}
+
+typedef struct {
+    OS_ThreadFn fn;
+    void       *arg;
+} WinThreadCtx;
+
+static DWORD WINAPI win32_thread_trampoline(LPVOID param) {
+    WinThreadCtx *ctx = (WinThreadCtx *)param;
+    OS_ThreadFn fn = ctx->fn;
+    void *arg = ctx->arg;
+    os_mem_free(ctx);
+
+    b32 com_ok = SUCCEEDED(CoInitializeEx(0, COINIT_MULTITHREADED)) ? 1 : 0;
+    if (fn) fn(arg);
+    if (com_ok) CoUninitialize();
+    return 0;
+}
+
+OS_Thread os_thread_spawn(OS_ThreadFn fn, void *arg) {
+    OS_Thread t = {0};
+    if (!fn) return t;
+    WinThreadCtx *ctx = (WinThreadCtx *)os_mem_alloc(sizeof(WinThreadCtx));
+    if (!ctx) return t;
+    ctx->fn = fn;
+    ctx->arg = arg;
+    HANDLE h = CreateThread(0, 0, win32_thread_trampoline, ctx, 0, 0);
+    if (!h) {
+        os_mem_free(ctx);
+        return t;
+    }
+    t.h = h;
+    return t;
+}
+
+void os_thread_join(OS_Thread t) {
+    if (!t.h) return;
+    WaitForSingleObject((HANDLE)t.h, INFINITE);
+    CloseHandle((HANDLE)t.h);
+}
+
+/* ============================================================================
+ * App Directories & Filesystem Primitives
+ * ============================================================================ */
+
+static void win32_strip_trailing_sep(char *s) {
+    isize n = cstr_len(s);
+    while (n > 1 && (s[n - 1] == '\\' || s[n - 1] == '/')) {
+        if (n == WIN32_DRIVE_ROOT_LEN && s[1] == ':') break;
+        s[--n] = 0;
+    }
+}
+
+b32 os_get_exe_path(char *out, isize cap) {
+    if (!out || cap <= 1) return 0;
+    out[0] = 0;
+    wchar_t wbuf[WIN32_PATH_CAP];
+    DWORD n = GetModuleFileNameW(0, wbuf, WIN32_PATH_CAP);
+    if (n == 0 || n >= WIN32_PATH_CAP) return 0;
+    win32_wide_to_utf8(wbuf, (int)n, out, (int)cap);
+    return out[0] != 0;
+}
+
+b32 os_self_replace_and_restart(const char *staged_path) {
+    if (!staged_path || !staged_path[0]) return 0;
+    wchar_t wstaged[WIN32_PATH_CAP];
+    win32_utf8_to_wide(staged_path, cstr_len(staged_path), wstaged, WIN32_PATH_CAP);
+
+    wchar_t wexe[WIN32_PATH_CAP];
+    DWORD n = GetModuleFileNameW(0, wexe, WIN32_PATH_CAP);
+    if (n == 0 || n >= WIN32_PATH_CAP) return 0;
+
+    wchar_t wold[WIN32_PATH_CAP];
+    wstr_copy(wold, WIN32_PATH_CAP, wexe);
+    wstr_append(wold, WIN32_PATH_CAP, L".old");
+
+    DeleteFileW(wold);
+    if (!MoveFileExW(wexe, wold, MOVEFILE_REPLACE_EXISTING)) {
+        return 0;
+    }
+    if (!CopyFileW(wstaged, wexe, FALSE)) {
+        MoveFileExW(wold, wexe, MOVEFILE_REPLACE_EXISTING);
+        return 0;
+    }
+    DeleteFileW(wstaged);
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    mem_zero(&si, sizeof(si));
+    mem_zero(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+    if (CreateProcessW(wexe, 0, 0, 0, FALSE, 0, 0, 0, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        ExitProcess(0);
+    }
+    return 0;
+}
+
+void os_get_app_dir(OS_DirKind kind, const char *app_name, char *out, isize cap) {
+    if (!out || cap <= 0) return;
+    out[0] = 0;
+    const char *name = (app_name && app_name[0]) ? app_name : "App";
+
+    wchar_t wbase[WIN32_PATH_CAP];
+    wbase[0] = 0;
+
+    if (kind == OS_DIR_EXE) {
+        DWORD n = GetModuleFileNameW(0, wbase, WIN32_PATH_CAP);
+        if (n == 0 || n >= WIN32_PATH_CAP) return;
+        wchar_t *slash = wstr_find_last_char(wbase, L'\\');
+        if (slash) *slash = 0;
+        win32_wide_to_utf8(wbase, (int)wstr_len(wbase), out, (int)cap);
+        return;
+    }
+
+    if (kind == OS_DIR_CONFIG) {
+        if (!GetEnvironmentVariableW(L"APPDATA", wbase, WIN32_PATH_CAP)) {
+            GetCurrentDirectoryW(WIN32_PATH_CAP, wbase);
+        }
+        char base[WIN32_PATH_CAP];
+        win32_wide_to_utf8(wbase, (int)wstr_len(wbase), base, WIN32_PATH_CAP);
+        win32_strip_trailing_sep(base);
+        cstr_fmt(out, cap, "%s\\%s", base, name);
+    } else if (kind == OS_DIR_CACHE) {
+        if (!GetEnvironmentVariableW(L"LOCALAPPDATA", wbase, WIN32_PATH_CAP)) {
+            GetTempPathW(WIN32_PATH_CAP, wbase);
+        }
+        char base[WIN32_PATH_CAP];
+        win32_wide_to_utf8(wbase, (int)wstr_len(wbase), base, WIN32_PATH_CAP);
+        win32_strip_trailing_sep(base);
+        cstr_fmt(out, cap, "%s\\%s\\cache", base, name);
+    } else if (kind == OS_DIR_DOWNLOADS) {
+        if (!GetEnvironmentVariableW(L"USERPROFILE", wbase, WIN32_PATH_CAP)) {
+            GetCurrentDirectoryW(WIN32_PATH_CAP, wbase);
+        }
+        char base[WIN32_PATH_CAP];
+        win32_wide_to_utf8(wbase, (int)wstr_len(wbase), base, WIN32_PATH_CAP);
+        win32_strip_trailing_sep(base);
+        cstr_fmt(out, cap, "%s\\Downloads", base);
+    }
+}
+
+void os_fs_mkdir_p(const char *path) {
+    if (!path || !path[0]) return;
+    wchar_t wpath[WIN32_PATH_CAP];
+    win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
+    win32_mkdir_p_w(wpath);
+}
+
+b32 os_fs_read_file(const char *path, isize max_bytes, u8 **out_data, isize *out_len) {
+    if (out_data) *out_data = 0;
+    if (out_len) *out_len = 0;
+    if (!path || !path[0] || !out_data || !out_len) return 0;
+
+    wchar_t wpath[WIN32_PATH_CAP];
+    win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
+
+    HANDLE h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+
+    LARGE_INTEGER sz = {0};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 ||
+        (max_bytes > 0 && sz.QuadPart > (LONGLONG)max_bytes)) {
+        CloseHandle(h);
+        return 0;
+    }
+
+    isize total = (isize)sz.QuadPart;
+    u8 *buf = (u8 *)os_mem_alloc((usize)total + 1u);
+    if (!buf) {
+        CloseHandle(h);
+        return 0;
+    }
+
+    isize got_total = 0;
+    while (got_total < total) {
+        isize rem = total - got_total;
+        DWORD chunk = (rem > (isize)WIN32_IO_CHUNK_MAX) ? (DWORD)WIN32_IO_CHUNK_MAX : (DWORD)rem;
+        DWORD got = 0;
+        if (!ReadFile(h, buf + got_total, chunk, &got, 0) || got == 0) {
+            os_mem_free(buf);
+            CloseHandle(h);
+            return 0;
+        }
+        got_total += (isize)got;
+    }
+    CloseHandle(h);
+    buf[got_total] = 0;
+    *out_data = buf;
+    *out_len = got_total;
+    return 1;
+}
+
+b32 os_fs_write_file_atomic(const char *path, const u8 *data, isize len) {
+    if (!path || !path[0] || len < 0 || (len > 0 && !data)) return 0;
+
+    wchar_t wpath[WIN32_PATH_CAP];
+    win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
+
+    char suf[WIN32_TMP_SUFFIX_CAP];
+    cstr_fmt(suf, (isize)sizeof(suf), ".%u.%u.tmp", (u32)GetCurrentThreadId(), (u32)GetTickCount());
+    wchar_t wtmp[WIN32_PATH_CAP];
+    wstr_copy(wtmp, WIN32_PATH_CAP, wpath);
+    wstr_append_ascii(wtmp, WIN32_PATH_CAP, suf);
+
+    HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+
+    b32 write_ok = 1;
+    isize sent = 0;
+    while (sent < len) {
+        isize rem = len - sent;
+        DWORD chunk = (rem > (isize)WIN32_IO_CHUNK_MAX) ? (DWORD)WIN32_IO_CHUNK_MAX : (DWORD)rem;
+        DWORD wr = 0;
+        if (!WriteFile(h, data + sent, chunk, &wr, 0) || wr == 0) {
+            write_ok = 0;
+            break;
+        }
+        sent += (isize)wr;
+    }
+    CloseHandle(h);
+
+    if (write_ok && MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING)) {
+        return 1;
+    }
+    DeleteFileW(wtmp);
+    return 0;
+}
+
+b32 os_fs_remove(const char *path) {
+    if (!path || !path[0]) return 0;
+    wchar_t wpath[WIN32_PATH_CAP];
+    win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
+    return DeleteFileW(wpath) ? 1 : 0;
+}
+
+b32 os_fs_touch(const char *path) {
+    if (!path || !path[0]) return 0;
+    wchar_t wpath[WIN32_PATH_CAP];
+    win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
+
+    HANDLE h = CreateFileW(wpath, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FILETIME ft = {0};
+    GetSystemTimeAsFileTime(&ft);
+    BOOL ok = SetFileTime(h, 0, &ft, &ft);
+    CloseHandle(h);
+    return ok ? 1 : 0;
+}
+
+isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entries) {
+    if (!dir || !dir[0] || !out_entries || max_entries <= 0) return 0;
+
+    wchar_t wpat[WIN32_PATH_CAP];
+    win32_utf8_to_wide(dir, cstr_len(dir), wpat, WIN32_PATH_CAP);
+    isize wlen = wstr_len(wpat);
+    if (wlen > 0 && wpat[wlen - 1] != L'\\' && wpat[wlen - 1] != L'/') {
+        wstr_append(wpat, WIN32_PATH_CAP, L"\\*");
+    } else {
+        wstr_append(wpat, WIN32_PATH_CAP, L"*");
+    }
+
+    WIN32_FIND_DATAW fd = {0};
+    HANDLE hf = FindFirstFileW(wpat, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return 0;
+
+    isize count = 0;
+    do {
+        if (fd.cFileName[0] == L'.' &&
+            (fd.cFileName[1] == 0 || (fd.cFileName[1] == L'.' && fd.cFileName[2] == 0))) {
+            continue;
+        }
+        if (count >= max_entries) break;
+
+        OS_DirEntry *e = &out_entries[count++];
+        mem_zero(e, sizeof(*e));
+        win32_wide_to_utf8(fd.cFileName, (int)wstr_len(fd.cFileName), e->name, (int)sizeof(e->name));
+        u64 fsz = ((u64)fd.nFileSizeHigh << 32) | (u64)fd.nFileSizeLow;
+        e->size = (i64)fsz;
+        u64 ticks = ((u64)fd.ftLastWriteTime.dwHighDateTime << 32) | (u64)fd.ftLastWriteTime.dwLowDateTime;
+        e->mtime_sec = (i64)(ticks / WIN32_FILETIME_TICKS_S) - WIN32_FILETIME_EPOCH_S;
+        e->is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? 1 : 0;
+    } while (FindNextFileW(hf, &fd));
+
+    FindClose(hf);
+    return count;
+}
+
+i64 os_fs_mtime_sec(const char *path) {
+    if (!path || !path[0]) return 0;
+    wchar_t wpath[WIN32_PATH_CAP];
+    win32_utf8_to_wide(path, cstr_len(path), wpath, WIN32_PATH_CAP);
+    WIN32_FILE_ATTRIBUTE_DATA fad = {0};
+    if (!GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad)) {
+        return 0;
+    }
+    if ((fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return 0;
+    }
+    u64 ticks = ((u64)fad.ftLastWriteTime.dwHighDateTime << 32) | (u64)fad.ftLastWriteTime.dwLowDateTime;
+    return (i64)(ticks / WIN32_FILETIME_TICKS_S) - WIN32_FILETIME_EPOCH_S;
+}
+
+/* ============================================================================
+ * WinHTTP Client (Persistent Keep-Alive Session, Gzip/Deflate, If-Modified-Since)
+ * ============================================================================ */
+
+static SRWLOCK   g_http_init_lock = SRWLOCK_INIT;
+static HINTERNET g_winhttp_session = 0;
+
+static HINTERNET winhttp_get_session(void) {
+    AcquireSRWLockExclusive(&g_http_init_lock);
+    if (!g_winhttp_session) {
+        g_winhttp_session = WinHttpOpen(
+            L"Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            WINHTTP_NO_PROXY_NAME,
+            WINHTTP_NO_PROXY_BYPASS,
+            0);
+        if (!g_winhttp_session) {
+            g_winhttp_session = WinHttpOpen(
+                L"Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                WINHTTP_NO_PROXY_NAME,
+                WINHTTP_NO_PROXY_BYPASS,
+                0);
+        }
+        if (g_winhttp_session) {
+            DWORD decomp = WINHTTP_DECOMPRESSION_FLAG_ALL;
+            WinHttpSetOption(g_winhttp_session, WINHTTP_OPTION_DECOMPRESSION, &decomp, sizeof(decomp));
+            DWORD http2 = WINHTTP_PROTOCOL_FLAG_HTTP2;
+            WinHttpSetOption(g_winhttp_session, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &http2, sizeof(http2));
+            WinHttpSetTimeouts(g_winhttp_session, WINHTTP_RESOLVE_MS, WINHTTP_CONNECT_MS,
+                               WINHTTP_SEND_MS, WINHTTP_RECV_MS);
+        }
+    }
+    HINTERNET s = g_winhttp_session;
+    ReleaseSRWLockExclusive(&g_http_init_lock);
+    return s;
+}
+
+void win32_net_shutdown(void) {
+    AcquireSRWLockExclusive(&g_http_init_lock);
+    if (g_winhttp_session) {
+        WinHttpCloseHandle(g_winhttp_session);
+        g_winhttp_session = 0;
+    }
+    ReleaseSRWLockExclusive(&g_http_init_lock);
+}
+
+void os_mem_trim(void) {
+    HeapCompact(GetProcessHeap(), 0);
+}
+
+static b32 winhttp_open_req(HINTERNET sess, const wchar_t *verb, const char *url,
+                            HINTERNET *out_conn, HINTERNET *out_req, char out_err[ERR_CAP]) {
+    *out_conn = 0;
+    *out_req = 0;
+    if (!str_url_is_http(url)) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Unsupported URL scheme");
+        return 0;
+    }
+
+    wchar_t wurl[WIN32_PATH_CAP];
+    win32_utf8_to_wide(url, cstr_len(url), wurl, WIN32_PATH_CAP);
+
+    wchar_t host[WINHTTP_HOST_CAP] = {0};
+    wchar_t path[WINHTTP_PATH_CAP] = {0};
+    URL_COMPONENTSW uc = {0};
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = WINHTTP_HOST_CAP - 1;
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = WINHTTP_PATH_CAP - 1;
+    if (!WinHttpCrackUrl(wurl, 0, 0, &uc) ||
+        (uc.nScheme != INTERNET_SCHEME_HTTPS && uc.nScheme != INTERNET_SCHEME_HTTP) ||
+        uc.dwHostNameLength == 0) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Invalid URL");
+        return 0;
+    }
+
+    HINTERNET conn = WinHttpConnect(sess, host, uc.nPort, 0);
+    if (!conn) {
+        if (out_err) cstr_fmt(out_err, ERR_CAP, "WinHttpConnect failed (%u)", (u32)GetLastError());
+        return 0;
+    }
+
+    DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET req = WinHttpOpenRequest(conn, verb, path[0] ? path : L"/",
+                                       0, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!req) {
+        WinHttpCloseHandle(conn);
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "WinHttpOpenRequest failed");
+        return 0;
+    }
+
+    DWORD rpol = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &rpol, sizeof(rpol));
+    *out_conn = conn;
+    *out_req = req;
+    return 1;
+}
+
+b32 os_http_get_sync(const char *url, const char *if_modified_since, isize max_bytes,
+                     u8 **out_body, isize *out_len, i32 *out_status,
+                     char out_lm[LM_CAP], char out_err[ERR_CAP]) {
+    if (out_body) *out_body = 0;
+    if (out_len) *out_len = 0;
+    if (out_status) *out_status = 0;
+    if (out_lm) out_lm[0] = 0;
+    if (out_err) out_err[0] = 0;
+
+    if (!url || !url[0] || !out_body || !out_len || !out_status) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Invalid HTTP arguments");
+        return 0;
+    }
+
+    HINTERNET sess = winhttp_get_session();
+    if (!sess) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "WinHttpOpen failed");
+        return 0;
+    }
+
+    HINTERNET conn = 0;
+    HINTERNET req = 0;
+    if (!winhttp_open_req(sess, L"GET", url, &conn, &req, out_err)) {
+        return 0;
+    }
+
+    if (if_modified_since && if_modified_since[0]) {
+        char ims_hdr[WINHTTP_IMS_HDR_CAP];
+        cstr_fmt(ims_hdr, (isize)sizeof(ims_hdr), "If-Modified-Since: %s\r\n", if_modified_since);
+        wchar_t wims[WINHTTP_IMS_HDR_CAP];
+        win32_utf8_to_wide(ims_hdr, cstr_len(ims_hdr), wims, WINHTTP_IMS_HDR_CAP);
+        WinHttpAddRequestHeaders(req, wims, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD);
+    }
+
+    b32 ok = 0;
+    if (WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(req, 0)) {
+        DWORD status = 0;
+        DWORD status_sz = sizeof(status);
+        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
+        *out_status = (i32)status;
+
+        if (out_lm) {
+            wchar_t wlm[WINHTTP_LM_WIDE_CAP] = {0};
+            DWORD lm_sz = sizeof(wlm);
+            if (WinHttpQueryHeaders(req, WINHTTP_QUERY_LAST_MODIFIED, WINHTTP_HEADER_NAME_BY_INDEX,
+                                    wlm, &lm_sz, WINHTTP_NO_HEADER_INDEX)) {
+                win32_wide_to_utf8(wlm, (int)wstr_len(wlm), out_lm, LM_CAP);
+            }
+        }
+
+        u8 *buf = 0;
+        isize len = 0;
+        isize cap = 0;
+        b32 oom = 0;
+        isize limit = max_bytes > 0 ? max_bytes : MB(WINHTTP_MAX_BODY_DEF_MB);
+        for (;;) {
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) break;
+            if (len >= limit || (isize)avail > limit - len) {
+                oom = 1;
+                break;
+            }
+            isize need = len + (isize)avail + 1;
+            if (need > cap) {
+                isize ncap = cap > 0 ? cap * 2 : WINHTTP_BUF_INIT_CAP;
+                while (ncap < need && ncap < limit + 1) ncap *= 2;
+                if (ncap > limit + 1) ncap = limit + 1;
+                u8 *nb = (u8 *)os_mem_realloc(buf, (usize)ncap);
+                if (!nb) {
+                    oom = 1;
+                    break;
+                }
+                buf = nb;
+                cap = ncap;
+            }
+            DWORD got = 0;
+            if (!WinHttpReadData(req, buf + len, avail, &got) || got == 0) break;
+            len += (isize)got;
+        }
+        if (oom) {
+            os_mem_free(buf);
+            if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Response exceeded size limit");
+        } else {
+            if (buf) buf[len] = 0;
+            *out_body = buf;
+            *out_len = len;
+            ok = 1;
+        }
+    } else {
+        if (out_err) cstr_fmt(out_err, ERR_CAP, "HTTP error (%u)", (u32)GetLastError());
+    }
+
+    WinHttpCloseHandle(req);
+    WinHttpCloseHandle(conn);
+    return ok;
+}
+
+void os_http_preconnect(const char *origin_url) {
+    if (!origin_url || !origin_url[0]) return;
+    HINTERNET sess = winhttp_get_session();
+    if (!sess) return;
+
+    HINTERNET conn = 0;
+    HINTERNET req = 0;
+    if (!winhttp_open_req(sess, L"HEAD", origin_url, &conn, &req, 0)) return;
+    if (WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                           WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+        WinHttpReceiveResponse(req, 0);
+    }
+    WinHttpCloseHandle(req);
+    WinHttpCloseHandle(conn);
+}
+
+void os_http_get_batch(OS_HttpBatchPullFn pull_fn, OS_HttpBatchDoneFn done_fn, void *ctx) {
+    if (!pull_fn || !done_fn) return;
+    OS_HttpBatchReq req;
+    while (pull_fn(&req, ctx)) {
+        u8 *body = 0;
+        isize len = 0;
+        i32 status = 0;
+        char lm[LM_CAP];
+        char err[ERR_CAP];
+        b32 ok = os_http_get_sync(req.url, 0, req.max_bytes, &body, &len, &status, lm, err);
+        done_fn(req.user_id, ok, status, ok ? body : 0, ok ? len : 0, ctx);
+    }
+}
+
+void os_http_batch_wake(void) {
+}
+
+typedef BOOL (WINAPI *WinGetSaveFileNameWFn)(LPOPENFILENAMEW);
+
+b32 os_dialog_save_file(const char *title, const char *initial_dir, const char *default_name,
+                        char *out_path, isize out_cap) {
+    if (!out_path || out_cap <= 1) return 0;
+    out_path[0] = 0;
+
+    HMODULE dll = LoadLibraryA("comdlg32.dll");
+    if (!dll) return 0;
+    WinGetSaveFileNameWFn get_save = (WinGetSaveFileNameWFn)(void *)GetProcAddress(dll, "GetSaveFileNameW");
+    if (!get_save) {
+        FreeLibrary(dll);
+        return 0;
+    }
+
+    wchar_t wfile[WIN32_PATH_CAP];
+    wchar_t wdir[WIN32_PATH_CAP];
+    wchar_t wtitle[WIN32_PATH_CAP];
+    mem_zero(wfile, sizeof(wfile));
+    mem_zero(wdir, sizeof(wdir));
+    mem_zero(wtitle, sizeof(wtitle));
+
+    if (default_name && default_name[0]) {
+        win32_utf8_to_wide(default_name, cstr_len(default_name), wfile, WIN32_PATH_CAP);
+    }
+    if (initial_dir && initial_dir[0]) {
+        win32_utf8_to_wide(initial_dir, cstr_len(initial_dir), wdir, WIN32_PATH_CAP);
+    }
+    const char *t = (title && title[0]) ? title : "Save File";
+    win32_utf8_to_wide(t, cstr_len(t), wtitle, WIN32_PATH_CAP);
+
+    static const wchar_t kAllFilter[] = L"All Files (*.*)\0*.*\0";
+    OPENFILENAMEW ofn;
+    mem_zero(&ofn, sizeof(ofn));
+    ofn.lStructSize     = (DWORD)sizeof(ofn);
+    ofn.hwndOwner       = 0;
+    ofn.lpstrFilter     = kAllFilter;
+    ofn.nFilterIndex    = 1;
+    ofn.lpstrFile       = wfile;
+    ofn.nMaxFile        = WIN32_PATH_CAP;
+    ofn.lpstrInitialDir = wdir[0] ? wdir : 0;
+    ofn.lpstrTitle      = wtitle;
+    ofn.Flags           = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_EXPLORER;
+
+    wchar_t *dot = wstr_find_last_char(wfile, L'.');
+    if (dot && dot[1]) ofn.lpstrDefExt = dot + 1;
+
+    b32 ok = 0;
+    if (get_save(&ofn) && wfile[0]) {
+        win32_wide_to_utf8(wfile, -1, out_path, (int)out_cap);
+        ok = out_path[0] != 0;
+    }
+    FreeLibrary(dll);
+    return ok;
+}

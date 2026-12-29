@@ -1,0 +1,78 @@
+# ChanDesk Live-Reloading UI & Behavior Tweaks (Metadesk-style Table)
+# Edit this file and run ./nob gen to regenerate gen/tweaks.h.
+# Users can override any entry live in ~/.config/chandesk/config.ini under [tweaks].
+#
+# Syntax:
+#   @table <StructName> <fn_prefix>
+#   <f32|f64|i32>  <name>  <default>  <min>  <max>
+
+@table ChanTweaks chan_tweaks
+
+# Chrome & Toolbar Geometry (logical px at 100% zoom)
+f32  top_bar_h             32.0    20.0    64.0
+f32  tab_bar_h             28.0    18.0    56.0
+f32  tool_bar_h            32.0    20.0    60.0
+f32  status_bar_h          24.0    16.0    48.0
+f32  sbar_w                12.0     6.0    28.0
+
+# Typography Base Sizes (logical px at 100% zoom)
+f32  font_badge            10.0     7.0    20.0
+f32  font_ui_xs            11.0     8.0    24.0
+f32  font_ui_sm            12.0     8.0    26.0
+f32  font_ui_md            13.0     9.0    28.0
+f32  font_ui_lg            14.0     9.0    32.0
+f32  font_body             13.0     9.0    32.0
+f32  font_cat_stats        10.6     8.0    26.0
+f32  font_cat_teaser       11.4     8.0    28.0
+
+# Catalog Grid Layout
+f32  catalog_margin_x      12.0     4.0    48.0
+f32  catalog_col_gap       14.0     2.0    64.0
+f32  catalog_row_gap       14.0     2.0    64.0
+f32  catalog_card_w       158.0    80.0   400.0
+f32  catalog_card_h       264.0   120.0   600.0
+f32  catalog_thumb_max    148.0    64.0   300.0
+
+# Thread & Post Card Layout
+f32  post_reply_indent     26.0     0.0   120.0
+f32  post_reply_gap         6.0     1.0    32.0
+f32  post_bq_pad_x         36.0     4.0   120.0
+f32  post_bq_pad_top       13.0     2.0    48.0
+f32  post_bq_pad_bot       13.0     2.0    48.0
+f32  post_thumb_max       125.0    48.0   300.0
+f32  post_op_thumb_max    250.0    80.0   450.0
+f32  post_inline_thumb     90.0    40.0   220.0
+f32  hover_quote_max_w    820.0   300.0  1600.0
+
+# Zoom, Scrolling & Volume Bounds
+f32  zoom_min               0.50    0.25    1.00
+f32  zoom_max               2.50    1.00    4.00
+f32  zoom_step              0.10    0.05    0.50
+f32  scroll_step_px        96.0    24.0   300.0
+f32  scroll_speed_min       0.25    0.10    1.00
+f32  scroll_speed_max       5.00    1.00   12.00
+f32  vol_step               0.05    0.01    0.25
+
+# Timings, Caching & Polite Rate Limits (seconds)
+f64  catalog_ttl_sec       45.0     5.0  3600.0
+f64  boards_ttl_sec     86400.0    60.0 604800.0
+f64  boards_defer_sec       1.15    1.0    30.0
+f64  hover_prefetch_sec     0.18    0.05    2.0
+f64  api_min_interval_sec   1.15    1.0    10.0
+f64  auto_refresh_sec      30.0     5.0   600.0
+f64  cache_prune_delay_sec  5.0     1.0   120.0
+f64  mem_trim_delay_sec     8.0     1.0   300.0
+f64  idle_media_evict_sec   8.0     1.0   600.0
+f64  idle_thumb_evict_sec  45.0     5.0  3600.0
+f64  unused_cat_evict_sec  90.0    10.0  3600.0
+f64  pref_thread_ttl_sec   20.0     2.0   300.0
+f64  seek_grace_sec         0.35    0.05    2.0
+f64  seek_throttle_sec      0.06    0.01    0.5
+f64  vol_hud_sec            1.40    0.30    5.0
+f64  config_reload_sec      1.00    0.20   10.0
+f64  rss_poll_sec           2.00    0.50   30.0
+
+# Default Window Size & Prefetch Counts
+i32  default_win_w       1360     640    3840
+i32  default_win_h        860     480    2160
+i32  catalog_prefetch_n    28       8      96

@@ -1,0 +1,223 @@
+#pragma once
+
+/*
+ * app/test_mocks.h — Minimal Headless OS & Domain Job Stubs for app/test_core.c.
+ * Keeps app/test_core.c cleanly under 1,000 LOC.
+ */
+
+static f64 g_mock_now_sec = 0.0;
+static f32 g_mock_refresh_hz = 60.0f;
+static f32 g_mock_dpi_scale = 1.0f;
+static i32 g_mock_last_wait_ms = -999;
+static i32 g_mock_wait_calls = 0;
+static i32 g_mock_vsync_calls = 0;
+static b32 g_mock_has_hw_vsync = 0;
+static i64 g_mock_unix_time = 1700000000;
+
+OS_FontMetrics os_font_metrics(OS_FontStyle st, i32 px) { return (OS_FontMetrics){ (px * 4) / 5, px / 5, px + 3 }; }
+OS_Glyph os_font_glyph(OS_FontStyle st, i32 px, u32 cp) { return (OS_Glyph){ 0, 0, 0, 0, 0, i32_max(5, px / 2) }; }
+const OS_FontPage *os_font_page(OS_FontStyle st, i32 px) {
+    (void)st;
+    (void)px;
+    return 0;
+}
+i32 os_text_width(OS_FontStyle st, i32 px, Str text) { return (i32)text.len * i32_max(5, px / 2); }
+f64 os_now_sec(void) { return g_mock_now_sec; }
+u64 os_now_ns(void) { return (u64)(g_mock_now_sec * 1e9); }
+void os_window_wait_event(i32 timeout_ms) {
+    g_mock_last_wait_ms = timeout_ms;
+    g_mock_wait_calls++;
+}
+void os_window_poll(OS_Input *inp) { (void)inp; }
+f32  os_window_refresh_hz(void) { return g_mock_refresh_hz; }
+b32  os_window_wait_vsync(void) {
+    if (!g_mock_has_hw_vsync) return 0;
+    g_mock_vsync_calls++;
+    g_mock_now_sec += 1.0 / (f64)g_mock_refresh_hz;
+    return 1;
+}
+i64  os_unix_time_sec(void) { return g_mock_unix_time; }
+f64  os_rss_mb(void) { return 0.0; }
+void os_mem_trim(void) {}
+f32  os_detect_scroll_multiplier(void) { return 1.0f; }
+f32  os_detect_dpi_scale(void) { return g_mock_dpi_scale; }
+void os_set_window_title(const char *title) { (void)title; }
+void os_set_cursor(OS_Cursor cur) { (void)cur; }
+b32  os_get_exe_path(char *out, isize cap) {
+    if (out && cap > 0) cstr_copy_cstr(out, cap, "./bin/chandesk");
+    return 1;
+}
+b32  os_self_replace_and_restart(const char *staged_path) {
+    (void)staged_path;
+    return 1;
+}
+
+static char g_last_clip_text[512];
+static char g_last_clip_media_url[512];
+void os_clipboard_set(Str s) { cstr_copy(g_last_clip_text, (isize)sizeof(g_last_clip_text), s); }
+Str os_clipboard_get(Arena *a) {
+    (void)a;
+    return STR_EMPTY;
+}
+
+static char g_last_opened_url[512];
+void os_open_url(const char *u) { cstr_fmt(g_last_opened_url, (isize)sizeof(g_last_opened_url), "%s", u ? u : ""); }
+b32 os_dialog_save_file(const char *t, const char *d, const char *n, char *o, isize c) {
+    (void)t;
+    (void)d;
+    (void)n;
+    if (o && c > 0) o[0] = 0;
+    return 0;
+}
+void os_wake_event_loop(void) {}
+
+static char  g_mock_config[65536];
+static isize g_mock_config_len = 0;
+static i64 g_mock_config_mtime = 0;
+static i32 g_mock_prune_calls = 0, g_mock_fetch_calls = 0;
+static ChanHttpKind g_mock_last_fetch_kind = 0;
+static char g_mock_last_ims[96];
+static i64 g_mock_boards_age_sec = 0;
+static isize g_mock_boards_count = 0;
+static ChanHttpResult g_mock_poll_res = {0};
+static b32 g_mock_has_poll_res = 0;
+
+void chan_jobs_init(void) {}
+void chan_jobs_shutdown(void) {}
+void chan_schedule_cache_prune(void) { g_mock_prune_calls++; }
+void chan_clipboard_copy_media_async(const char *u) { cstr_fmt(g_last_clip_media_url, (isize)sizeof(g_last_clip_media_url), "%s", u ? u : ""); }
+b32 chan_clipboard_poll_status(char out_msg[ERR_CAP]) {
+    (void)out_msg;
+    return 0;
+}
+void chan_updater_check_async(const char *ref, const char *ver) {
+    (void)ref;
+    (void)ver;
+}
+void chan_updater_download_async(const char *ref, const char *sha, const char *ver, i64 sz) {
+    (void)ref;
+    (void)sha;
+    (void)ver;
+    (void)sz;
+}
+b32 chan_updater_poll(UpdaterInfo *out_info) {
+    (void)out_info;
+    return 0;
+}
+Str  chan_read_config_file(Arena *a) { return g_mock_config_len > 0 ? str_clone(a, str_make(g_mock_config, g_mock_config_len)) : STR_EMPTY; }
+i64  chan_config_mtime_sec(void) { return g_mock_config_mtime; }
+void chan_write_config_file(Str s) {
+    isize n = isize_min(s.len, (isize)sizeof(g_mock_config) - 1);
+    if (n > 0) mem_copy(g_mock_config, s.data, (usize)n);
+    g_mock_config[n] = 0;
+    g_mock_config_len = n;
+}
+
+u64 chan_http_fetch_async(ChanHttpKind kind, const char *url, const char *ims,
+                          const char *board, i64 thread_no, i32 tab_idx) {
+    (void)url;
+    (void)board;
+    (void)thread_no;
+    (void)tab_idx;
+    g_mock_fetch_calls++;
+    g_mock_last_fetch_kind = kind;
+    cstr_copy_cstr(g_mock_last_ims, (isize)sizeof(g_mock_last_ims), ims ? ims : "");
+    return (u64)g_mock_fetch_calls;
+}
+b32 chan_http_poll_result(ChanHttpResult *out) {
+    if (!g_mock_has_poll_res || !out) return 0;
+    *out = g_mock_poll_res;
+    g_mock_has_poll_res = 0;
+    return 1;
+}
+void chan_http_result_free(ChanHttpResult *res) { (void)res; }
+ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 max_h,
+                                 b32 is_thumb, f64 now_sec, b32 *out_needs_redraw) {
+    (void)key_hash;
+    (void)url;
+    (void)max_w;
+    (void)max_h;
+    (void)is_thumb;
+    (void)now_sec;
+    (void)out_needs_redraw;
+    return (ChanImageView){0};
+}
+void chan_image_bump_view_gen(void) {}
+void chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max_count) {
+    (void)cat;
+    (void)thumb_max;
+    (void)max_count;
+}
+void chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_idle_sec) {
+    (void)now_sec;
+    (void)max_media_idle_sec;
+    (void)max_thumb_idle_sec;
+}
+void chan_image_flush_retired(void) {}
+void chan_image_clear_ram_cache(void) {}
+void chan_save_media_async(const char *url, const char *fn) {
+    (void)url;
+    (void)fn;
+}
+isize chan_load_cached_boards(Arena *a, Board **out_boards, i64 *out_age_sec) {
+    if (out_age_sec) *out_age_sec = g_mock_boards_age_sec;
+    if (out_boards) *out_boards = 0;
+    if (g_mock_boards_count > 0 && a && out_boards) {
+        *out_boards = arena_push(a, Board, g_mock_boards_count);
+        for (isize i = 0; i < g_mock_boards_count; ++i) {
+            (*out_boards)[i] = (Board){ STR("g"), STR("Tech"), 1 };
+        }
+    }
+    return g_mock_boards_count;
+}
+b32 chan_load_cached_catalog(const char *board, CatalogData *out_cat, char out_lm[LM_CAP]) {
+    (void)board;
+    (void)out_cat;
+    if (out_lm) out_lm[0] = 0;
+    return 0;
+}
+i64 os_fs_mtime_sec(const char *path) {
+    (void)path;
+    return 0;
+}
+void os_http_preconnect(const char *origin_url) { (void)origin_url; }
+void os_http_get_batch(OS_HttpBatchPullFn pull_fn, OS_HttpBatchDoneFn done_fn, void *ctx) {
+    (void)pull_fn;
+    (void)done_fn;
+    (void)ctx;
+}
+void os_http_batch_wake(void) {}
+
+static u32 g_mock_vid_open_count = 0, g_mock_vid_close_count = 0;
+static b32 g_mock_vid_last_muted = 0;
+static f64 g_mock_vid_dur_sec = 0.0;
+OS_VideoHandle os_video_open(const char *url, f32 vol, b32 loop) {
+    (void)url;
+    (void)vol;
+    (void)loop;
+    return (OS_VideoHandle){ ++g_mock_vid_open_count };
+}
+OS_VideoFrame os_video_poll(OS_VideoHandle h, b32 *out_new) {
+    (void)h;
+    (void)out_new;
+    return (OS_VideoFrame){ .dur_sec = g_mock_vid_dur_sec, .playing = 1 };
+}
+void os_video_set_playing(OS_VideoHandle h, b32 p) {
+    (void)h;
+    (void)p;
+}
+void os_video_set_volume(OS_VideoHandle h, f32 v, b32 m) {
+    (void)h;
+    (void)v;
+    g_mock_vid_last_muted = m;
+}
+void os_video_set_loop(OS_VideoHandle h, b32 l) {
+    (void)h;
+    (void)l;
+}
+void os_video_seek(OS_VideoHandle h, f64 s, b32 acc) {
+    (void)h;
+    (void)s;
+    (void)acc;
+}
+void os_video_close(OS_VideoHandle h) { if (h.id) g_mock_vid_close_count++; }

@@ -1,0 +1,20 @@
+# ChanDesk Typesafe C11 Container Registry
+# Edit this file and run ./nob (or ./nob gen) to regenerate gen/containers.h.
+#
+# Supported directives:
+#   include "<header>"
+#   slice   <TypeName>  <fn_prefix>  <ElemType>
+#   array   <TypeName>  <fn_prefix>  <ElemType>
+#   ring    <TypeName>  <fn_prefix>  <ElemType>  <Pow2Cap>
+#   map     <TypeName>  <fn_prefix>  <KeyType>   <ValType>   <i64|u64|str>
+
+include "base/base_str.h"
+include "app/chan_types.h"
+
+slice   StrSlice           str_slice_arr    Str
+slice   BoardSlice         board_slice      Board
+slice   PostSlice          post_slice       Post
+slice   CommentTokenSlice  ctok_slice       CommentToken
+slice   CommentRunSlice    crun_slice       CommentRun
+
+map     PostIdxMap         post_idx_map     i64   i32   i64

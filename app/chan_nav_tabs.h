@@ -1,0 +1,255 @@
+#pragma once
+
+/*
+ * Internal header included by app/chan_nav.c:
+ * Tab management, drag-reordering, and hidden-thread helpers.
+ * Pure C11, zero JSON, zero libc, zero OS headers.
+ */
+
+b32 app_is_thread_hidden(const AppState *app, const char *board, i64 thread_no) {
+    if (!app || !board || !board[0] || thread_no <= 0) return 0;
+    Str b = str_from_cstr(board);
+    for (i32 i = 0; i < app->hidden_thread_count; ++i) {
+        const HiddenThread *ht = &app->hidden_threads[i];
+        if (ht->thread_no == thread_no && str_eq_nocase(str_from_cstr(ht->board), b)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void app_hide_thread(AppState *app, const char *board, i64 thread_no) {
+    if (!app || !board || !board[0] || thread_no <= 0) return;
+    if (app_is_thread_hidden(app, board, thread_no)) return;
+    if (app->hidden_thread_count >= MAX_HIDDEN_THREADS) {
+        mem_move(&app->hidden_threads[0], &app->hidden_threads[1],
+                 sizeof(HiddenThread) * (usize)(MAX_HIDDEN_THREADS - 1));
+        app->hidden_thread_count = MAX_HIDDEN_THREADS - 1;
+    }
+    HiddenThread *ht = &app->hidden_threads[app->hidden_thread_count++];
+    cstr_copy_cstr(ht->board, (isize)sizeof(ht->board), board);
+    ht->thread_no = thread_no;
+    app_set_status(app, "Hidden thread /%s/%lld", board, thread_no);
+    app_mark_session_dirty(app, 0.5);
+}
+
+void app_unhide_all_threads(AppState *app, const char *board_opt) {
+    if (!app) return;
+    if (!board_opt || !board_opt[0]) {
+        app->hidden_thread_count = 0;
+        app_mark_session_dirty(app, 0.5);
+        return;
+    }
+    Str b = str_from_cstr(board_opt);
+    i32 keep = 0;
+    for (i32 i = 0; i < app->hidden_thread_count; ++i) {
+        if (!str_eq_nocase(str_from_cstr(app->hidden_threads[i].board), b)) {
+            if (keep != i) app->hidden_threads[keep] = app->hidden_threads[i];
+            keep++;
+        }
+    }
+    app->hidden_thread_count = keep;
+    app_mark_session_dirty(app, 0.5);
+}
+
+i32 app_count_hidden_on_board(const AppState *app, const char *board) {
+    if (!app || !board || !board[0]) return 0;
+    Str b = str_from_cstr(board);
+    i32 count = 0;
+    for (i32 i = 0; i < app->hidden_thread_count; ++i) {
+        if (str_eq_nocase(str_from_cstr(app->hidden_threads[i].board), b)) {
+            count++;
+        }
+    }
+    return count;
+}
+
+void app_reorder_tab(AppState *app, i32 from_idx, i32 to_idx) {
+    if (!app || app->tab_count <= 1) return;
+    if (from_idx < 0 || from_idx >= app->tab_count) return;
+    to_idx = i32_clamp(0, to_idx, app->tab_count - 1);
+    if (from_idx == to_idx) return;
+
+    BrowserTab tmp = app->tabs[from_idx];
+    if (from_idx < to_idx) {
+        mem_move(&app->tabs[from_idx], &app->tabs[from_idx + 1],
+                 sizeof(BrowserTab) * (usize)(to_idx - from_idx));
+    } else {
+        mem_move(&app->tabs[to_idx + 1], &app->tabs[to_idx],
+                 sizeof(BrowserTab) * (usize)(from_idx - to_idx));
+    }
+    app->tabs[to_idx] = tmp;
+
+    if (app->active_tab == from_idx) {
+        app->active_tab = to_idx;
+    } else if (from_idx < to_idx && app->active_tab > from_idx && app->active_tab <= to_idx) {
+        app->active_tab--;
+    } else if (from_idx > to_idx && app->active_tab >= to_idx && app->active_tab < from_idx) {
+        app->active_tab++;
+    }
+    app_mark_session_dirty(app, 0.5);
+}
+
+i32 app_create_tab(AppState *app, ViewKind kind, const char *board, i64 thread_no,
+                   Str title, i64 scroll_to_post, b32 switch_to, b32 after_current) {
+    if (app->tab_count >= MAX_TABS) {
+        app_set_status(app, "Maximum %d tabs open", (i32)MAX_TABS);
+        return app->active_tab;
+    }
+    i32 insert_idx = app->tab_count;
+    if (after_current && app->tab_count > 0) {
+        insert_idx = i32_clamp(0, app->active_tab + 1, app->tab_count);
+    }
+    if (insert_idx < app->tab_count) {
+        mem_move(&app->tabs[insert_idx + 1], &app->tabs[insert_idx],
+                 sizeof(BrowserTab) * (usize)(app->tab_count - insert_idx));
+        if (app->active_tab >= insert_idx) app->active_tab++;
+    }
+    app->tab_count++;
+    BrowserTab *tab = &app->tabs[insert_idx];
+    mem_zero(tab, sizeof(*tab));
+    tab->used = 1;
+    tab->tab_id = ++app->next_tab_id;
+    tab->history_idx = -1;
+    tab->next_instance_id = NAV_INSTANCE_BASE;
+
+    if (switch_to) app->active_tab = insert_idx;
+
+    if (kind == VIEW_THREAD && thread_no > 0) {
+        tab_navigate_thread(app, insert_idx, board, thread_no, title, scroll_to_post);
+    } else {
+        tab_navigate_catalog(app, insert_idx, board, 0);
+    }
+    app_mark_session_dirty(app, 0.5);
+    return insert_idx;
+}
+
+void app_switch_tab(AppState *app, i32 idx) {
+    if (idx < 0 || idx >= app->tab_count || idx == app->active_tab) return;
+    BrowserTab *prev = app_cur_tab(app);
+    if (prev) {
+        HistoryEntry *pe = tab_cur_entry(prev);
+        if (pe) {
+            if (!prev->has_pending_restore_scroll && !prev->needs_fetch) {
+                pe->scroll_y = prev->scroll.cur_y;
+            }
+        }
+    }
+    app->active_tab = idx;
+    hover_media_stop(app);
+    app->hover_quote.active = 0;
+    chan_image_bump_view_gen();
+    BrowserTab *nt = app_cur_tab(app);
+    if (nt) {
+        nt->unread_count = 0;
+        if (nt->needs_fetch) {
+            tab_fetch_current(app, app->active_tab, 0);
+        }
+    }
+    app_sync_window_title(app);
+    app_mark_session_dirty(app, 0.5);
+}
+
+static void app_push_closed_tab(AppState *app, i32 idx) {
+    if (idx < 0 || idx >= app->tab_count) return;
+    BrowserTab *tab = &app->tabs[idx];
+    if (tab->history_len <= 0 || tab->history_idx < 0 || tab->history_idx >= tab->history_len) return;
+
+    ClosedTab ct = {0};
+    ct.history_len = i32_min(tab->history_len, MAX_HISTORY);
+    ct.history_idx = i32_clamp(0, tab->history_idx, ct.history_len - 1);
+    ct.sort_mode   = tab->sort_mode;
+    ct.orig_index  = idx;
+    mem_copy(ct.history, tab->history, sizeof(HistoryEntry) * (usize)ct.history_len);
+    if (!tab->has_pending_restore_scroll && !tab->needs_fetch) {
+        ct.history[ct.history_idx].scroll_y = tab->scroll.cur_y;
+    }
+
+    if (app->closed_tab_count >= MAX_CLOSED_TABS) {
+        mem_move(&app->closed_tabs[0], &app->closed_tabs[1],
+                 sizeof(ClosedTab) * (usize)(MAX_CLOSED_TABS - 1));
+        app->closed_tab_count = MAX_CLOSED_TABS - 1;
+    }
+    app->closed_tabs[app->closed_tab_count++] = ct;
+}
+
+void app_close_tab(AppState *app, i32 idx) {
+    if (idx < 0 || idx >= app->tab_count) return;
+    hover_media_stop(app);
+    app->hover_quote.active = 0;
+    if (app->tab_count <= 1) {
+        const HistoryEntry *e = tab_cur_entry_c(&app->tabs[0]);
+        if (app->tabs[0].history_len > 1 || (e && e->kind == VIEW_THREAD)) {
+            app_push_closed_tab(app, 0);
+        }
+        char b[NAV_BOARD_CAP];
+        cstr_fmt(b, (isize)sizeof(b), "%s", (e && e->board[0]) ? e->board : "g");
+        tab_navigate_catalog(app, 0, b, 0);
+        app_mark_session_dirty(app, 0.5);
+        return;
+    }
+    app_push_closed_tab(app, idx);
+    tab_destroy(app, &app->tabs[idx]);
+    if (idx + 1 < app->tab_count) {
+        mem_move(&app->tabs[idx], &app->tabs[idx + 1], sizeof(BrowserTab) * (usize)(app->tab_count - idx - 1));
+    }
+    app->tab_count--;
+    if (app->active_tab >= app->tab_count) app->active_tab = app->tab_count - 1;
+    else if (app->active_tab > idx) app->active_tab--;
+    BrowserTab *nt = app_cur_tab(app);
+    if (nt) {
+        if (nt->needs_fetch) tab_fetch_current(app, app->active_tab, 0);
+    }
+    app_sync_window_title(app);
+    app_mark_session_dirty(app, 0.5);
+}
+
+b32 app_reopen_closed_tab(AppState *app) {
+    if (app->closed_tab_count <= 0) {
+        app_set_status(app, "No closed tabs to reopen");
+        return 0;
+    }
+    if (app->tab_count >= MAX_TABS) {
+        app_set_status(app, "Maximum %d tabs open", (i32)MAX_TABS);
+        return 0;
+    }
+
+    BrowserTab *prev = app_cur_tab(app);
+    if (prev) {
+        HistoryEntry *pe = tab_cur_entry(prev);
+        if (pe && !prev->has_pending_restore_scroll && !prev->needs_fetch) {
+            pe->scroll_y = prev->scroll.cur_y;
+        }
+    }
+
+    ClosedTab ct = app->closed_tabs[--app->closed_tab_count];
+    i32 insert_idx = i32_clamp(0, ct.orig_index, app->tab_count);
+    if (insert_idx < app->tab_count) {
+        mem_move(&app->tabs[insert_idx + 1], &app->tabs[insert_idx],
+                 sizeof(BrowserTab) * (usize)(app->tab_count - insert_idx));
+    }
+    app->tab_count++;
+
+    BrowserTab *tab = &app->tabs[insert_idx];
+    mem_zero(tab, sizeof(*tab));
+    tab->used             = 1;
+    tab->tab_id           = ++app->next_tab_id;
+    tab->history_len      = i32_clamp(1, ct.history_len, MAX_HISTORY);
+    tab->history_idx      = i32_clamp(0, ct.history_idx, tab->history_len - 1);
+    tab->sort_mode        = ct.sort_mode;
+    tab->next_instance_id = NAV_INSTANCE_BASE;
+    mem_copy(tab->history, ct.history, sizeof(HistoryEntry) * (usize)tab->history_len);
+
+    HistoryEntry *cur = tab_cur_entry(tab);
+    tab->pending_restore_scroll     = cur ? cur->scroll_y : 0.0f;
+    tab->has_pending_restore_scroll = 1;
+
+    app->active_tab = insert_idx;
+    hover_media_stop(app);
+    app->hover_quote.active = 0;
+    chan_image_bump_view_gen();
+    tab_fetch_current(app, insert_idx, 0);
+    app_sync_window_title(app);
+    app_mark_session_dirty(app, 0.5);
+    return 1;
+}

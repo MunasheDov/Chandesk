@@ -1,0 +1,484 @@
+#pragma once
+
+/*
+ * Generic Cross-Platform OS Boundary (Zero app-domain types, Zero OS headers).
+ * Drop-in contract implemented by platform/os_linux_*.c and platform/os_win32_*.c.
+ */
+
+#include "base_str.h"
+
+/* ---- Key & Input Types ---- */
+
+typedef u32 OS_Key;
+enum {
+    OS_KEY_NONE = 0,
+    OS_KEY_BACKSPACE,
+    OS_KEY_DELETE,
+    OS_KEY_RETURN,
+    OS_KEY_ESCAPE,
+    OS_KEY_TAB,
+    OS_KEY_LEFT,
+    OS_KEY_RIGHT,
+    OS_KEY_UP,
+    OS_KEY_DOWN,
+    OS_KEY_HOME,
+    OS_KEY_END,
+    OS_KEY_PAGE_UP,
+    OS_KEY_PAGE_DOWN,
+    OS_KEY_F5,
+    OS_KEY_PLUS,
+    OS_KEY_MINUS,
+    OS_KEY_ZERO,
+    OS_KEY_A,
+    OS_KEY_C,
+    OS_KEY_F,
+    OS_KEY_G,
+    OS_KEY_L,
+    OS_KEY_R,
+    OS_KEY_T,
+    OS_KEY_V,
+    OS_KEY_W,
+    OS_KEY_X,
+    OS_KEY_BACK_NAV,
+    OS_KEY_FWD_NAV,
+};
+
+typedef u32 OS_Mod;
+enum {
+    OS_MOD_SHIFT = 1u << 0,
+    OS_MOD_CTRL  = 1u << 1,
+    OS_MOD_ALT   = 1u << 2,
+};
+
+typedef u32 OS_Cursor;
+enum {
+    OS_CURSOR_ARROW = 0,
+    OS_CURSOR_HAND,
+    OS_CURSOR_IBEAM,
+};
+
+typedef u32 OS_MouseBtn;
+enum {
+    OS_MBTN_LEFT   = 0,
+    OS_MBTN_MIDDLE = 1,
+    OS_MBTN_RIGHT  = 2,
+    OS_MBTN_BACK   = 3,
+    OS_MBTN_FWD    = 4,
+    OS_MBTN_COUNT  = 5,
+};
+
+typedef struct {
+    OS_Key key;
+    u32    mods;
+} OS_KeyEvent;
+
+enum {
+    OS_INPUT_KEY_CAP   = 32,
+    OS_INPUT_TEXT_CAP  = 128,
+    OS_ASCII_GLYPH_CAP = 96,
+    OS_DIR_NAME_CAP    = 256,
+};
+
+typedef struct {
+    i32 mouse_x;
+    i32 mouse_y;
+    i32 win_w;
+    i32 win_h;
+    b32 mouse_in_window;
+    b32 focused;
+    b32 visible;
+    b32 minimized;
+    b32 exposed;
+    f32 refresh_hz;
+
+    b32 btn_down[OS_MBTN_COUNT];
+    b32 btn_pressed[OS_MBTN_COUNT];
+    b32 btn_released[OS_MBTN_COUNT];
+    u32 mods;
+
+    f32 scroll_x;
+    f32 scroll_y;
+    b32 scroll_is_smooth;
+
+    OS_KeyEvent keys[OS_INPUT_KEY_CAP];
+    isize       key_count;
+
+    u8    text_utf8[OS_INPUT_TEXT_CAP];
+    isize text_len;
+} OS_Input;
+
+/* ---- Font & Glyph Atlas Interface ---- */
+
+typedef u32 OS_FontStyle;
+enum {
+    OS_FONT_REGULAR = 0,
+    OS_FONT_BOLD    = 1,
+    OS_FONT_MONO    = 2,
+    OS_FONT_COUNT   = 3,
+};
+
+typedef struct {
+    const u8 *alpha;    // 8-bit gamma-corrected coverage bitmap (row-major, stride = w)
+    i32       w;
+    i32       h;
+    i32       left;
+    i32       top;
+    i32       advance;
+} OS_Glyph;
+
+typedef struct {
+    i32 ascent;
+    i32 descent;
+    i32 line_height;
+} OS_FontMetrics;
+
+typedef struct {
+    OS_FontMetrics metrics;
+    i16            ascii_adv[OS_ASCII_GLYPH_CAP];
+    OS_Glyph       ascii_glyph[OS_ASCII_GLYPH_CAP];
+} OS_FontPage;
+
+/* Precomputed gamma 0.78 alpha coverage LUT (dark-mode stem darkening, zero libm pow()). */
+static inline u8 os_font_gamma_078(u8 a) {
+    static const u8 kLut[256] = {
+          0,   3,   6,   8,  10,  12,  14,  15,  17,  19,  20,  22,  24,  25,  27,  28,
+         29,  31,  32,  34,  35,  36,  38,  39,  40,  42,  43,  44,  46,  47,  48,  49,
+         51,  52,  53,  54,  55,  57,  58,  59,  60,  61,  62,  64,  65,  66,  67,  68,
+         69,  70,  72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  84,  85,  86,
+         87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102,
+        103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
+        119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 130, 131, 132, 133,
+        134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 143, 144, 145, 146, 147, 148,
+        149, 150, 151, 152, 153, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 162,
+        163, 164, 165, 166, 167, 168, 169, 169, 170, 171, 172, 173, 174, 175, 176, 176,
+        177, 178, 179, 180, 181, 182, 182, 183, 184, 185, 186, 187, 188, 188, 189, 190,
+        191, 192, 193, 193, 194, 195, 196, 197, 198, 199, 199, 200, 201, 202, 203, 204,
+        204, 205, 206, 207, 208, 209, 209, 210, 211, 212, 213, 213, 214, 215, 216, 217,
+        218, 218, 219, 220, 221, 222, 222, 223, 224, 225, 226, 226, 227, 228, 229, 230,
+        230, 231, 232, 233, 234, 234, 235, 236, 237, 238, 238, 239, 240, 241, 242, 242,
+        243, 244, 245, 246, 246, 247, 248, 249, 250, 250, 251, 252, 253, 253, 254, 255,
+    };
+    return kLut[a];
+}
+
+/* ---- Decoded Images, Clipboard Media & Video Handles ---- */
+
+typedef struct {
+    u32  *pixels;      // frame_count * w * h (0xAARRGGBB)
+    i32  *delays_ms;   // frame_count delays (non-null if animated)
+    i32   w;
+    i32   h;
+    i32   frame_count;
+} OS_DecodedImage;
+
+typedef u32 OS_MediaMime;
+enum {
+    OS_MIME_NONE = 0,
+    OS_MIME_PNG  = 1,
+    OS_MIME_JPEG = 2,
+    OS_MIME_GIF  = 3,
+    OS_MIME_BMP  = 4,
+};
+
+typedef struct {
+    u32 id;
+} OS_VideoHandle;
+
+typedef struct {
+    const u32 *pixels;     // 0xAARRGGBB
+    i32        w;
+    i32        h;
+    f64        pos_sec;
+    f64        dur_sec;
+    b32        has_audio;
+    b32        playing;
+    b32        ready;
+    b32        failed;
+} OS_VideoFrame;
+
+/* ---- Filesystem & App Directories ---- */
+
+typedef u32 OS_DirKind;
+enum {
+    OS_DIR_CONFIG    = 0,
+    OS_DIR_CACHE     = 1,
+    OS_DIR_DOWNLOADS = 2,
+    OS_DIR_EXE       = 3,
+};
+
+typedef struct {
+    char name[OS_DIR_NAME_CAP];
+    i64  size;
+    i64  mtime_sec;
+    b32  is_dir;
+} OS_DirEntry;
+
+/* ---- Threading Primitives (opaque handles) ---- */
+
+typedef struct { void *h; } OS_Mutex;
+typedef struct { void *h; } OS_Cond;
+typedef struct { void *h; } OS_Thread;
+typedef void (*OS_ThreadFn)(void *arg);
+
+OS_Mutex  os_mutex_create(void);
+void      os_mutex_destroy(OS_Mutex m);
+void      os_mutex_lock(OS_Mutex m);
+void      os_mutex_unlock(OS_Mutex m);
+
+OS_Cond   os_cond_create(void);
+void      os_cond_destroy(OS_Cond c);
+void      os_cond_wait(OS_Cond c, OS_Mutex m);
+void      os_cond_signal(OS_Cond c);
+void      os_cond_broadcast(OS_Cond c);
+
+OS_Thread os_thread_spawn(OS_ThreadFn fn, void *arg);
+void      os_thread_join(OS_Thread t);
+
+/* ---- System, Time, Files & Directories ---- */
+
+f64   os_now_sec(void);
+u64   os_now_ns(void);
+i64   os_unix_time_sec(void);
+f64   os_rss_mb(void);
+void  os_mem_trim(void);
+f32   os_detect_scroll_multiplier(void);
+f32   os_detect_dpi_scale(void);
+void  os_open_url(const char *url);
+b32   os_dialog_save_file(const char *title, const char *initial_dir, const char *default_name,
+                          char *out_path, isize out_cap);
+void  os_get_app_dir(OS_DirKind kind, const char *app_name, char *out, isize cap);
+b32   os_get_exe_path(char *out, isize cap);
+b32   os_self_replace_and_restart(const char *staged_path);
+
+void  os_fs_mkdir_p(const char *path);
+b32   os_fs_read_file(const char *path, isize max_bytes, u8 **out_data, isize *out_len);
+b32   os_fs_write_file_atomic(const char *path, const u8 *data, isize len);
+b32   os_fs_remove(const char *path);
+b32   os_fs_touch(const char *path);
+i64   os_fs_mtime_sec(const char *path);
+isize os_fs_list_dir(const char *dir, OS_DirEntry *out_entries, isize max_entries);
+
+/* ---- Windowing, Clipboard & Event Loop ---- */
+
+b32   os_window_init(i32 w, i32 h, const char *title);
+void  os_window_shutdown(void);
+b32   os_window_should_close(void);
+void  os_window_request_quit(void);
+void  os_window_poll(OS_Input *inp);
+/* timeout_ms: <0 = infinite 0-wakeup sleep, 0 = no wait, >0 = wait up to timeout_ms */
+void  os_window_wait_event(i32 timeout_ms);
+f32   os_window_refresh_hz(void);
+b32   os_window_wait_vsync(void);
+u32  *os_window_pixels(i32 *out_w, i32 *out_h);
+void  os_window_present(void);
+void  os_set_window_title(const char *title);
+void  os_set_cursor(OS_Cursor cursor);
+void  os_wake_event_loop(void);
+
+/* ---- Configurable Platform Frame Loop (VSync + Visibility Pause + 0-Wakeup Idle) ---- */
+
+typedef u32 OS_LoopMode;
+enum {
+    OS_LOOP_REACTIVE   = 0, /* Desktop default: VSync when animating, infinite sleep when idle */
+    OS_LOOP_CONTINUOUS = 1, /* Games / real-time sims: render every VSync tick while active */
+    OS_LOOP_UNCAPPED   = 2, /* Benchmarks / unlocked FPS: no VSync wait */
+};
+
+typedef u32 OS_BackgroundPolicy;
+enum {
+    OS_BG_PAUSE_HIDDEN    = 0, /* Visibility-based default: 0% CPU when minimized/occluded */
+    OS_BG_PAUSE_UNFOCUSED = 1, /* Strict power saver: also pause animations when unfocused */
+    OS_BG_ALWAYS_RUN      = 2, /* Games / live monitors: keep running in background */
+};
+
+typedef u32 OS_StepAction;
+enum {
+    OS_STEP_NONE       = 0, /* Idle or paused in background (do nothing) */
+    OS_STEP_TIMER_ONLY = 1, /* Hidden/paused timer deadline fired (flush timers, skip render) */
+    OS_STEP_RENDER     = 2, /* Render frame and call os_window_present() */
+};
+
+typedef struct {
+    OS_LoopMode         mode;        /* 0 = OS_LOOP_REACTIVE */
+    OS_BackgroundPolicy bg_policy;   /* 0 = OS_BG_PAUSE_HIDDEN (visibility-based) */
+    f32                 target_hz;   /* 0 = auto-detect display refresh rate */
+    b32                 no_vsync;    /* 0 = sync animated frames to display VSync */
+    i32                 max_wait_ms; /* <=0 = infinite 0-wakeup sleep when idle */
+} OS_LoopConfig;
+
+typedef struct {
+    b32 initialized;
+    b32 dirty;
+    b32 animating;
+    f64 last_present_t;
+    i32 prev_mouse_x;
+    i32 prev_mouse_y;
+    i32 prev_win_w;
+    i32 prev_win_h;
+    b32 prev_mouse_in;
+    b32 prev_focused;
+    b32 prev_visible;
+    u32 prev_mods;
+} OS_Loop;
+
+static inline b32 os_loop_is_paused(const OS_LoopConfig *cfg, const OS_Input *inp) {
+    if (cfg->bg_policy == OS_BG_ALWAYS_RUN) return 0;
+    if (!inp->visible || inp->minimized) return 1;
+    if (cfg->bg_policy == OS_BG_PAUSE_UNFOCUSED && !inp->focused) return 1;
+    return 0;
+}
+
+static const f32 OS_SCROLL_EPS      = 0.001f;
+static const f32 OS_HZ_MIN_USER     = 10.0f;
+static const f32 OS_HZ_MIN_AUTO     = 24.0f;
+static const f32 OS_HZ_DEFAULT      = 60.0f;
+static const f32 OS_HZ_MAX          = 480.0f;
+static const f64 OS_SLEEP_MIN_SEC   = 0.0005;
+static const f64 OS_MS_PER_SEC      = 1000.0;
+static const f64 OS_MS_CEIL_BIAS    = 0.999;
+static const f64 OS_PACE_FRAC       = 0.90;
+
+static inline b32 os_loop_input_changed(const OS_Loop *lp, const OS_Input *inp) {
+    if (inp->exposed || inp->key_count > 0 || inp->text_len > 0) return 1;
+    if (f32_abs(inp->scroll_y) > OS_SCROLL_EPS || f32_abs(inp->scroll_x) > OS_SCROLL_EPS) return 1;
+    for (i32 i = 0; i < OS_MBTN_COUNT; ++i) {
+        if (inp->btn_pressed[i] || inp->btn_released[i]) return 1;
+    }
+    if (inp->mouse_x != lp->prev_mouse_x || inp->mouse_y != lp->prev_mouse_y) return 1;
+    if (inp->win_w != lp->prev_win_w || inp->win_h != lp->prev_win_h) return 1;
+    if (inp->focused != lp->prev_focused || inp->mouse_in_window != lp->prev_mouse_in) return 1;
+    if (inp->visible != lp->prev_visible || inp->mods != lp->prev_mods) return 1;
+    return 0;
+}
+
+static inline void os_loop_snap(OS_Loop *lp, const OS_Input *inp) {
+    lp->prev_mouse_x  = inp->mouse_x;
+    lp->prev_mouse_y  = inp->mouse_y;
+    lp->prev_win_w    = inp->win_w;
+    lp->prev_win_h    = inp->win_h;
+    lp->prev_mouse_in = inp->mouse_in_window;
+    lp->prev_focused  = inp->focused;
+    lp->prev_visible  = inp->visible;
+    lp->prev_mods     = inp->mods;
+}
+
+static inline f32 os_loop_effective_hz(const OS_LoopConfig *cfg, const OS_Input *inp) {
+    if (cfg->target_hz > 1.0f) return f32_clamp(OS_HZ_MIN_USER, cfg->target_hz, OS_HZ_MAX);
+    f32 hz = (inp->refresh_hz > 1.0f) ? inp->refresh_hz : os_window_refresh_hz();
+    return f32_clamp(OS_HZ_MIN_AUTO, hz > 1.0f ? hz : OS_HZ_DEFAULT, OS_HZ_MAX);
+}
+
+static inline OS_StepAction os_loop_step(OS_Loop *lp, const OS_LoopConfig *cfg, OS_Input *inp,
+                                         b32 external_wakeup, f64 next_timer_sec, f64 *out_now) {
+    f32 hz = os_loop_effective_hz(cfg, inp);
+    f64 frame_dt = 1.0 / (f64)hz;
+    b32 paused = lp->initialized ? os_loop_is_paused(cfg, inp) : 0;
+    b32 want_anim = !paused && (cfg->mode != OS_LOOP_REACTIVE || lp->animating);
+    b32 waited_vsync = 0;
+
+    if (lp->initialized && !external_wakeup && cfg->mode != OS_LOOP_UNCAPPED) {
+        if (want_anim || (lp->dirty && !paused)) {
+            if (want_anim && !cfg->no_vsync && cfg->target_hz <= 0.0f && os_window_wait_vsync()) {
+                waited_vsync = 1;
+            } else {
+                f64 rem = (lp->last_present_t + frame_dt) - os_now_sec();
+                if (rem > OS_SLEEP_MIN_SEC) {
+                    os_window_wait_event((i32)(rem * OS_MS_PER_SEC + 0.5));
+                }
+            }
+        } else {
+            i32 wait_ms = (cfg->max_wait_ms > 0) ? cfg->max_wait_ms : IDX_NONE;
+            if (next_timer_sec > 0.0) {
+                f64 rem = next_timer_sec - os_now_sec();
+                i32 rem_ms = (rem <= 0.0) ? 0 : (i32)(rem * OS_MS_PER_SEC + OS_MS_CEIL_BIAS);
+                if (wait_ms < 0 || rem_ms < wait_ms) wait_ms = rem_ms;
+            }
+            if (wait_ms != 0) {
+                os_window_wait_event(wait_ms);
+            }
+        }
+    }
+
+    os_window_poll(inp);
+    f64 now = os_now_sec();
+    if (out_now) *out_now = now;
+
+    if (external_wakeup || !lp->initialized || os_loop_input_changed(lp, inp)) {
+        lp->dirty = 1;
+    }
+    os_loop_snap(lp, inp);
+
+    paused = os_loop_is_paused(cfg, inp);
+    b32 hidden = (!inp->visible || inp->minimized) && cfg->bg_policy != OS_BG_ALWAYS_RUN;
+    b32 timer_due = (next_timer_sec > 0.0 && now >= next_timer_sec);
+    if (hidden) {
+        lp->initialized = 1;
+        return timer_due ? OS_STEP_TIMER_ONLY : OS_STEP_NONE;
+    }
+
+    want_anim = !paused && (cfg->mode != OS_LOOP_REACTIVE || lp->animating);
+    b32 urgent = !lp->initialized || inp->exposed || inp->key_count > 0 || inp->text_len > 0 ||
+                 f32_abs(inp->scroll_y) > OS_SCROLL_EPS || f32_abs(inp->scroll_x) > OS_SCROLL_EPS ||
+                 inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE] ||
+                 inp->btn_pressed[OS_MBTN_RIGHT] || inp->btn_pressed[OS_MBTN_BACK] ||
+                 inp->btn_pressed[OS_MBTN_FWD] || inp->btn_released[OS_MBTN_LEFT];
+
+    hz = os_loop_effective_hz(cfg, inp);
+    frame_dt = 1.0 / (f64)hz;
+    b32 pace_ok = urgent || waited_vsync || (cfg->mode == OS_LOOP_UNCAPPED) ||
+                  (now - lp->last_present_t >= frame_dt * OS_PACE_FRAC);
+
+    if ((lp->dirty || want_anim || timer_due) && pace_ok) {
+        lp->initialized = 1;
+        lp->dirty = 0;
+        lp->last_present_t = now;
+        return OS_STEP_RENDER;
+    }
+    lp->initialized = 1;
+    return OS_STEP_NONE;
+}
+
+void  os_clipboard_set(Str text);
+Str   os_clipboard_get(Arena *scratch);
+void  os_clipboard_set_media(u8 *png, isize png_len, u8 *bmp, isize bmp_len,
+                             u8 *orig, isize orig_len, OS_MediaMime orig_mime);
+
+/* ---- Fonts ---- */
+
+void           os_font_init(const char *exe_dir);
+void           os_font_shutdown(void);
+OS_FontMetrics     os_font_metrics(OS_FontStyle style, i32 px);
+OS_Glyph           os_font_glyph(OS_FontStyle style, i32 px, u32 codepoint);
+const OS_FontPage *os_font_page(OS_FontStyle style, i32 px);
+i32                os_text_width(OS_FontStyle style, i32 px, Str text);
+
+/* ---- Synchronous & Multiplexed HTTP, Hardened Image Codec & Video Playback ---- */
+
+typedef struct {
+    char  url[URL_CAP];
+    isize max_bytes;
+    u64   user_id;
+} OS_HttpBatchReq;
+
+typedef b32  (*OS_HttpBatchPullFn)(OS_HttpBatchReq *out_req, void *ctx);
+typedef void (*OS_HttpBatchDoneFn)(u64 user_id, b32 ok, i32 status_code,
+                                   u8 *body, isize len, void *ctx);
+
+b32  os_http_get_sync(const char *url, const char *if_modified_since, isize max_bytes,
+                      u8 **out_body, isize *out_len, i32 *out_status,
+                      char out_lm[LM_CAP], char out_err[ERR_CAP]);
+void os_http_preconnect(const char *origin_url);
+void os_http_get_batch(OS_HttpBatchPullFn pull_fn, OS_HttpBatchDoneFn done_fn, void *ctx);
+void os_http_batch_wake(void);
+
+b32  os_decode_image(const u8 *data, isize len, i32 max_w, i32 max_h, OS_DecodedImage *out);
+void os_decoded_image_free(OS_DecodedImage *img);
+b32  os_encode_png(const u32 *pixels, i32 w, i32 h, u8 **out_data, isize *out_len);
+
+OS_VideoHandle os_video_open(const char *url, f32 volume, b32 loop);
+OS_VideoFrame  os_video_poll(OS_VideoHandle h, b32 *out_new_frame);
+void           os_video_set_playing(OS_VideoHandle h, b32 playing);
+void           os_video_set_volume(OS_VideoHandle h, f32 volume, b32 muted);
+void           os_video_set_loop(OS_VideoHandle h, b32 loop);
+void           os_video_seek(OS_VideoHandle h, f64 seconds, b32 accurate);
+void           os_video_close(OS_VideoHandle h);

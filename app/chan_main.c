@@ -1,0 +1,216 @@
+/*
+ * Shared Cross-Platform ChanDesk Entry Point (Pure C11).
+ *
+ * Uses the platform layer's OS_LoopConfig / os_loop_step for display VSync pacing
+ * while animating, visibility-based background pause, and true 0-wakeup idle sleep.
+ */
+
+#define BASE_PROF_IMPLEMENTATION
+#include "base/base_os.h"
+#include "base/base_prof.h"
+#include "app/chan_jobs.h"
+#include "app/chan_ui.h"
+
+#ifdef CHANDESK_BENCH
+#include "app/chan_bench.h"
+#endif
+
+extern b32 chan_jobs_take_wakeup(void);
+
+static f64 chan_next_timer_deadline(const AppState *app) {
+    f64 next_t = 0.0;
+    if (app->config_dirty && app->config_save_at > 0.0) {
+        next_t = app->config_save_at;
+    }
+    const BrowserTab *tab = (app->active_tab >= 0 && app->active_tab < app->tab_count)
+        ? &app->tabs[app->active_tab]
+        : 0;
+    if (tab && tab->auto_refresh && tab->next_auto_refresh_t > 0.0) {
+        if (next_t <= 0.0 || tab->next_auto_refresh_t < next_t) {
+            next_t = tab->next_auto_refresh_t;
+        }
+    }
+    if (!app->prune_done && app->prune_at_sec > 0.0) {
+        if (next_t <= 0.0 || app->prune_at_sec < next_t) {
+            next_t = app->prune_at_sec;
+        }
+    }
+    if (app->mem_trim_at_sec > 0.0) {
+        if (next_t <= 0.0 || app->mem_trim_at_sec < next_t) {
+            next_t = app->mem_trim_at_sec;
+        }
+    }
+    if (app->boards_refresh_pending && app->boards_refresh_at_sec > 0.0) {
+        f64 b_at = app->boards_refresh_at_sec;
+        if (app->last_api_req_t > 0.0 && app->last_api_req_t + app->tw.api_min_interval_sec > b_at) {
+            b_at = app->last_api_req_t + app->tw.api_min_interval_sec;
+        }
+        if (next_t <= 0.0 || b_at < next_t) {
+            next_t = b_at;
+        }
+    }
+    if (app->hover_pref_board[0] && !app->hover_pref_fired) {
+        f64 pref_at = app->hover_pref_since + app->tw.hover_prefetch_sec;
+        if (app->last_api_req_t > 0.0 && app->last_api_req_t + app->tw.api_min_interval_sec > pref_at) {
+            pref_at = app->last_api_req_t + app->tw.api_min_interval_sec;
+        }
+        if (next_t <= 0.0 || pref_at < next_t) {
+            next_t = pref_at;
+        }
+    }
+    return next_t;
+}
+
+static i32 chan_run_app(const char *bench_dir, b32 startup_only) {
+    char exe_dir[PATH_CAP];
+    exe_dir[0] = 0;
+    os_get_app_dir(OS_DIR_EXE, "chandesk", exe_dir, (isize)sizeof(exe_dir));
+
+    if (bench_dir) {
+        os_fs_mkdir_p(bench_dir);
+        char spall_path[PATH_CAP];
+        cstr_fmt(spall_path, (isize)sizeof(spall_path), "%s/trace.spall", bench_dir);
+        prof_init(spall_path, "chandesk", "Main");
+    }
+
+    PROF_BEGIN("startup_total");
+    PROF_BEGIN("os_font_init");
+    os_font_init(exe_dir);
+    PROF_END();
+    PROF_BEGIN("chan_jobs_init");
+    chan_jobs_init();
+    PROF_END();
+
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    if (!app) {
+        chan_jobs_shutdown();
+        os_font_shutdown();
+        return 1;
+    }
+    PROF_BEGIN("app_init");
+    app_init(app);
+    PROF_END();
+
+    i32 init_w = app->saved_win_w > 0 ? app->saved_win_w : app->tw.default_win_w;
+    i32 init_h = app->saved_win_h > 0 ? app->saved_win_h : app->tw.default_win_h;
+    PROF_BEGIN("os_window_init");
+    b32 win_ok = os_window_init(init_w, init_h, "ChanDesk");
+    PROF_END();
+    PROF_END(); /* startup_total */
+    if (!win_ok) {
+        app_shutdown(app);
+        chan_jobs_shutdown();
+        os_font_shutdown();
+        os_mem_free(app);
+        return 1;
+    }
+
+    i32 fb_w = 0;
+    i32 fb_h = 0;
+    (void)os_window_pixels(&fb_w, &fb_h);
+
+    OS_Input inp = {0};
+    inp.win_w = fb_w;
+    inp.win_h = fb_h;
+    inp.focused = 1;
+    inp.visible = 1;
+    inp.mouse_in_window = 1;
+    inp.refresh_hz = os_window_refresh_hz();
+
+    /* Default desktop policy: VSync when animating, visibility-based pause, 0-wakeup idle */
+    OS_LoopConfig loop_cfg = {0};
+    if (bench_dir && !startup_only) {
+        loop_cfg.mode = OS_LOOP_UNCAPPED;
+        loop_cfg.bg_policy = OS_BG_ALWAYS_RUN;
+        loop_cfg.no_vsync = 1;
+    }
+    OS_Loop loop = {0};
+    loop.dirty = 1;
+
+#ifdef CHANDESK_BENCH
+    static const f64 kBenchStartupSec = 1.8;
+    f64 start_t = os_now_sec();
+    BenchState bench = {0};
+#endif
+
+    while (!os_window_should_close()) {
+        f64 now = 0.0;
+        f64 next_timer = chan_next_timer_deadline(app);
+#ifdef CHANDESK_BENCH
+        if (startup_only) {
+            f64 stop_at = start_t + kBenchStartupSec;
+            if (next_timer <= 0.0 || stop_at < next_timer) next_timer = stop_at;
+        }
+#endif
+        b32 woke = chan_jobs_take_wakeup();
+        OS_StepAction act = os_loop_step(&loop, &loop_cfg, &inp, woke, next_timer, &now);
+        if (os_window_should_close()) break;
+
+        if (act == OS_STEP_RENDER) {
+            u32 *pixels = os_window_pixels(&fb_w, &fb_h);
+            if (pixels && fb_w > 0 && fb_h > 0) {
+                PROF_BEGIN("frame_total");
+                SwCanvas canvas = {0};
+                canvas_init(&canvas, pixels, fb_w, fb_h);
+                loop.animating = app_update_and_render(app, &inp, &canvas, now);
+                PROF_BEGIN("os_window_present");
+                os_window_present();
+                PROF_END();
+                chan_image_flush_retired();
+                PROF_END();
+            }
+        } else if (act == OS_STEP_TIMER_ONLY) {
+            if (app->config_dirty && app->config_save_at > 0.0 && now >= app->config_save_at) {
+                app_save_config(app);
+                app->config_dirty = 0;
+                app->config_save_at = 0.0;
+            }
+            if ((!app->prune_done && app->prune_at_sec > 0.0 && now >= app->prune_at_sec) ||
+                (app->mem_trim_at_sec > 0.0 && now >= app->mem_trim_at_sec)) {
+                app_tick_background_tasks(app, now);
+            }
+        }
+
+#ifdef CHANDESK_BENCH
+        if (bench_dir && startup_only) {
+            if (now - start_t >= kBenchStartupSec) {
+                os_window_request_quit();
+            }
+        } else if (bench_dir) {
+            bench_step(bench_dir, app, &inp, now, start_t, &bench, &loop.dirty, &loop.animating);
+        }
+#endif
+    }
+
+    app_shutdown(app);
+    chan_jobs_shutdown();
+    prof_shutdown();
+    os_font_shutdown();
+    os_window_shutdown();
+    os_mem_free(app);
+    return 0;
+}
+
+#ifdef _WIN32
+void __stdcall ExitProcess(u32 exit_code);
+
+void WinMainCRTStartup(void) {
+    i32 rc = chan_run_app(0, 0);
+    ExitProcess((u32)rc);
+}
+#else
+int main(int argc, char **argv) {
+    const char *bench_dir = 0;
+    b32 startup_only = 0;
+#ifdef CHANDESK_BENCH
+    int cli_rc = 0;
+    if (bench_handle_cli(argc, argv, &bench_dir, &startup_only, &cli_rc)) {
+        return cli_rc;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
+    return (int)chan_run_app(bench_dir, startup_only);
+}
+#endif
