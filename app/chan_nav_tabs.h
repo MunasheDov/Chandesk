@@ -23,6 +23,54 @@ void app_clear_hover_prefetch(AppState *app) {
     app->hover_pref_thread = 0;
 }
 
+static b32 app_has_cached_pref_thread(const AppState *app, const char *board, i64 thread_no, f64 now_sec) {
+    if (!app || !board || !board[0] || thread_no <= 0) return 0;
+    Str b = str_from_cstr(board);
+    for (i32 i = 0; i < MAX_PREF_THREADS; ++i) {
+        const PrefThreadSlot *s = &app->pref_threads[i];
+        if (s->state == PREF_SLOT_EMPTY || s->thread_no != thread_no) continue;
+        if (!str_eq_nocase(str_from_cstr(s->board), b)) continue;
+        if (s->state == PREF_SLOT_READY && (now_sec - s->fetched_at) < app->tw.pref_thread_ttl_sec) return 1;
+        if (s->state == PREF_SLOT_FAILED &&
+            (s->status_code == HTTP_NOT_FOUND || (now_sec - s->fetched_at) < app->tw.pref_thread_ttl_sec)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void app_store_pref_thread_result(AppState *app, ChanHttpResult *res, f64 now_sec) {
+    if (!app || !res || !res->board[0] || res->thread_no <= 0) return;
+    Str b = str_from_cstr(res->board);
+    i32 slot_i = IDX_NONE;
+    for (i32 i = 0; i < MAX_PREF_THREADS; ++i) {
+        if (app->pref_threads[i].state != PREF_SLOT_EMPTY &&
+            app->pref_threads[i].thread_no == res->thread_no &&
+            str_eq_nocase(str_from_cstr(app->pref_threads[i].board), b)) {
+            slot_i = i;
+            break;
+        }
+    }
+    if (slot_i < 0) {
+        slot_i = app->pref_thread_next % MAX_PREF_THREADS;
+        app->pref_thread_next = (slot_i + 1) % MAX_PREF_THREADS;
+    }
+    PrefThreadSlot *s = &app->pref_threads[slot_i];
+    arena_destroy(&s->thread.arena);
+    mem_zero(s, sizeof(*s));
+    cstr_copy_cstr(s->board, (isize)sizeof(s->board), res->board);
+    s->thread_no = res->thread_no;
+    s->fetched_at = now_sec;
+    s->status_code = res->status_code;
+    if (res->status_code == HTTP_OK && res->parsed_ok) {
+        s->state = PREF_SLOT_READY;
+        s->thread = res->thread;
+        mem_zero(&res->thread, sizeof(res->thread));
+    } else {
+        s->state = PREF_SLOT_FAILED;
+    }
+}
+
 b32 app_is_thread_hidden(const AppState *app, const char *board, i64 thread_no) {
     if (!app || !board || !board[0] || thread_no <= 0) return 0;
     Str b = str_from_cstr(board);

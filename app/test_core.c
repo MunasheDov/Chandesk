@@ -136,6 +136,7 @@ static i32 g_tests_failed = 0;
 #include "app/test_mocks.h"
 #include "app/test_base.h"
 #include "app/test_state.h"
+#include "app/test_extra.h"
 
 static void test_comment_html_parser(void) {
     Arena a = arena_create(KB(128));
@@ -149,7 +150,7 @@ static void test_comment_html_parser(void) {
 
     CommentToken *toks = 0;
     isize n = 0;
-    parse_comment_tokens(&a, html, 100, &toks, &n);
+    parse_comment_tokens(&a, html, STR("g"), 100, &toks, &n);
     CHECK(n > 0);
 
     b32 saw_ql = 0, saw_quote = 0, saw_url = 0, saw_spoiler = 0, saw_dead = 0, saw_cross = 0, saw_code = 0;
@@ -180,6 +181,7 @@ static void test_comment_html_parser(void) {
             CHECK(str_eq(toks[i].target_board, STR("v")));
             CHECK(toks[i].target_thread == 555);
             CHECK(toks[i].target_no == 556);
+            CHECK(str_eq(toks[i].text, STR(">>>/v/556  (Cross-thread)")));
         }
         if (toks[i].kind == TOK_CODE) {
             saw_code = 1;
@@ -866,6 +868,85 @@ static void test_media_context_menu_and_embeds(void) {
     os_mem_free(app);
 }
 
+static void test_multiclick_selection(void) {
+    /* 1. Word & line expansion helpers */
+    Str sample = STR("fast vector engine\nsecond line here");
+    isize lo = 0, hi = 0;
+    str_expand_word_at(sample, 7, &lo, &hi); /* inside "vector" */
+    CHECK(str_eq(str_slice(sample, lo, hi), STR("vector")));
+    str_expand_line_at(sample, 7, &lo, &hi);
+    CHECK(str_eq(str_slice(sample, lo, hi), STR("fast vector engine")));
+    str_expand_line_at(sample, 22, &lo, &hi);
+    CHECK(str_eq(str_slice(sample, lo, hi), STR("second line here")));
+
+    /* 2. Comment 1x char -> 2x word + word-drag -> 3x line + line-drag -> 4x char */
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    Str tjson = STR("{\"posts\":[{\"no\":900,\"resto\":0,\"time\":1,\"now\":\"01/01\",\"com\":\"fast vector engine<br>second line here\"}]}");
+    app->tabs[0].thread.arena = arena_create(KB(64));
+    CHECK(boundary_parse_thread_json(&app->tabs[0].thread, STR("g"), 900, tjson));
+    app->tabs[0].has_thread = 1;
+    const Post *p = &app->tabs[0].thread.posts[0];
+
+    /* Click 1: char at idx 7 */
+    chan_selection_press(app, p, 1, 7, 100, 100, 0, 1.00);
+    chan_selection_drag(app, p, 7, 0);
+    CHECK(app->selection.click_count == 1 && app->selection.state == SEL_IDLE);
+
+    /* Click 2 within 450ms: word "vector" [5..11], then drag forward onto "engine" -> "vector engine" */
+    chan_selection_press(app, p, 1, 7, 101, 100, 0, 1.20);
+    CHECK(app->selection.click_count == 2 && app->selection.granularity == SEL_GRAN_WORD);
+    CHECK(str_eq(extract_selected_comment_text(&app->frame, p, app->selection.start_idx, app->selection.end_idx), STR("vector")));
+    chan_selection_drag(app, p, 14, 1);
+    CHECK(str_eq(extract_selected_comment_text(&app->frame, p, app->selection.start_idx, app->selection.end_idx), STR("vector engine")));
+    /* Drag backward onto "fast" -> "fast vector" */
+    chan_selection_drag(app, p, 2, 1);
+    CHECK(str_eq(extract_selected_comment_text(&app->frame, p, app->selection.start_idx, app->selection.end_idx), STR("fast vector")));
+    chan_selection_drag(app, p, 2, 0);
+    CHECK(app->selection.state == SEL_ACTIVE);
+
+    /* Click 3 within 450ms: entire line 1 "fast vector engine", drag down to line 2 -> both lines */
+    chan_selection_press(app, p, 1, 7, 101, 101, 0, 1.40);
+    CHECK(app->selection.click_count == 3 && app->selection.granularity == SEL_GRAN_LINE);
+    CHECK(str_eq(extract_selected_comment_text(&app->frame, p, app->selection.start_idx, app->selection.end_idx), STR("fast vector engine")));
+    chan_selection_drag(app, p, 24, 1);
+    CHECK(str_eq(extract_selected_comment_text(&app->frame, p, app->selection.start_idx, app->selection.end_idx), STR("fast vector engine\nsecond line here")));
+    chan_selection_drag(app, p, 24, 0);
+
+    /* Click 4 wraps back to 1 (char) */
+    chan_selection_press(app, p, 1, 7, 101, 101, 0, 1.60);
+    CHECK(app->selection.click_count == 1 && app->selection.granularity == SEL_GRAN_CHAR);
+
+    /* 3. TextBox double-click word + triple-click select all */
+    TextBox tb = {0};
+    textbox_set(&tb, STR("alpha beta gamma"));
+    u32 *px_buf = (u32 *)os_mem_calloc(400u * 40u, sizeof(u32));
+    SwCanvas cv = {0};
+    canvas_init(&cv, px_buf, 400, 40);
+    UiStyle st = theme_to_ui_style(&kThemes[0]);
+    OS_Input inp = {0};
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+    inp.mouse_x = 6 + os_text_width(OS_FONT_REGULAR, 13, STR("alpha be"));
+    inp.mouse_y = 15;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    UiFrame uf = { &cv, &inp, &st, 1.0f, 0.016f, 1, 0, 0 };
+    g_mock_now_sec = 2.00;
+    ui_textbox(&uf, rect_make(0, 0, 380, 30), &tb, STR_EMPTY, 1);
+    CHECK(tb.click_count == 1 && !tb.has_sel);
+    g_mock_now_sec = 2.20;
+    ui_textbox(&uf, rect_make(0, 0, 380, 30), &tb, STR_EMPTY, 1);
+    CHECK(tb.click_count == 2 && textbox_sel_range(&tb, &lo, &hi) && str_eq(str_slice(textbox_str(&tb), lo, hi), STR("beta")));
+    g_mock_now_sec = 2.40;
+    ui_textbox(&uf, rect_make(0, 0, 380, 30), &tb, STR_EMPTY, 1);
+    CHECK(tb.click_count == 3 && textbox_sel_range(&tb, &lo, &hi) && lo == 0 && hi == tb.len);
+
+    os_mem_free(px_buf);
+    app_shutdown(app);
+    os_mem_free(app);
+}
+
 static i32 run_all_tests(void) {
     test_arena_and_str();
     test_scratch_arena_pair();
@@ -889,6 +970,11 @@ static i32 run_all_tests(void) {
     test_tab_drag_placement_regions();
     test_window_placement_and_fullscreen();
     test_custom_chrome_fitts_law();
+    test_middle_click_autoscroll();
+    test_selection_context_menu();
+    test_multiclick_selection();
+    test_cross_thread_links_and_hovercard();
+    test_selection_clear_on_outside_click();
     os_scratch_release();
     test_log(0, "Core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

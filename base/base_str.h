@@ -800,3 +800,57 @@ static inline b32 str_is_board_code(Str s) {
     }
     return 1;
 }
+
+typedef u8 StrCharClass;
+enum {
+    STR_CHAR_NL    = 0,
+    STR_CHAR_SPACE = 1,
+    STR_CHAR_WORD  = 2,
+    STR_CHAR_PUNCT = 3,
+};
+
+static inline StrCharClass str_char_class(u8 c) {
+    if (c == '\n' || c == '\r') return STR_CHAR_NL;
+    if (c == ' ' || c == '\t') return STR_CHAR_SPACE;
+    if (ascii_is_alnum(c) || c == '_' || c >= (u8)ASCII_DEL) return STR_CHAR_WORD;
+    return STR_CHAR_PUNCT;
+}
+
+static inline void str_expand_word_at(Str s, isize idx, isize *out_lo, isize *out_hi) {
+    if (s.len <= 0) {
+        if (out_lo) *out_lo = 0;
+        if (out_hi) *out_hi = 0;
+        return;
+    }
+    isize p = isize_clamp(0, idx, s.len - 1);
+    if (idx > 0 && idx < s.len && str_char_class(s.data[p]) == STR_CHAR_NL &&
+        str_char_class(s.data[p - 1]) != STR_CHAR_NL) {
+        p--;
+    }
+    StrCharClass cls = str_char_class(s.data[p]);
+    isize lo = p;
+    isize hi = p + 1;
+    if (cls != STR_CHAR_NL) {
+        while (lo > 0 && str_char_class(s.data[lo - 1]) == cls) lo--;
+        while (hi < s.len && str_char_class(s.data[hi]) == cls) hi++;
+    }
+    if (out_lo) *out_lo = lo;
+    if (out_hi) *out_hi = hi;
+}
+
+static inline void str_expand_line_at(Str s, isize idx, isize *out_lo, isize *out_hi) {
+    if (s.len <= 0) {
+        if (out_lo) *out_lo = 0;
+        if (out_hi) *out_hi = 0;
+        return;
+    }
+    isize p = isize_clamp(0, idx, s.len);
+    if (p == s.len && p > 0) p--;
+    if (p > 0 && s.data[p] == '\n' && s.data[p - 1] != '\n') p--;
+    isize lo = p;
+    isize hi = p;
+    while (lo > 0 && s.data[lo - 1] != '\n') lo--;
+    while (hi < s.len && s.data[hi] != '\n') hi++;
+    if (out_lo) *out_lo = lo;
+    if (out_hi) *out_hi = hi;
+}

@@ -56,6 +56,9 @@ enum {
     OS_CURSOR_ARROW = 0,
     OS_CURSOR_HAND,
     OS_CURSOR_IBEAM,
+    OS_CURSOR_NS,
+    OS_CURSOR_SCROLL_UP,
+    OS_CURSOR_SCROLL_DOWN,
 };
 
 typedef u32 OS_MouseBtn;

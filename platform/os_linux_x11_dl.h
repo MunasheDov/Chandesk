@@ -19,7 +19,7 @@ enum {
     X11_BTN_SCROLL_RIGHT      = 7,
     X11_BTN_BACK              = 8,
     X11_BTN_FWD               = 9,
-    X11_CURSOR_COUNT          = 3,
+    X11_CURSOR_COUNT          = 6,
     X11_RESIZE_DIR_COUNT      = 8,
     X11_TITLE_CAP             = 256,
     X11_SHM_MODE              = 0600,
@@ -429,6 +429,15 @@ static void x11_query_frame_extents(Display *dpy, Window win, Atom atom_ext,
         if (out_top)  *out_top  = (i32)ext[2];
     }
     g_x11.xfree(data);
+}
+
+static inline unsigned int x11_cursor_shape(OS_Cursor cursor) {
+    if (cursor == OS_CURSOR_HAND) return XC_hand2;
+    if (cursor == OS_CURSOR_IBEAM) return XC_xterm;
+    if (cursor == OS_CURSOR_NS) return XC_sb_v_double_arrow;
+    if (cursor == OS_CURSOR_SCROLL_UP) return XC_sb_up_arrow;
+    if (cursor == OS_CURSOR_SCROLL_DOWN) return XC_sb_down_arrow;
+    return XC_left_ptr;
 }
 
 static inline OS_Key x11_translate_key(KeySym ks) {

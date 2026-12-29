@@ -25,7 +25,9 @@ typedef struct {
     b32  hit_media;
     b32  hit_tooltip;
     b32  opened_ctx;
+    b32  selection_touched;
     b32  scroll_consumed;
+    b32  autoscroll_swallow;
     i32  key_scroll_dir;
     i32  top_h;
     i32  tabs_h;
@@ -70,6 +72,7 @@ typedef struct {
     b32            *out_hit_tooltip;
     b32            *out_scroll_consumed;
     b32            *out_opened_ctx;
+    b32            *out_selection_touched;
     i64             jump_to_post;
     i64             open_new_tab_post;
     b32             has_crosslink;
@@ -147,8 +150,22 @@ void app_schedule_mem_trim(AppState *app, f64 delay_sec);
 void app_evict_unused_catalogs(AppState *app, f64 now_sec, f64 max_age_sec);
 
 /* ---- app/chan_widgets.c ---- */
+b32              chan_tick_autoscroll(AppState *app, const BrowserTab *tab, const OS_Input *inp, b32 *out_needs_redraw);
 void             chan_handle_scroll(ChanUi *ui, ScrollState *sc, Rect viewport, f32 max_scroll,
                                     i32 key_scroll_dir, b32 scroll_consumed, b32 on_wheel_clear_hovers);
+void             chan_maybe_start_autoscroll(ChanUi *ui, const BrowserTab *tab, Rect viewport, f32 max_scroll);
+void             draw_autoscroll_anchor(ChanUi *ui, Rect viewport);
+void             app_open_selection_context_menu(AppState *app, i32 x, i32 y);
+b32              chan_build_search_url(Str query, char *out, isize out_cap);
+void             chan_exec_selection_ctx(AppState *app, const BrowserTab *tab, b32 is_search);
+void             chan_selection_press(AppState *app, const Post *p, u64 instance_id,
+                                      i32 hit_idx, i32 mx, i32 my, u32 mods, f64 now_sec);
+void             chan_selection_drag(AppState *app, const Post *p, i32 hit_idx, b32 btn_down);
+const ThreadData *chan_find_cross_thread_data(const AppState *app, const char *board,
+                                              i64 thread_no, f64 now_sec, i32 *out_failed_status);
+void             chan_hover_quote_set(AppState *app, Str board_opt, i64 thread_no, i64 target_no,
+                                      i64 origin_no, const OS_Input *inp, f64 now_sec, b32 *out_hit_quote);
+const Post      *chan_resolve_hover_quote(AppState *app, const BrowserTab *tab, f64 now_sec, Str *out_fallback_msg);
 b32              chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
                                    Str link_url, Str filename, const char *loading_lbl, const char *failed_lbl,
                                    b32 *out_scroll_consumed, b32 *out_opened_ctx,

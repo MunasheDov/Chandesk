@@ -178,7 +178,7 @@ void win32_mkdir_p_w(const wchar_t *path) {
 enum {
     WIN32_SCROLL_LINES_DEF = 3,
     WIN32_SCROLL_LINES_MAX = 100,
-    WIN32_CURSOR_COUNT     = 3,
+    WIN32_CURSOR_COUNT     = 6,
     WIN32_TITLE_CAP        = 256,
     WIN32_BMP_FILE_HDR_SZ  = 14,
     WIN32_BMP_MIN_SZ       = 54,
@@ -368,7 +368,7 @@ void os_set_window_icon(const OS_IconImage *icons, isize count) {
 }
 
 void os_set_cursor(OS_Cursor cursor) {
-    if (cursor > OS_CURSOR_IBEAM) cursor = OS_CURSOR_ARROW;
+    if (cursor > OS_CURSOR_SCROLL_DOWN) cursor = OS_CURSOR_ARROW;
     if (cursor == g_win.cur_cursor) return;
     g_win.cur_cursor = cursor;
     if (g_win.cursors[cursor]) SetCursor(g_win.cursors[cursor]);
@@ -781,9 +781,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     g_win.fmt_png = RegisterClipboardFormatW(L"PNG");
     g_win.fmt_gif = RegisterClipboardFormatW(L"GIF");
     g_win.fmt_jpg = RegisterClipboardFormatW(L"JFIF");
-    g_win.cursors[OS_CURSOR_ARROW] = LoadCursorA(0, IDC_ARROW);
-    g_win.cursors[OS_CURSOR_HAND]  = LoadCursorA(0, IDC_HAND);
-    g_win.cursors[OS_CURSOR_IBEAM] = LoadCursorA(0, IDC_IBEAM);
+    win32_init_cursors();
 
     HINSTANCE hinst = GetModuleHandleW(0);
     g_win.hicon = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,

@@ -21,7 +21,23 @@ enum {
     WIN32_MIN_TRACK_W     = 480,
     WIN32_MIN_TRACK_H     = 320,
     WIN32_WM_TOGGLE_FS    = WM_APP + 1,
+    WIN32_IDC_SCROLL_NS   = 32653,
+    WIN32_IDC_SCROLL_UP   = 32655,
+    WIN32_IDC_SCROLL_DN   = 32656,
 };
+
+static void win32_init_cursors(void) {
+    g_win.cursors[OS_CURSOR_ARROW]       = LoadCursorA(0, IDC_ARROW);
+    g_win.cursors[OS_CURSOR_HAND]        = LoadCursorA(0, IDC_HAND);
+    g_win.cursors[OS_CURSOR_IBEAM]       = LoadCursorA(0, IDC_IBEAM);
+    HCURSOR fallback_ns                  = LoadCursorA(0, IDC_SIZENS);
+    g_win.cursors[OS_CURSOR_NS]          = LoadCursorA(0, MAKEINTRESOURCEA(WIN32_IDC_SCROLL_NS));
+    g_win.cursors[OS_CURSOR_SCROLL_UP]   = LoadCursorA(0, MAKEINTRESOURCEA(WIN32_IDC_SCROLL_UP));
+    g_win.cursors[OS_CURSOR_SCROLL_DOWN] = LoadCursorA(0, MAKEINTRESOURCEA(WIN32_IDC_SCROLL_DN));
+    if (!g_win.cursors[OS_CURSOR_NS])          g_win.cursors[OS_CURSOR_NS]          = fallback_ns;
+    if (!g_win.cursors[OS_CURSOR_SCROLL_UP])   g_win.cursors[OS_CURSOR_SCROLL_UP]   = fallback_ns;
+    if (!g_win.cursors[OS_CURSOR_SCROLL_DOWN]) g_win.cursors[OS_CURSOR_SCROLL_DOWN] = fallback_ns;
+}
 
 typedef struct {
     int cxLeftWidth;

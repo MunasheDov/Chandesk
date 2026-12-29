@@ -23,7 +23,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
     draw_rect_fill(c, rect_make(0, top_y + top_h - 1, c->w, 1), th->bar_border);
 
     UiFrame top_f = ui->f;
-    top_f.allow_input = 1;
+    top_f.allow_input = !ca->autoscroll_swallow;
 
     i32 bx = ui_sc(z, VW_GAP_L_DP, VW_MIN_GAP_L);
     i32 pad_y = ui_sc(z, VW_GAP_M_DP, VW_MIN_GAP_M);
@@ -221,12 +221,13 @@ static void draw_window_controls(ChanUi *ui, i32 x0, i32 bar_h, i32 btn_w, b32 i
                 draw_rect_outline(c, rect_make(cx - half, cy - half, icon_sz, icon_sz), fg, stroke);
             }
         } else {
-            i32 x_start = cx - half;
-            i32 y_start = cy - half;
-            for (i32 k = 0; k < icon_sz; ++k) {
-                draw_rect_fill(c, rect_make(x_start + k, y_start + k, stroke, stroke), fg);
-                draw_rect_fill(c, rect_make(x_start + icon_sz - stroke - k, y_start + k, stroke, stroke), fg);
-            }
+            f32 x0_f = (f32)(cx - half) + 0.5f;
+            f32 y0_f = (f32)(cy - half) + 0.5f;
+            f32 x1_f = (f32)(cx - half + icon_sz - 1) + 0.5f;
+            f32 y1_f = (f32)(cy - half + icon_sz - 1) + 0.5f;
+            f32 lth = f32_max(VW_WIN_CLOSE_THICK, (f32)stroke);
+            draw_line_aa(c, x0_f, y0_f, x1_f, y1_f, lth, fg);
+            draw_line_aa(c, x1_f, y0_f, x0_f, y1_f, lth, fg);
         }
     }
 }

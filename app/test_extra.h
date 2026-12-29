@@ -1,0 +1,252 @@
+#pragma once
+
+/*
+ * Additional unit tests included by app/test_core.c:
+ * - Cross-thread reply link parsing ("  (Cross-thread)" suffix) & hover card lifecycle
+ * - Clearing active text selection when clicking anywhere outside selection / context menu
+ */
+
+static void test_cross_thread_links_and_hovercard(void) {
+    /* 1. Parsing all cross-thread reply link forms vs same-thread & board-only links */
+    Arena a = arena_create(KB(64));
+    Str html = STR(
+        "<a href=\"/v/thread/555#p556\" class=\"quotelink\">&gt;&gt;&gt;/v/556</a> "
+        "<a href=\"//boards.4chan.org/a/thread/777#p778\" class=\"quotelink\">&gt;&gt;&gt;/a/778</a> "
+        "<a href=\"/g/res/888#p889\" class=\"quotelink\">&gt;&gt;889</a> "
+        "<a href=\"999#p1001\" class=\"quotelink\">&gt;&gt;1001</a> "
+        "<a href=\"/g/thread/100#p101\" class=\"quotelink\">&gt;&gt;101</a> "
+        "<a href=\"/v/\" class=\"quotelink\">&gt;&gt;&gt;/v/</a>");
+    CommentToken *toks = 0;
+    isize n = 0;
+    parse_comment_tokens(&a, html, STR("g"), 100, &toks, &n);
+
+    b32 saw_v = 0, saw_proto = 0, saw_res = 0, saw_rel = 0, saw_local = 0, saw_board = 0;
+    for (isize i = 0; i < n; ++i) {
+        if (toks[i].kind == TOK_CROSSLINK && toks[i].target_thread == 555) {
+            saw_v = 1;
+            CHECK(str_eq(toks[i].target_board, STR("v")));
+            CHECK(toks[i].target_no == 556);
+            CHECK(str_eq(toks[i].text, STR(">>>/v/556  (Cross-thread)")));
+        } else if (toks[i].kind == TOK_CROSSLINK && toks[i].target_thread == 777) {
+            saw_proto = 1;
+            CHECK(str_eq(toks[i].target_board, STR("a")));
+            CHECK(toks[i].target_no == 778);
+            CHECK(str_eq(toks[i].text, STR(">>>/a/778  (Cross-thread)")));
+        } else if (toks[i].kind == TOK_CROSSLINK && toks[i].target_thread == 888) {
+            saw_res = 1;
+            CHECK(str_eq(toks[i].target_board, STR("g")));
+            CHECK(toks[i].target_no == 889);
+            CHECK(str_eq(toks[i].text, STR(">>889  (Cross-thread)")));
+        } else if (toks[i].kind == TOK_CROSSLINK && toks[i].target_thread == 999) {
+            saw_rel = 1;
+            CHECK(str_eq(toks[i].target_board, STR("g")));
+            CHECK(toks[i].target_no == 1001);
+            CHECK(str_eq(toks[i].text, STR(">>1001  (Cross-thread)")));
+        } else if (toks[i].kind == TOK_QUOTELINK && toks[i].target_no == 101) {
+            saw_local = 1;
+            CHECK(str_eq(toks[i].text, STR(">>101")));
+        } else if (toks[i].kind == TOK_CROSSLINK && toks[i].target_thread == 0) {
+            saw_board = 1;
+            CHECK(str_eq(toks[i].target_board, STR("v")));
+            CHECK(str_eq(toks[i].text, STR(">>>/v/")));
+        }
+    }
+    CHECK(saw_v && saw_proto && saw_res && saw_rel && saw_local && saw_board);
+    arena_destroy(&a);
+
+    /* 2. Cross-thread hover card: armed prefetch, cancel on leave, fetch -> render, 404 cache, open-tab hit */
+    g_mock_config_len = 0;
+    g_mock_fetch_calls = 0;
+    g_mock_has_poll_res = 0;
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    app->zoom = 1.0f;
+    app->last_api_req_t = 0.0;
+
+    Str tjson = STR(
+        "{\"posts\":[{\"no\":100,\"resto\":0,\"time\":1000,\"now\":\"12/28/26\","
+        "\"com\":\"<a href=\\\"/v/thread/555#p556\\\" class=\\\"quotelink\\\">&gt;&gt;&gt;/v/556</a>\"}]}");
+    app->tabs[0].history[0].kind = VIEW_THREAD;
+    cstr_copy_cstr(app->tabs[0].history[0].board, (isize)sizeof(app->tabs[0].history[0].board), "g");
+    app->tabs[0].history[0].thread_no = 100;
+    app->tabs[0].thread.arena = arena_create(KB(64));
+    CHECK(boundary_parse_thread_json(&app->tabs[0].thread, STR("g"), 100, tjson));
+    app->tabs[0].has_thread = 1;
+    app->tabs[0].layout_gen++;
+
+    const i32 W = 900, H = 500;
+    u32 *fb = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    SwCanvas cv = {0};
+    OS_Input inp = {0};
+    inp.win_w = W;
+    inp.win_h = H;
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+    i32 content_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h + (i32)app->tw.tool_bar_h;
+
+    /* Initial layout pass */
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 10.0);
+
+    /* Hover over the cross-thread link inside OP comment */
+    i32 link_x = 8 + 10 + 36 + 20;
+    i32 link_y = content_y + 6 + 6 + 20 + 14;
+    inp.mouse_x = link_x;
+    inp.mouse_y = link_y;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 10.05);
+    CHECK(app->hover_quote.active == 1);
+    CHECK(app->hover_quote.target_thread == 555 && app->hover_quote.target_no == 556);
+    CHECK(str_eq(str_from_cstr(app->hover_quote.target_board), STR("v")));
+    CHECK(app->hover_pref_state == HOVER_PREF_ARMED);
+
+    Str fb_msg = STR_EMPTY;
+    CHECK(chan_resolve_hover_quote(app, &app->tabs[0], 10.05, &fb_msg) == 0);
+    CHECK(str_eq(fb_msg, STR("Loading >>>/v/556…")));
+
+    /* Moving cursor off the link before 0.18s cancels the armed prefetch */
+    inp.mouse_x = 850;
+    inp.mouse_y = 450;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 10.10);
+    CHECK(app->hover_quote.active == 0);
+    CHECK(app->hover_pref_state == HOVER_PREF_IDLE);
+
+    /* Hover again and wait past hover_prefetch_sec -> triggers CHAN_HTTP_PREFETCH_THREAD */
+    i32 before_fetch = g_mock_fetch_calls;
+    inp.mouse_x = link_x;
+    inp.mouse_y = link_y;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 12.0);
+    CHECK(app->hover_pref_state == HOVER_PREF_ARMED);
+    app_tick_background_tasks(app, 12.25);
+    CHECK(g_mock_fetch_calls == before_fetch + 1);
+    CHECK(g_mock_last_fetch_kind == CHAN_HTTP_PREFETCH_THREAD);
+
+    /* Deliver fetched thread /v/555 with post 556 -> hover card resolves post 556 */
+    Str vjson = STR(
+        "{\"posts\":["
+        "{\"no\":555,\"resto\":0,\"time\":1000,\"now\":\"12/28/26\",\"sub\":\"Vidya\",\"com\":\"OP\"},"
+        "{\"no\":556,\"resto\":555,\"time\":1010,\"now\":\"12/28/26\",\"com\":\"Cross-thread reply body\"}"
+        "]}");
+    mem_zero(&g_mock_poll_res, sizeof(g_mock_poll_res));
+    g_mock_poll_res.kind = CHAN_HTTP_PREFETCH_THREAD;
+    g_mock_poll_res.status_code = 200;
+    g_mock_poll_res.parsed_ok = 1;
+    g_mock_poll_res.thread_no = 555;
+    cstr_copy_cstr(g_mock_poll_res.board, (isize)sizeof(g_mock_poll_res.board), "v");
+    g_mock_poll_res.thread.arena = arena_create(KB(32));
+    CHECK(boundary_parse_thread_json(&g_mock_poll_res.thread, STR("v"), 555, vjson));
+    g_mock_has_poll_res = 1;
+
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 12.35);
+    const Post *resolved = chan_resolve_hover_quote(app, &app->tabs[0], 12.35, &fb_msg);
+    CHECK(resolved != 0 && resolved->no == 556);
+
+    /* Open-tab hit resolves immediately with 0 HTTP calls */
+    i32 t2 = app_create_tab(app, VIEW_THREAD, "a", 777, STR("Anime"), 0, 0, 0);
+    app->tabs[t2].thread.arena = arena_create(KB(32));
+    Str ajson = STR("{\"posts\":[{\"no\":777,\"resto\":0,\"com\":\"OP\"},{\"no\":778,\"resto\":777,\"com\":\"From tab\"}]}");
+    CHECK(boundary_parse_thread_json(&app->tabs[t2].thread, STR("a"), 777, ajson));
+    app->tabs[t2].has_thread = 1;
+    app->hover_pref_state = HOVER_PREF_IDLE;
+    b32 hit_q = 0;
+    chan_hover_quote_set(app, STR("a"), 777, 778, 100, &inp, 13.0, &hit_q);
+    CHECK(hit_q == 1 && app->hover_pref_state == HOVER_PREF_IDLE);
+    const Post *tab_post = chan_resolve_hover_quote(app, &app->tabs[0], 13.0, &fb_msg);
+    CHECK(tab_post != 0 && tab_post->no == 778);
+
+    /* 404 thread caches PREF_SLOT_FAILED and does not re-arm prefetch */
+    mem_zero(&g_mock_poll_res, sizeof(g_mock_poll_res));
+    g_mock_poll_res.kind = CHAN_HTTP_PREFETCH_THREAD;
+    g_mock_poll_res.status_code = HTTP_NOT_FOUND;
+    g_mock_poll_res.parsed_ok = 0;
+    g_mock_poll_res.thread_no = 4040;
+    cstr_copy_cstr(g_mock_poll_res.board, (isize)sizeof(g_mock_poll_res.board), "b");
+    g_mock_has_poll_res = 1;
+    CHECK(app_poll_http(app, 14.0) == 1);
+
+    app->hover_pref_state = HOVER_PREF_IDLE;
+    chan_hover_quote_set(app, STR("b"), 4040, 4041, 100, &inp, 14.5, &hit_q);
+    CHECK(app->hover_pref_state == HOVER_PREF_IDLE);
+    CHECK(chan_resolve_hover_quote(app, &app->tabs[0], 14.5, &fb_msg) == 0);
+    CHECK(str_eq(fb_msg, STR(">>>/b/4041 — 404 Thread not found")));
+
+    os_mem_free(fb);
+    app_shutdown(app);
+    os_mem_free(app);
+}
+
+static void test_selection_clear_on_outside_click(void) {
+    g_mock_config_len = 0;
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    app->zoom = 1.0f;
+
+    Str tjson = STR("{\"posts\":[{\"no\":700,\"resto\":0,\"time\":1000,\"now\":\"12/28/26\",\"com\":\"Hello selection world\"}]}");
+    app->tabs[0].history[0].kind = VIEW_THREAD;
+    app->tabs[0].history[0].thread_no = 700;
+    app->tabs[0].thread.arena = arena_create(KB(64));
+    CHECK(boundary_parse_thread_json(&app->tabs[0].thread, STR("g"), 700, tjson));
+    app->tabs[0].has_thread = 1;
+    app->tabs[0].layout_gen++;
+
+    const i32 W = 900, H = 500;
+    u32 *fb = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    SwCanvas cv = {0};
+    OS_Input inp = {0};
+    inp.win_w = W;
+    inp.win_h = H;
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.0);
+
+    /* Left-clicking non-post background dead space clears active selection */
+    app->selection.state = SEL_ACTIVE;
+    app->selection.instance_id = 1;
+    app->selection.post_no = 700;
+    app->selection.start_idx = 6;
+    app->selection.end_idx = 15;
+    app->selection.click_count = 2;
+
+    inp.mouse_x = 820;
+    inp.mouse_y = 420;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.1);
+    CHECK(app->selection.state == SEL_IDLE && app->selection.click_count == 0);
+
+    /* Right-clicking background dead space also clears active selection */
+    app->selection.state = SEL_ACTIVE;
+    app->selection.start_idx = 6;
+    app->selection.end_idx = 15;
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.btn_down[OS_MBTN_RIGHT] = 1;
+    inp.btn_pressed[OS_MBTN_RIGHT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.2);
+    CHECK(app->selection.state == SEL_IDLE);
+
+    /* Left-clicking non-comment chrome area clears active selection */
+    app->selection.state = SEL_ACTIVE;
+    app->selection.start_idx = 0;
+    app->selection.end_idx = 5;
+    inp.btn_down[OS_MBTN_RIGHT] = 0;
+    inp.btn_pressed[OS_MBTN_RIGHT] = 0;
+    inp.mouse_x = 700;
+    inp.mouse_y = 10;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.3);
+    CHECK(app->selection.state == SEL_IDLE);
+
+    os_mem_free(fb);
+    app_shutdown(app);
+    os_mem_free(app);
+}

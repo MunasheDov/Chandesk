@@ -91,6 +91,13 @@ enum {
     SEL_ACTIVE   = 2,
 };
 
+typedef u8 TextSelGran;
+enum {
+    SEL_GRAN_CHAR = 0,
+    SEL_GRAN_WORD = 1,
+    SEL_GRAN_LINE = 2,
+};
+
 typedef u8 TabDragState;
 enum {
     TAB_DRAG_IDLE    = 0,
@@ -118,6 +125,22 @@ enum {
     HOVER_PREF_ARMED = 1,
     HOVER_PREF_FIRED = 2,
 };
+
+typedef u8 AutoScrollMode;
+enum {
+    AUTOSCROLL_IDLE    = 0,
+    AUTOSCROLL_PRESSED = 1,
+    AUTOSCROLL_LOCKED  = 2,
+};
+
+typedef struct {
+    AutoScrollMode mode;
+    i32            anchor_x;
+    i32            anchor_y;
+    b32            dragged;
+    u64            tab_id;
+    i32            history_idx;
+} AutoScrollState;
 
 typedef struct {
     OS_VideoHandle  video;
@@ -173,10 +196,11 @@ typedef struct {
 
 typedef i32 CtxMenuKind;
 enum {
-    CTX_KIND_MEDIA  = 0,
-    CTX_KIND_THREAD = 1,
-    CTX_KIND_LINK   = 2,
-    CTX_KIND_ADDR   = 3,
+    CTX_KIND_MEDIA     = 0,
+    CTX_KIND_THREAD    = 1,
+    CTX_KIND_LINK      = 2,
+    CTX_KIND_ADDR      = 3,
+    CTX_KIND_SELECTION = 4,
 };
 
 typedef struct {
@@ -264,11 +288,30 @@ typedef struct {
 } HoverTooltipState;
 
 typedef struct {
-    b32 active;
-    i64 target_no;
-    i64 origin_no;
-    i32 anchor_x, anchor_y;
+    b32  active;
+    char target_board[BOARD_CODE_CAP];
+    i64  target_thread;
+    i64  target_no;
+    i64  origin_no;
+    i32  anchor_x, anchor_y;
 } HoverQuoteState;
+
+typedef enum {
+    PREF_SLOT_EMPTY = 0,
+    PREF_SLOT_READY,
+    PREF_SLOT_FAILED,
+} PrefThreadSlotState;
+
+enum { MAX_PREF_THREADS = 4 };
+
+typedef struct {
+    PrefThreadSlotState state;
+    char                board[BOARD_CODE_CAP];
+    i64                 thread_no;
+    f64                 fetched_at;
+    i32                 status_code;
+    ThreadData          thread;
+} PrefThreadSlot;
 
 typedef struct {
     b32            active;
@@ -286,10 +329,17 @@ typedef struct {
 
 typedef struct {
     TextSelState state;
+    TextSelGran  granularity;
     u64          instance_id;
     i64          post_no;
     i32          start_idx;
     i32          end_idx;
+    i32          anchor_lo;
+    i32          anchor_hi;
+    i32          click_count;
+    i32          last_click_x;
+    i32          last_click_y;
+    f64          last_click_t;
 } TextSelection;
 
 typedef struct {
@@ -352,6 +402,7 @@ typedef struct {
     HoverTooltipState hover_tooltip;
     TextSelection     selection;
     MediaContextMenu  ctx_menu;
+    AutoScrollState   autoscroll;
 
     ConfigSaveState    config_save_state;
     f64                config_save_at;
@@ -372,9 +423,8 @@ typedef struct {
     i64                hover_pref_thread;
     f64                hover_pref_since;
     HoverPrefetchState hover_pref_state;
-    ThreadData    pref_threads[2];
-    f64           pref_threads_at[2];
-    i32           pref_thread_next;
+    PrefThreadSlot     pref_threads[MAX_PREF_THREADS];
+    i32                pref_thread_next;
 
     ThreadReadMark read_marks[MAX_READ_THREADS];
     i32            read_mark_count;

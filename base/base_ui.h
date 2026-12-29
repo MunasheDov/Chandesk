@@ -106,18 +106,29 @@ typedef struct {
 /* ---- Single-Line POD TextBox ---- */
 
 enum {
-    BASE_TEXTBOX_CAP = 512,
-    UI_TB_SEL_ALPHA  = 110,
+    BASE_TEXTBOX_CAP  = 512,
+    UI_TB_SEL_ALPHA   = 110,
+    UI_TB_DBLCLK_DIST = 6,
+    UI_TB_CLICK_WORD  = 2,
+    UI_TB_CLICK_ALL   = 3,
 };
+
+static const f64 UI_TB_DBLCLK_SEC = 0.45;
 
 typedef struct {
     char  buf[BASE_TEXTBOX_CAP];
     isize len;
     isize cursor;
     isize sel_anchor;
+    isize anchor_lo;
+    isize anchor_hi;
     b32   has_sel;
     b32   dragging;
     i32   scroll_x;
+    i32   click_count;
+    i32   last_click_x;
+    i32   last_click_y;
+    f64   last_click_t;
 } TextBox;
 
 static inline void textbox_clear_sel(TextBox *tb) {
@@ -459,9 +470,38 @@ static inline b32 ui_textbox(const UiFrame *ui, Rect r, TextBox *tb, Str placeho
         if (ui->inp->btn_pressed[OS_MBTN_LEFT]) {
             clicked = 1;
             isize hit_pos = textbox_pos_from_x(tb, px, ui->inp->mouse_x - (r.x + pad_x) + tb->scroll_x);
-            tb->cursor = hit_pos;
-            tb->sel_anchor = hit_pos;
-            tb->has_sel = 0;
+            f64 now_t = os_now_sec();
+            b32 same_spot = (i32_abs(ui->inp->mouse_x - tb->last_click_x) <= UI_TB_DBLCLK_DIST &&
+                             i32_abs(ui->inp->mouse_y - tb->last_click_y) <= UI_TB_DBLCLK_DIST);
+            if (focused && tb->click_count > 0 && same_spot &&
+                (now_t - tb->last_click_t) >= 0.0 && (now_t - tb->last_click_t) <= UI_TB_DBLCLK_SEC) {
+                tb->click_count = (tb->click_count >= UI_TB_CLICK_ALL) ? 1 : (tb->click_count + 1);
+            } else {
+                tb->click_count = 1;
+            }
+            tb->last_click_t = now_t;
+            tb->last_click_x = ui->inp->mouse_x;
+            tb->last_click_y = ui->inp->mouse_y;
+
+            if (tb->click_count == UI_TB_CLICK_WORD) {
+                isize w0 = 0, w1 = 0;
+                str_expand_word_at(textbox_str(tb), hit_pos, &w0, &w1);
+                tb->anchor_lo = w0;
+                tb->anchor_hi = w1;
+                tb->sel_anchor = w0;
+                tb->cursor = w1;
+                tb->has_sel = (w1 > w0);
+            } else if (tb->click_count >= UI_TB_CLICK_ALL) {
+                tb->anchor_lo = 0;
+                tb->anchor_hi = tb->len;
+                textbox_select_all(tb);
+            } else {
+                tb->anchor_lo = hit_pos;
+                tb->anchor_hi = hit_pos;
+                tb->cursor = hit_pos;
+                tb->sel_anchor = hit_pos;
+                tb->has_sel = 0;
+            }
             tb->dragging = focused ? 1 : 0;
         }
     }
@@ -469,8 +509,28 @@ static inline b32 ui_textbox(const UiFrame *ui, Rect r, TextBox *tb, Str placeho
         tb->dragging = 0;
     } else if (tb->dragging) {
         isize drag_pos = textbox_pos_from_x(tb, px, ui->inp->mouse_x - (r.x + pad_x) + tb->scroll_x);
-        if (drag_pos != tb->cursor) {
-            tb->cursor = drag_pos;
+        isize new_anc = tb->sel_anchor;
+        isize new_cur = drag_pos;
+        if (tb->click_count == UI_TB_CLICK_WORD) {
+            isize w0 = 0, w1 = 0;
+            str_expand_word_at(textbox_str(tb), drag_pos, &w0, &w1);
+            if (w0 < tb->anchor_lo) {
+                new_anc = tb->anchor_hi;
+                new_cur = w0;
+            } else if (w1 > tb->anchor_hi) {
+                new_anc = tb->anchor_lo;
+                new_cur = w1;
+            } else {
+                new_anc = tb->anchor_lo;
+                new_cur = tb->anchor_hi;
+            }
+        } else if (tb->click_count >= UI_TB_CLICK_ALL) {
+            new_anc = 0;
+            new_cur = tb->len;
+        }
+        if (new_cur != tb->cursor || new_anc != tb->sel_anchor) {
+            tb->sel_anchor = new_anc;
+            tb->cursor = new_cur;
             tb->has_sel = (tb->cursor != tb->sel_anchor);
             if (ui->needs_redraw) *ui->needs_redraw = 1;
         }

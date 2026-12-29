@@ -211,15 +211,7 @@ static void draw_post_header_row(PostRenderCtx *ctx, const ThemePalette *th, con
 
         if (hot) {
             if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
-            if (ctx->out_hit_quote) *ctx->out_hit_quote = 1;
-            if (!app->hover_quote.active || app->hover_quote.target_no != bl_pos[i].no ||
-                app->hover_quote.origin_no != p->no) {
-                app->hover_quote.active = 1;
-                app->hover_quote.target_no = bl_pos[i].no;
-                app->hover_quote.origin_no = p->no;
-                app->hover_quote.anchor_x = inp->mouse_x;
-                app->hover_quote.anchor_y = inp->mouse_y;
-            }
+            chan_hover_quote_set(app, STR_EMPTY, 0, bl_pos[i].no, p->no, inp, ctx->now_sec, ctx->out_hit_quote);
             if (chan_post_link_ctx_if_rclick(app, tab, inp, bl_pos[i].no, 1, ctx->out_opened_ctx, ctx->out_needs_redraw)) {
             } else if (inp->btn_pressed[OS_MBTN_MIDDLE]) {
                 ctx->open_new_tab_post = bl_pos[i].no;
@@ -669,15 +661,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
             if (hot && is_link) {
                 if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
                 if (r->kind == TOK_QUOTELINK && tok->target_no > 0) {
-                    if (ctx->out_hit_quote) *ctx->out_hit_quote = 1;
-                    if (!app->hover_quote.active || app->hover_quote.target_no != tok->target_no ||
-                        app->hover_quote.origin_no != p->no) {
-                        app->hover_quote.active = 1;
-                        app->hover_quote.target_no = tok->target_no;
-                        app->hover_quote.origin_no = p->no;
-                        app->hover_quote.anchor_x = inp->mouse_x;
-                        app->hover_quote.anchor_y = inp->mouse_y;
-                    }
+                    chan_hover_quote_set(app, STR_EMPTY, 0, tok->target_no, p->no, inp, ctx->now_sec, ctx->out_hit_quote);
                     if (chan_post_link_ctx_if_rclick(app, tab, inp, tok->target_no, 1, ctx->out_opened_ctx, ctx->out_needs_redraw)) {
                         link_clicked_this_frame = 1;
                     } else if (inp->btn_pressed[OS_MBTN_MIDDLE]) {
@@ -698,6 +682,10 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                         link_clicked_this_frame = 1;
                     }
                 } else if (r->kind == TOK_CROSSLINK && tok->target_board.len > 0) {
+                    if (tok->target_thread > 0) {
+                        chan_hover_quote_set(app, tok->target_board, tok->target_thread, tok->target_no,
+                                             p->no, inp, ctx->now_sec, ctx->out_hit_quote);
+                    }
                     if (chan_tok_link_ctx_if_rclick(app, inp, tok, ctx->out_opened_ctx, ctx->out_needs_redraw)) {
                         link_clicked_this_frame = 1;
                     } else if (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE]) {
@@ -706,6 +694,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                         ctx->cross_thread = tok->target_thread;
                         ctx->cross_post = tok->target_no;
                         ctx->cross_new_tab = inp->btn_pressed[OS_MBTN_MIDDLE];
+                        app->hover_quote.active = 0;
                         link_clicked_this_frame = 1;
                     }
                 } else if (r->kind == TOK_URL && tok->url.len > 0) {
@@ -789,18 +778,20 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
         }
 
         if (over_com && !link_clicked_this_frame && inp->btn_pressed[OS_MBTN_LEFT]) {
-            app->selection.state = SEL_DRAGGING;
-            app->selection.instance_id = ctx->instance_id;
-            app->selection.post_no = p->no;
-            app->selection.start_idx = comment_char_index_at_mouse(&cl, com_x0, com_y0, text_px, inp);
-            app->selection.end_idx = app->selection.start_idx;
+            i32 hit = comment_char_index_at_mouse(&cl, com_x0, com_y0, text_px, inp);
+            chan_selection_press(app, p, ctx->instance_id, hit, inp->mouse_x, inp->mouse_y, inp->mods, ctx->now_sec);
+            if (ctx->out_selection_touched) *ctx->out_selection_touched = 1;
+            if (ctx->out_needs_redraw) *ctx->out_needs_redraw = 1;
+        } else if (over_com && !link_clicked_this_frame && inp->btn_pressed[OS_MBTN_RIGHT] &&
+                   app->selection.state == SEL_ACTIVE && app->selection.instance_id == ctx->instance_id &&
+                   app->selection.start_idx != app->selection.end_idx) {
+            app_open_selection_context_menu(app, inp->mouse_x, inp->mouse_y);
+            if (ctx->out_opened_ctx) *ctx->out_opened_ctx = 1;
+            if (ctx->out_needs_redraw) *ctx->out_needs_redraw = 1;
         }
         if (app->selection.state == SEL_DRAGGING && app->selection.instance_id == ctx->instance_id) {
-            if (inp->btn_down[OS_MBTN_LEFT]) {
-                app->selection.end_idx = comment_char_index_at_mouse(&cl, com_x0, com_y0, text_px, inp);
-            } else {
-                app->selection.state = (app->selection.start_idx != app->selection.end_idx) ? SEL_ACTIVE : SEL_IDLE;
-            }
+            i32 hit = inp->btn_down[OS_MBTN_LEFT] ? comment_char_index_at_mouse(&cl, com_x0, com_y0, text_px, inp) : 0;
+            chan_selection_drag(app, p, hit, inp->btn_down[OS_MBTN_LEFT]);
         }
     } else if (p->filedeleted) {
         draw_text(c, OS_FONT_REGULAR, text_px, com_x0, com_y0, STR("[File deleted]"), th->muted_text);
@@ -823,7 +814,9 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
 void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, const OS_Input *inp,
                           f64 now_sec, b32 *out_needs_redraw) {
     if (!app->hover_quote.active || !tab || !tab->has_thread) return;
-    const Post *target = thread_find_post(&tab->thread, app->hover_quote.target_no);
+    b32 is_cross = (app->hover_quote.target_thread > 0 && app->hover_quote.target_board[0] != 0);
+    Str fallback_msg = STR_EMPTY;
+    const Post *target = chan_resolve_hover_quote(app, tab, now_sec, &fallback_msg);
     const ThemePalette *th = app_theme(app);
 
     i32 margin = HOVER_MARGIN;
@@ -832,7 +825,7 @@ void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, const OS_
 
     PostRenderCtx pctx = {
         .app = app, .tab = tab, .canvas = c, .inp = inp, .now_sec = now_sec,
-        .is_preview = 1, .origin_no = app->hover_quote.origin_no,
+        .is_preview = 1, .origin_no = is_cross ? 0 : app->hover_quote.origin_no,
         .out_needs_redraw = out_needs_redraw,
     };
 
@@ -842,9 +835,8 @@ void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, const OS_
     if (target) {
         g = render_or_measure_post(&pctx, target, 0, 0, measure_max_w, 0);
     } else {
-        Str msg = str_fmt(&app->frame, ">>%lld — Post not found in this thread", app->hover_quote.target_no);
         OS_FontMetrics fm_nf = os_font_metrics(OS_FONT_REGULAR, nf_px);
-        g.w = i32_min(max_full_w, os_text_width(OS_FONT_REGULAR, nf_px, msg) + ui_sc(app->zoom, kHoverNfPadW, HOVER_NF_PAD_W_MIN));
+        g.w = i32_min(max_full_w, os_text_width(OS_FONT_REGULAR, nf_px, fallback_msg) + ui_sc(app->zoom, kHoverNfPadW, HOVER_NF_PAD_W_MIN));
         g.h = fm_nf.line_height + ui_sc(app->zoom, kHoverNfPadH, HOVER_NF_PAD_H_MIN);
     }
 
@@ -892,12 +884,11 @@ void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, const OS_
             draw_rect_outline(c, rect_make(px, py, g.w, draw_h), th->preview_border, 1);
         }
     } else {
-        Str msg = str_fmt(&app->frame, ">>%lld — Post not found in this thread", app->hover_quote.target_no);
         OS_FontMetrics fm_nf = os_font_metrics(OS_FONT_REGULAR, nf_px);
         draw_rect_fill(c, rect_make(px, py, g.w, draw_h), th->reply_bg);
         draw_rect_outline(c, rect_make(px, py, g.w, draw_h), th->preview_border, 1);
         draw_text(c, OS_FONT_REGULAR, nf_px, px + ui_sc(app->zoom, kHoverNfTextX, HOVER_NF_TEXT_X_MIN),
-                  py + (draw_h - fm_nf.line_height) / 2, msg, th->muted_text);
+                  py + (draw_h - fm_nf.line_height) / 2, fallback_msg, th->muted_text);
     }
 }
 

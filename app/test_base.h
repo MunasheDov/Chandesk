@@ -735,3 +735,193 @@ static void test_tab_drag_placement_regions(void) {
     app_shutdown(app);
     os_mem_free(app);
 }
+
+static void test_middle_click_autoscroll(void) {
+    g_mock_config_len = 0;
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    app->zoom = 1.0f;
+
+    /* Populate a tall catalog so max_scroll > 0 */
+    CatalogData *cat = app_alloc_catalog_slot(app, "g");
+    cat->arena = arena_create(KB(256));
+    u8 *jmem = (u8 *)os_mem_alloc(KB(64));
+    StrBuf sb = { jmem, KB(64), 0 };
+    sb_fmt(&sb, "[{\"page\":1,\"threads\":[");
+    for (i32 i = 0; i < 30; ++i) {
+        if (i > 0) sb_fmt(&sb, ",");
+        sb_fmt(&sb, "{\"no\":%d,\"resto\":0,\"time\":1,\"now\":\"01/01\",\"sub\":\"S%d\",\"com\":\"Hello %d\",\"replies\":1,\"images\":0}", 1000 + i, i, i);
+    }
+    sb_fmt(&sb, "]}]");
+    CHECK(boundary_parse_catalog_json(cat, STR("g"), str_make(jmem, sb.len)));
+    os_mem_free(jmem);
+    cat->fetched_at = 1.0;
+
+    const i32 W = 900, H = 500;
+    u32 *fb = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    SwCanvas cv = {0};
+    OS_Input inp = {0};
+    inp.win_w = W;
+    inp.win_h = H;
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+    i32 vp_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h + (i32)app->tw.tool_bar_h;
+
+    /* 1. Middle-click on empty margin starts AUTOSCROLL_PRESSED; hold-drag scrolls and stops on release */
+    inp.mouse_x = 4;
+    inp.mouse_y = vp_y + 100;
+    inp.btn_down[OS_MBTN_MIDDLE] = 1;
+    inp.btn_pressed[OS_MBTN_MIDDLE] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.0);
+    CHECK(app->autoscroll.mode == AUTOSCROLL_PRESSED && app->autoscroll.dragged == 0);
+
+    inp.btn_pressed[OS_MBTN_MIDDLE] = 0;
+    inp.mouse_y = vp_y + 220;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.05);
+    CHECK(app->autoscroll.mode == AUTOSCROLL_PRESSED && app->autoscroll.dragged == 1);
+    f32 scrolled_y = app->tabs[0].scroll.cur_y;
+    CHECK(scrolled_y > 10.0f);
+
+    inp.btn_down[OS_MBTN_MIDDLE] = 0;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.10);
+    CHECK(app->autoscroll.mode == AUTOSCROLL_IDLE);
+
+    /* 2. Quick middle-click release in place enters AUTOSCROLL_LOCKED; mouse up scrolls back up; left-click cancels & swallows */
+    inp.mouse_x = 4;
+    inp.mouse_y = vp_y + 200;
+    inp.btn_down[OS_MBTN_MIDDLE] = 1;
+    inp.btn_pressed[OS_MBTN_MIDDLE] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.15);
+    CHECK(app->autoscroll.mode == AUTOSCROLL_PRESSED);
+
+    inp.btn_pressed[OS_MBTN_MIDDLE] = 0;
+    inp.btn_down[OS_MBTN_MIDDLE] = 0;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.20);
+    CHECK(app->autoscroll.mode == AUTOSCROLL_LOCKED);
+
+    inp.mouse_y = vp_y + 80;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.25);
+    CHECK(app->tabs[0].scroll.cur_y < scrolled_y);
+
+    /* Left-click over a catalog card while locked cancels autoscroll WITHOUT opening the thread */
+    inp.mouse_x = 110;
+    inp.mouse_y = vp_y + 70;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.30);
+    CHECK(app->autoscroll.mode == AUTOSCROLL_IDLE);
+    CHECK(tab_cur_entry_c(&app->tabs[0])->kind == VIEW_CATALOG);
+
+    /* 3. Middle-click directly on a catalog card opens a new tab instead of autoscrolling */
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.btn_down[OS_MBTN_MIDDLE] = 1;
+    inp.btn_pressed[OS_MBTN_MIDDLE] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.35);
+    CHECK(app->tab_count == 2);
+    CHECK(app->autoscroll.mode == AUTOSCROLL_IDLE);
+
+    os_mem_free(fb);
+    app_shutdown(app);
+    os_mem_free(app);
+}
+
+static void test_selection_context_menu(void) {
+    /* 1. URL query percent-encoding */
+    char surl[URL_CAP];
+    CHECK(chan_build_search_url(STR("  C++ & 100%\n #1  "), surl, (isize)sizeof(surl)));
+    CHECK(str_eq(str_from_cstr(surl), STR("https://www.google.com/search?q=C%2B%2B+%26+100%25+%231")));
+    CHECK(!chan_build_search_url(STR("   \t\n "), surl, (isize)sizeof(surl)));
+
+    /* 2. Right-click active post selection -> Copy & Search in browser */
+    g_mock_config_len = 0;
+    g_last_clip_text[0] = 0;
+    g_last_opened_url[0] = 0;
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    app->zoom = 1.0f;
+
+    Str tjson = STR("{\"posts\":[{\"no\":700,\"resto\":0,\"time\":1000,\"now\":\"12/28/26\",\"com\":\"Hello C++ & world\"}]}");
+    app->tabs[0].history[0].kind = VIEW_THREAD;
+    app->tabs[0].history[0].thread_no = 700;
+    app->tabs[0].thread.arena = arena_create(KB(64));
+    CHECK(boundary_parse_thread_json(&app->tabs[0].thread, STR("g"), 700, tjson));
+    app->tabs[0].has_thread = 1;
+    app->tabs[0].layout_gen++;
+
+    const i32 W = 900, H = 500;
+    u32 *fb = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    SwCanvas cv = {0};
+    OS_Input inp = {0};
+    inp.win_w = W;
+    inp.win_h = H;
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+    i32 content_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h + (i32)app->tw.tool_bar_h;
+
+    /* Initial layout frame, then activate selection covering "C++ & world" (chars 6..17) */
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.0);
+    app->selection.state = SEL_ACTIVE;
+    app->selection.instance_id = 1;
+    app->selection.post_no = 700;
+    app->selection.start_idx = 6;
+    app->selection.end_idx = 17;
+
+    /* Right-click inside the comment bounds -> opens CTX_KIND_SELECTION */
+    i32 com_x = 8 + 10 + 36 + 20;
+    i32 com_y = content_y + 6 + 6 + 20 + 14;
+    inp.mouse_x = com_x;
+    inp.mouse_y = com_y;
+    inp.btn_down[OS_MBTN_RIGHT] = 1;
+    inp.btn_pressed[OS_MBTN_RIGHT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.05);
+    CHECK(app->popover == POP_CONTEXT && app->ctx_menu.kind == CTX_KIND_SELECTION);
+
+    /* Click item 0 ("Copy") */
+    inp.btn_down[OS_MBTN_RIGHT] = 0;
+    inp.btn_pressed[OS_MBTN_RIGHT] = 0;
+    inp.mouse_x = app->ctx_menu.x + 30;
+    inp.mouse_y = app->ctx_menu.y + 4 + 10;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.10);
+    CHECK(app->popover == POP_NONE);
+    CHECK(str_eq(str_from_cstr(g_last_clip_text), STR("C++ & world")));
+
+    /* Re-open context menu and click item 1 ("Search in browser") */
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.mouse_x = com_x;
+    inp.mouse_y = com_y;
+    inp.btn_down[OS_MBTN_RIGHT] = 1;
+    inp.btn_pressed[OS_MBTN_RIGHT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.15);
+    CHECK(app->popover == POP_CONTEXT && app->ctx_menu.kind == CTX_KIND_SELECTION);
+
+    inp.btn_down[OS_MBTN_RIGHT] = 0;
+    inp.btn_pressed[OS_MBTN_RIGHT] = 0;
+    inp.mouse_x = app->ctx_menu.x + 30;
+    inp.mouse_y = app->ctx_menu.y + 4 + 26 + 10;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.20);
+    CHECK(app->popover == POP_NONE);
+    CHECK(str_eq(str_from_cstr(g_last_opened_url), STR("https://www.google.com/search?q=C%2B%2B+%26+world")));
+
+    os_mem_free(fb);
+    app_shutdown(app);
+    os_mem_free(app);
+}

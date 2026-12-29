@@ -73,10 +73,7 @@ static void x11_chrome_update_cursor(i32 x, i32 y) {
         g_x11.define_cursor(g_win.dpy, g_win.win, g_win.resize_cursors[dir]);
     } else {
         if (!g_win.cursors[g_win.cur_cursor]) {
-            unsigned int shape = (g_win.cur_cursor == OS_CURSOR_HAND)
-                                     ? XC_hand2
-                                     : ((g_win.cur_cursor == OS_CURSOR_IBEAM) ? XC_xterm : XC_left_ptr);
-            g_win.cursors[g_win.cur_cursor] = g_x11.create_font_cursor(g_win.dpy, shape);
+            g_win.cursors[g_win.cur_cursor] = g_x11.create_font_cursor(g_win.dpy, x11_cursor_shape(g_win.cur_cursor));
         }
         g_x11.define_cursor(g_win.dpy, g_win.win, g_win.cursors[g_win.cur_cursor]);
     }

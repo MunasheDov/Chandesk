@@ -48,7 +48,7 @@ static const f32 VW_TB_END_DP = 10.0f, VW_EMPTY_PAD_DP = 24.0f, VW_CNT_PAD_DP = 
 static const f32 VW_TH_EXP_W_DP = 102.0f, VW_TH_COL_W_DP = 82.0f, VW_TH_FILT_AVAIL_DP = 70.0f, VW_TH_FILT_CAP_DP = 184.0f;
 static const f32 VW_TH_UNREAD_DP = 28.0f, VW_GAP_XS_DP = 2.0f;
 static const f32 VW_WIN_BTN_W_DP = 42.0f, VW_WIN_DRAG_MIN_DP = 40.0f, VW_WIN_ICON_DP = 10.0f;
-static const f32 VW_TAB_TOP_PAD_DP = 4.0f, VW_WIN_STROKE_BIAS = 0.25f;
+static const f32 VW_TAB_TOP_PAD_DP = 4.0f, VW_WIN_STROKE_BIAS = 0.25f, VW_WIN_CLOSE_THICK = 1.1f;
 
 #include "app/chan_chrome.h"
 
@@ -362,6 +362,7 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
     }
 
     ui_scrollbar(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
+    if (open_th_no == 0) chan_maybe_start_autoscroll(ui, tab, viewport, max_scroll);
     if (f32_abs(tab->scroll.target_y - prev_scroll_target) > 0.5f) {
         app_mark_session_dirty(app, VW_SESSION_DIRTY_SEC);
     }
@@ -551,7 +552,7 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
         .out_cursor = ui->f.cursor, .out_needs_redraw = ui->f.needs_redraw,
         .out_hit_quote = &ca->hit_quote, .out_hit_media = &ca->hit_media,
         .out_hit_tooltip = &ca->hit_tooltip, .out_scroll_consumed = &ca->scroll_consumed,
-        .out_opened_ctx = &ca->opened_ctx,
+        .out_opened_ctx = &ca->opened_ctx, .out_selection_touched = &ca->selection_touched,
     };
 
     canvas_push_clip(c, viewport);
@@ -631,6 +632,7 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
 
     /* Wheel & keyboard scrolling AFTER inline videos had first dibs on audio volume */
     chan_handle_scroll(ui, &tab->scroll, viewport, max_scroll, ca->key_scroll_dir, ca->scroll_consumed, 1);
+    chan_maybe_start_autoscroll(ui, tab, viewport, max_scroll);
     ui_scrollbar(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
     if (f32_abs(tab->scroll.target_y - prev_scroll_target) > 0.5f) {
         app_mark_session_dirty(app, VW_SESSION_DIRTY_SEC);

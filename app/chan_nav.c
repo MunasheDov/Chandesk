@@ -449,15 +449,15 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
         if (!tab->has_thread) {
             f64 now_s = os_now_sec();
             if (app->last_time_sec > now_s) now_s = app->last_time_sec;
-            for (i32 pi = 0; pi < 2; ++pi) {
-                ThreadData *pt = &app->pref_threads[pi];
-                if (pt->op_no == e->thread_no && pt->post_count > 0 &&
-                    (now_s - app->pref_threads_at[pi]) < app->tw.pref_thread_ttl_sec &&
-                    str_eq_nocase(str_from_cstr(pt->board), str_from_cstr(e->board))) {
+            for (i32 pi = 0; pi < MAX_PREF_THREADS; ++pi) {
+                PrefThreadSlot *ps = &app->pref_threads[pi];
+                if (ps->state == PREF_SLOT_READY && ps->thread_no == e->thread_no &&
+                    ps->thread.post_count > 0 &&
+                    (now_s - ps->fetched_at) < app->tw.pref_thread_ttl_sec &&
+                    str_eq_nocase(str_from_cstr(ps->board), str_from_cstr(e->board))) {
                     if (tab->has_thread) arena_destroy(&tab->thread.arena);
-                    tab->thread = *pt;
-                    mem_zero(pt, sizeof(*pt));
-                    app->pref_threads_at[pi] = 0.0;
+                    tab->thread = ps->thread;
+                    mem_zero(ps, sizeof(*ps));
                     tab->has_thread = 1;
                     tab->fetch_state = TAB_FETCH_IDLE;
                     tab->error_msg[0] = 0;
@@ -674,7 +674,7 @@ void app_shutdown(AppState *app) {
     hover_media_stop(app);
     for (i32 i = 0; i < app->tab_count; ++i) tab_destroy(app, &app->tabs[i]);
     for (i32 i = 0; i < app->catalog_count; ++i) arena_destroy(&app->catalogs[i].arena);
-    for (i32 i = 0; i < 2; ++i) arena_destroy(&app->pref_threads[i].arena);
+    for (i32 i = 0; i < MAX_PREF_THREADS; ++i) arena_destroy(&app->pref_threads[i].thread.arena);
     arena_destroy(&app->boards_arena);
     arena_destroy(&app->frame);
 }
@@ -752,14 +752,7 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                 slot->fetched_at = now_sec;
             }
         } else if (res->kind == CHAN_HTTP_PREFETCH_THREAD) {
-            if (res->status_code == HTTP_OK && res->parsed_ok) {
-                i32 slot_i = app->pref_thread_next & 1;
-                arena_destroy(&app->pref_threads[slot_i].arena);
-                app->pref_threads[slot_i] = res->thread;
-                mem_zero(&res->thread, sizeof(res->thread));
-                app->pref_threads_at[slot_i] = now_sec;
-                app->pref_thread_next = (slot_i + 1) & 1;
-            }
+            app_store_pref_thread_result(app, res, now_sec);
         } else if (res->kind == CHAN_HTTP_THREAD) {
             i32 matched_idx = -1;
             BrowserTab *tab = app_find_tab_by_req(app, res->req_id, res->tab_index, &matched_idx);
@@ -946,16 +939,7 @@ void app_tick_background_tasks(AppState *app, f64 now_sec) {
         app->hover_pref_state = HOVER_PREF_FIRED;
         char url[URL_CAP];
         if (app->hover_pref_thread > 0) {
-            b32 have = 0;
-            for (i32 pi = 0; pi < 2; ++pi) {
-                if (app->pref_threads[pi].op_no == app->hover_pref_thread &&
-                    str_eq_nocase(str_from_cstr(app->pref_threads[pi].board),
-                                  str_from_cstr(app->hover_pref_board))) {
-                    have = 1;
-                    break;
-                }
-            }
-            if (!have) {
+            if (!app_has_cached_pref_thread(app, app->hover_pref_board, app->hover_pref_thread, now_sec)) {
                 cstr_fmt(url, (isize)sizeof(url), "https://a.4cdn.org/%s/thread/%lld.json",
                          app->hover_pref_board, app->hover_pref_thread);
                 (void)chan_http_fetch_async(CHAN_HTTP_PREFETCH_THREAD, url, 0,

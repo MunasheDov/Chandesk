@@ -755,10 +755,9 @@ void os_set_window_icon(const OS_IconImage *icons, isize count) {
 }
 
 void os_set_cursor(OS_Cursor cursor) {
-    if (!g_win.dpy || !g_win.win || cursor > OS_CURSOR_IBEAM || cursor == g_win.cur_cursor) return;
+    if (!g_win.dpy || !g_win.win || cursor > OS_CURSOR_SCROLL_DOWN || cursor == g_win.cur_cursor) return;
     if (!g_win.cursors[cursor]) {
-        unsigned int shape = (cursor == OS_CURSOR_HAND) ? XC_hand2 : ((cursor == OS_CURSOR_IBEAM) ? XC_xterm : XC_left_ptr);
-        g_win.cursors[cursor] = g_x11.create_font_cursor(g_win.dpy, shape);
+        g_win.cursors[cursor] = g_x11.create_font_cursor(g_win.dpy, x11_cursor_shape(cursor));
     }
     g_win.cur_cursor = cursor;
     if (g_win.resize_cursor_dir < 0) {

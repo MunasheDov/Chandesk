@@ -763,7 +763,7 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
 }
 
 Str extract_selected_comment_text(Arena *a, const Post *p, i32 s0, i32 s1) {
-    if (!p || s1 <= s0) return STR_EMPTY;
+    if (!p || s0 == s1) return STR_EMPTY;
     if (s0 > s1) {
         i32 t = s0;
         s0 = s1;

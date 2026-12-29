@@ -19,6 +19,7 @@ enum {
     PARSE_WWW_LEN          = 4,
     PARSE_BOARD_MAX_LEN    = 12,
     PARSE_THREAD_KW_LEN    = 7,
+    PARSE_RES_KW_LEN       = 4,
     PARSE_YT_ID_MIN        = 10,
     PARSE_YT_ID_MAX        = 16,
     PARSE_SHORTS_LEN       = 8,
@@ -116,8 +117,10 @@ static inline b32 parse_4chan_ref(Str raw, b32 allow_shorthand,
         Cut qc = str_cut(pq, '?');
         path = qc.head;
 
-        /* Accept scheme-less browser URLs like boards.4chan.org/g/thread/12345#p12345 */
-        Cut hc = str_cut(path, '/');
+        /* Accept scheme-less & protocol-relative browser URLs like //boards.4chan.org/g/thread/12345#p12345 */
+        b32 proto_rel = str_starts_with(path, STR("//"));
+        Str host_src = proto_rel ? str_slice(path, 2, path.len) : path;
+        Cut hc = str_cut(host_src, '/');
         Str cand_host = hc.head;
         if (str_starts_with_nocase(cand_host, STR("www."))) {
             cand_host = str_slice(cand_host, PARSE_WWW_LEN, cand_host.len);
@@ -125,7 +128,7 @@ static inline b32 parse_4chan_ref(Str raw, b32 allow_shorthand,
         if (is_4chan_host(cand_host)) {
             had_host = 1;
             path = hc.ok ? hc.tail : STR_EMPTY;
-        } else if (!allow_shorthand && s.data[0] != '/') {
+        } else if (proto_rel || (!allow_shorthand && s.data[0] != '/')) {
             return 0;
         }
     }
@@ -156,7 +159,10 @@ static inline b32 parse_4chan_ref(Str raw, b32 allow_shorthand,
     }
     b32 had_thread_kw = str_starts_with_nocase(rest, STR("thread/"));
     if (had_thread_kw) rest = str_slice(rest, PARSE_THREAD_KW_LEN, rest.len);
-    else if (!allow_shorthand) {
+    else if (str_starts_with_nocase(rest, STR("res/"))) {
+        had_thread_kw = 1;
+        rest = str_slice(rest, PARSE_RES_KW_LEN, rest.len);
+    } else if (!allow_shorthand) {
         i64 page_no = 0;
         if (had_host && str_parse_i64(rest, &page_no) && page_no >= 1 && page_no <= PARSE_DEC_BASE) return 1;
         return 0;
@@ -540,7 +546,7 @@ typedef struct {
     Str href;
 } HtmlTagCtx;
 
-static inline void parse_comment_tokens(Arena *a, Str com_html, i64 op_no,
+static inline void parse_comment_tokens(Arena *a, Str com_html, Str board_code, i64 op_no,
                                         CommentToken **out_tokens, isize *out_count) {
     *out_tokens = 0;
     *out_count = 0;
@@ -650,11 +656,32 @@ static inline void parse_comment_tokens(Arena *a, Str com_html, i64 op_no,
                 Str cboard = STR_EMPTY;
                 i64 cthread = 0;
                 i64 cpost = 0;
-                if (parse_4chan_ref(link_href, 0, &cboard, &cthread, &cpost)) {
+                b32 is_cross = parse_4chan_ref(link_href, 0, &cboard, &cthread, &cpost);
+                if (!is_cross && board_code.len > 0) {
+                    Cut fc = str_cut(str_trim(link_href), '#');
+                    i64 rel_th = 0;
+                    if (fc.head.len > 0 && str_parse_i64(fc.head, &rel_th) && rel_th > 0) {
+                        i64 rel_pno = rel_th;
+                        if (fc.ok) (void)parse_href_post_no(link_href, &rel_pno);
+                        if (op_no <= 0 || rel_th != op_no) {
+                            is_cross = 1;
+                            cboard = board_code;
+                            cthread = rel_th;
+                            cpost = rel_pno;
+                        }
+                    }
+                }
+                if (is_cross && cthread > 0 && op_no > 0 && cthread == op_no &&
+                    board_code.len > 0 && str_eq_nocase(cboard, board_code)) {
+                    is_cross = 0;
+                }
+                if (is_cross) {
                     CommentToken *t = ctok_slice_push(a, &toks);
                     t->kind = TOK_CROSSLINK;
                     t->spoiler_id = active_spoiler;
-                    t->text = text;
+                    t->text = (cthread > 0)
+                                  ? str_fmt(a, "%.*s  (Cross-thread)", (i32)text.len, text.cdata)
+                                  : text;
                     t->target_board = str_clone(a, cboard);
                     t->target_thread = cthread;
                     t->target_no = cpost;
@@ -754,7 +781,7 @@ static inline void post_finalize(Arena *a, Post *p, Str board_code, i64 op_no, b
 
     p->teaser = html_strip_teaser(a, p->com_raw, PARSE_TEASER_MAX);
     if (parse_tokens && p->com_raw.len > 0) {
-        parse_comment_tokens(a, p->com_raw, op_no, &p->tokens, &p->token_count);
+        parse_comment_tokens(a, p->com_raw, board_code, op_no, &p->tokens, &p->token_count);
     }
 
     p->search_blob = str_fmt(a, "%lld %.*s %.*s %.*s %.*s %.*s %.*s",
