@@ -454,9 +454,13 @@ b32 os_encode_png(const u32 *pixels, i32 w, i32 h, u8 **out_data, isize *out_len
     os_mem_free(rows);
     os_mem_free(rgba_buf);
     g_png.destroy_write_struct(&png, &info);
+    if (!buf.data || buf.len <= 0) {
+        os_mem_free(buf.data);
+        return 0;
+    }
     *out_data = buf.data;
     *out_len = buf.len;
-    return (buf.data != 0 && buf.len > 0) ? 1 : 0;
+    return 1;
 fail:
     os_mem_free(rows);
     os_mem_free(rgba_buf);

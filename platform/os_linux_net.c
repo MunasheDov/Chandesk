@@ -452,7 +452,10 @@ void os_http_preconnect(const char *origin_url) {
     g_curl.easy_setopt(eh, OS_CURLOPT_NOBODY, 1L);
     g_curl.easy_setopt(eh, OS_CURLOPT_PIPEWAIT, 1L);
 
-    g_curl.multi_add_handle(m, eh);
+    if (g_curl.multi_add_handle(m, eh) != 0) {
+        g_curl.easy_cleanup(eh);
+        return;
+    }
     i32 still_running = 1;
     while (still_running > 0) {
         g_curl.multi_perform(m, &still_running);
@@ -549,7 +552,12 @@ void os_http_get_batch(OS_HttpBatchPullFn pull_fn, OS_HttpBatchDoneFn done_fn, v
             g_curl.easy_setopt(eh, OS_CURLOPT_HEADERDATA, &slot->hcap);
             g_curl.easy_setopt(eh, OS_CURLOPT_PRIVATE, slot);
 
-            g_curl.multi_add_handle(m, eh);
+            if (g_curl.multi_add_handle(m, eh) != 0) {
+                g_curl.easy_cleanup(eh);
+                mem_zero(slot, sizeof(*slot));
+                done_fn(req.user_id, 0, 0, 0, 0, ctx);
+                continue;
+            }
             active_count++;
         }
 

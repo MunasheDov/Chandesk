@@ -102,11 +102,11 @@ static b32 try_add_private_font_mem(const wchar_t *path) {
     if (total == len) {
         DWORD installed = 0;
         HANDLE fh = AddFontMemResourceEx(buf, len, 0, &installed);
-        if (fh && installed > 0) {
-            if (g_priv_font_count < WIN_PRIV_FONT_MAX) {
-                g_priv_font_handles[g_priv_font_count++] = fh;
-            }
+        if (fh && installed > 0 && g_priv_font_count < WIN_PRIV_FONT_MAX) {
+            g_priv_font_handles[g_priv_font_count++] = fh;
             ok = 1;
+        } else if (fh) {
+            RemoveFontMemResourceEx(fh);
         }
     }
     os_mem_free(buf);
@@ -349,10 +349,12 @@ static WinFontBucket *win_font_get_bucket(OS_FontStyle style, i32 px) {
 
 static b32 font_has_codepoint(HFONT hf, u32 cp, WORD *out_gid) {
     if (!hf || !g_font_dc || cp > WIN_BMP_CP_MAX) return 0;
-    SelectObject(g_font_dc, hf);
+    HGDIOBJ old = SelectObject(g_font_dc, hf);
     WCHAR wc = (WCHAR)cp;
     WORD gid = WIN_GID_MISSING;
-    if (GetGlyphIndicesW(g_font_dc, &wc, 1, &gid, GGI_MARK_NONEXISTING_GLYPHS) == 1 && gid != WIN_GID_MISSING) {
+    b32 ok = (GetGlyphIndicesW(g_font_dc, &wc, 1, &gid, GGI_MARK_NONEXISTING_GLYPHS) == 1 && gid != WIN_GID_MISSING);
+    SelectObject(g_font_dc, old);
+    if (ok) {
         *out_gid = gid;
         return 1;
     }

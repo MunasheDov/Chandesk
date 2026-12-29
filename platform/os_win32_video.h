@@ -472,7 +472,7 @@ static b32 win32_mf_setup_audio(IMFSourceReader *reader, DWORD aud_idx, WavePlay
 
 static DWORD WINAPI win32_video_thread(LPVOID arg) {
     WinVidState *s = (WinVidState *)arg;
-    CoInitializeEx(0, COINIT_MULTITHREADED);
+    b32 com_ok = SUCCEEDED(CoInitializeEx(0, COINIT_MULTITHREADED)) ? 1 : 0;
 
     ArenaTemp scratch = scratch_begin(0, 0);
     char *url = arena_push(scratch.arena, char, WIN_VIDEO_URL_CAP);
@@ -497,7 +497,7 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
             if (is_temp) DeleteFileW(cpath);
             scratch_end(scratch);
             os_scratch_release();
-            CoUninitialize();
+            if (com_ok) CoUninitialize();
             win_vid_state_release(s);
             return 0;
         }
@@ -513,7 +513,7 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
             if (is_temp) DeleteFileW(cpath);
             scratch_end(scratch);
             os_scratch_release();
-            CoUninitialize();
+            if (com_ok) CoUninitialize();
             win_vid_state_release(s);
             return 0;
         }
@@ -659,7 +659,7 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
     if (is_temp) DeleteFileW(cpath);
     scratch_end(scratch);
     os_scratch_release();
-    CoUninitialize();
+    if (com_ok) CoUninitialize();
     win_vid_state_release(s);
     return 0;
 
@@ -671,7 +671,7 @@ fail_open:
     os_wake_event_loop();
     scratch_end(scratch);
     os_scratch_release();
-    CoUninitialize();
+    if (com_ok) CoUninitialize();
     win_vid_state_release(s);
     return 0;
 }

@@ -226,6 +226,11 @@ static void x11_handle_selection_request(const XSelectionRequestEvent *req) {
                 resp.property = prop;
             } else if (g_win.atom_incr != None) {
                 os_mem_free(g_win.incr_data);
+                g_win.incr_data = 0;
+                g_win.incr_len = 0;
+                g_win.incr_offset = 0;
+                g_win.incr_requestor = 0;
+                g_win.incr_state = X11_INCR_IDLE;
                 g_win.incr_data = (u8 *)os_mem_alloc((usize)slen);
                 if (g_win.incr_data) {
                     mem_copy(g_win.incr_data, src, (usize)slen);

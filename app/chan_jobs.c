@@ -847,7 +847,10 @@ void chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_id
         }
     }
     os_mutex_unlock(g_pool_mu);
-    if (freed_any) os_mem_trim();
+    if (freed_any) {
+        chan_image_flush_retired();
+        os_mem_trim();
+    }
 }
 
 void chan_image_clear_ram_cache(void) {

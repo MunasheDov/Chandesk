@@ -546,6 +546,12 @@ static b32 win32_webm_play_file(WinVidState *s, const wchar_t *cpath, WavePlayer
                 skip_until_sec = -1.0;
             } else if (webm_reopen_demux_start(p)) {
                 skip_until_sec = (seek_sec > 0.0) ? seek_sec : -1.0;
+            } else {
+                AcquireSRWLockExclusive(&s->lock);
+                s->phase = WINVID_FAILED;
+                ReleaseSRWLockExclusive(&s->lock);
+                os_wake_event_loop();
+                break;
             }
             if (wp->hwo) waveOutReset(wp->hwo);
             have_pts_base = 0;
@@ -560,6 +566,7 @@ static b32 win32_webm_play_file(WinVidState *s, const wchar_t *cpath, WavePlayer
         nestegg_packet *pkt = 0;
         i32 rr = nestegg_read_packet(p->ne, &pkt);
         if (rr < 0) {
+            if (pkt) nestegg_free_packet(pkt);
             AcquireSRWLockExclusive(&s->lock);
             s->phase = WINVID_FAILED;
             ReleaseSRWLockExclusive(&s->lock);
@@ -567,6 +574,7 @@ static b32 win32_webm_play_file(WinVidState *s, const wchar_t *cpath, WavePlayer
             break;
         }
         if (rr == 0 || !pkt) {
+            if (pkt) nestegg_free_packet(pkt);
             skip_until_sec = -1.0;
             if (loop) {
                 if (nestegg_track_seek(p->ne, p->vid_track, 0) == 0) {

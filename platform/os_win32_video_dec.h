@@ -254,8 +254,11 @@ static void wave_player_write(WavePlayer *wp, const u8 *raw, DWORD nbytes, f32 g
     wh->lpData = (LPSTR)wp->bufs[idx];
     wh->dwBufferLength = out_bytes;
     if (waveOutPrepareHeader(wp->hwo, wh, sizeof(WAVEHDR)) == MMSYSERR_NOERROR) {
-        waveOutWrite(wp->hwo, wh, sizeof(WAVEHDR));
-        wp->next_idx = (idx + 1) % WIN_AUDIO_RING_BUFS;
+        if (waveOutWrite(wp->hwo, wh, sizeof(WAVEHDR)) == MMSYSERR_NOERROR) {
+            wp->next_idx = (idx + 1) % WIN_AUDIO_RING_BUFS;
+        } else {
+            waveOutUnprepareHeader(wp->hwo, wh, sizeof(WAVEHDR));
+        }
     }
 }
 
