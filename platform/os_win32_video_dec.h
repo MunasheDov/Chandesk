@@ -85,7 +85,7 @@ enum {
     WIN_VID_GEN_SHIFT        = 8,
     WIN_GAIN_FIXED_SCALE     = 256,
     WIN_FILE_PREFIX_LEN      = 7,
-    WIN_VIDEO_MAX_MB         = 48,
+    WIN_VIDEO_MAX_MB         = 256,
     WIN_EXT_SCAN_MAX         = 6,
     WIN_EXT_BUF_CAP          = 10,
     WIN_EXT_COPY_MAX         = 8,

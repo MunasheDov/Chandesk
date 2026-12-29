@@ -9,18 +9,18 @@
 @table ChanTweaks chan_tweaks
 
 # Chrome & Toolbar Geometry (logical px at 100% zoom)
-f32  top_bar_h             34.0    20.0    64.0
-f32  tab_bar_h             32.0    20.0    56.0
-f32  tool_bar_h            34.0    20.0    60.0
-f32  status_bar_h          26.0    16.0    48.0
+f32  top_bar_h             27.0    16.0    64.0
+f32  tab_bar_h             26.0    16.0    56.0
+f32  tool_bar_h            27.0    16.0    60.0
+f32  status_bar_h          21.0    14.0    48.0
 f32  sbar_w                12.0     6.0    28.0
 
 # Typography Base Sizes (logical px at 100% zoom)
 f32  font_badge            11.0     7.0    20.0
-f32  font_ui_xs            12.0     8.0    24.0
-f32  font_ui_sm            13.0     9.0    26.0
-f32  font_ui_md            14.5     9.0    28.0
-f32  font_ui_lg            16.0    10.0    32.0
+f32  font_ui_xs            11.0     8.0    24.0
+f32  font_ui_sm            12.0     9.0    26.0
+f32  font_ui_md            13.0     9.0    28.0
+f32  font_ui_lg            14.0    10.0    32.0
 f32  font_body             15.0    10.0    32.0
 f32  font_cat_stats        11.5     8.0    26.0
 f32  font_cat_teaser       13.0     9.0    28.0

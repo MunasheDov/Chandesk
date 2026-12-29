@@ -19,8 +19,10 @@ typedef struct {
     Rect settings_btn;
     Rect boards_btn;
     Rect sort_btn;
+    Rect find_rect;
     b32  clicked_chrome_toggle;
     b32  textbox_clicked;
+    b32  hit_find_overlay;
     b32  hit_quote;
     b32  hit_media;
     b32  hit_tooltip;
@@ -100,6 +102,8 @@ OS_VideoHandle hover_media_take_video(AppState *app, u64 media_hash);
 void app_close_embed(AppState *app, BrowserTab *tab, EmbeddedLink *el);
 void tab_collapse_all_embeds(AppState *app, BrowserTab *tab);
 void tab_collapse_all_media(AppState *app, BrowserTab *tab);
+void tab_expand_all_images(AppState *app, BrowserTab *tab);
+b32  app_is_board_nsfw(const AppState *app, Str code);
 void app_close_popover(AppState *app, BrowserTab *tab, b32 commit);
 void app_toggle_popover(AppState *app, BrowserTab *tab, ActivePopover target);
 void app_open_media_context_menu(AppState *app, i32 x, i32 y, Str copy_img_url, Str link_url,
@@ -207,6 +211,8 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
                        Rect viewport, Rect sbar_rect);
 void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, ChromeAnchors *ca,
                       Rect viewport, Rect sbar_rect);
+void draw_find_overlay(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, ChromeAnchors *ca,
+                       Rect viewport);
 void draw_status_bar(ChanUi *ui, ChromeAnchors *ca);
 
 /* ---- Shared Post, Comment & Embed Layout Constants ---- */
@@ -256,7 +262,7 @@ enum {
     EMBED_X_PLAY_OUTLINE_A   = 190,
     EMBED_PAD_MIN            = 6,
     EMBED_GAP_V_MIN          = 5,
-    EMBED_CTRL_H_MIN         = 20,
+    EMBED_CTRL_H_MIN         = 16,
     EMBED_ACTION_GAP_MIN     = 4,
     EMBED_IMG_MAX_W_MIN      = 360,
     EMBED_IMG_MAX_H_MIN      = 280,
@@ -325,7 +331,7 @@ enum {
     POST_EXP_MAX_W_MIN       = 480,
     POST_EXP_VID_H_MIN       = 320,
     POST_EXP_IMG_H_MIN       = 420,
-    POST_CTRL_H_MIN          = 20,
+    POST_CTRL_H_MIN          = 16,
     POST_SIDE_COM_MIN_W      = 140,
     POST_BODY_MEDIA_PAD_R    = 8,
     POST_BODY_MEDIA_PAD_V    = 12,
@@ -354,8 +360,8 @@ enum {
     HOVER_SIDE_PCT           = 46,
     HOVER_PCT_DEN            = 100,
     HOVER_MIN_H              = 40,
-    HOVER_SHADOW_OFF         = 4,
-    HOVER_SHADOW_A           = 110,
+    HOVER_SHADOW_OFF         = 2,
+    HOVER_SHADOW_A           = 55,
     HOVER_NF_PAD_W_MIN       = 12,
     HOVER_NF_PAD_H_MIN       = 10,
     HOVER_NF_TEXT_X_MIN      = 6,
@@ -368,8 +374,8 @@ enum {
     HOVER_MEDIA_DISP_MIN     = 32,
     HOVER_MEDIA_CLAMP_X      = 6,
     HOVER_MEDIA_CLAMP_Y      = 8,
-    HOVER_MEDIA_SHADOW_OFF   = 4,
-    HOVER_MEDIA_SHADOW_A     = 120,
+    HOVER_MEDIA_SHADOW_OFF   = 2,
+    HOVER_MEDIA_SHADOW_A     = 60,
     HOVER_MEDIA_BG_HEX       = 0x0D0E10,
     HOVER_MEDIA_FG_HEX       = 0xE2E5E3,
     HOVER_MEDIA_LOAD_PAD_W   = 12,
@@ -383,7 +389,7 @@ static const f32 kMuteEps               = 0.001f;
 static const f32 kEmbedActionGap        = 8.0f;
 static const f32 kEmbedPad              = 10.0f;
 static const f32 kEmbedGapV             = 8.0f;
-static const f32 kEmbedCtrlH            = 28.0f;
+static const f32 kEmbedCtrlH            = 23.0f;
 static const f32 kEmbedImgMaxW          = 760.0f;
 static const f32 kEmbedImgMaxH          = 560.0f;
 static const f32 kEmbedImgDefW          = 320.0f;

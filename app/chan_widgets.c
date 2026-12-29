@@ -31,7 +31,7 @@ enum {
     WID_AS_DEAD_MIN     = 8,
     WID_AS_BG_A         = 240,
     WID_AS_BORDER_A     = 175,
-    WID_AS_SHADOW_A     = 58,
+    WID_AS_SHADOW_A     = 32,
     WID_AS_CACHE_MAX    = 96,
     WID_AS_CACHE_PAD    = 4,
     WID_AS_KEY_SCALE    = 100,

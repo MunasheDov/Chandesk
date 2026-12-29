@@ -16,7 +16,6 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
     i32 top_h = ca->top_h;
 
     i32 f12 = ui_font_px(z, app->tw.font_ui_sm);
-    i32 f13 = ui_font_px(z, app->tw.font_ui_md);
     OS_FontMetrics fm12 = os_font_metrics(OS_FONT_REGULAR, f12);
 
     draw_rect_fill(c, rect_make(0, top_y, c->w, top_h), th->bar_bg);
@@ -25,73 +24,43 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
     UiFrame top_f = ui->f;
     top_f.allow_input = !ca->autoscroll_swallow;
 
-    i32 bx = ui_sc(z, VW_GAP_L_DP, VW_MIN_GAP_L);
-    i32 pad_y = ui_sc(z, VW_GAP_M_DP, VW_MIN_GAP_M);
+    i32 bx = 0;
+    i32 pad_y = ui_sc(z, VW_BAR_PAD_Y_DP, VW_MIN_BAR_PAD_Y);
     i32 by = top_y + pad_y;
     i32 bh = i32_max(VW_MIN_BTN_H, top_h - pad_y * 2);
+    i32 seg_y = top_y;
+    i32 seg_h = i32_max(VW_MIN_BTN_H, top_h - 1);
     i32 nav_w = ui_sc(z, VW_NAV_W_DP, VW_MIN_NAV_W);
-    i32 gap_s = ui_sc(z, VW_GAP_S_DP, VW_MIN_GAP_S);
-    i32 gap_m = ui_sc(z, VW_GAP_M_DP, VW_MIN_GAP_M);
     i32 gap_l = ui_sc(z, VW_GAP_L_DP, VW_MIN_GAP_L);
 
-    if (ui_button(&top_f, rect_make(bx, by, nav_w, bh), STR("<"), f13, tab_can_back(tab), 0, 0, 0).clicked)
+    if (ui_icon_seg_button(&top_f, rect_make(bx, seg_y, nav_w, seg_h), DRAW_ICON_ARROW_LEFT,
+                           tab_can_back(tab), 0, 0, 1).clicked)
         app_go_back(app);
-    bx += nav_w + gap_s;
-    if (ui_button(&top_f, rect_make(bx, by, nav_w, bh), STR(">"), f13, tab_can_fwd(tab), 0, 0, 0).clicked)
+    bx += nav_w;
+    if (ui_icon_seg_button(&top_f, rect_make(bx, seg_y, nav_w, seg_h), DRAW_ICON_ARROW_RIGHT,
+                           tab_can_fwd(tab), 0, 0, 1).clicked)
         app_go_forward(app);
+    bx += nav_w;
+    if (ui_icon_seg_button(&top_f, rect_make(bx, seg_y, nav_w, seg_h), DRAW_ICON_REFRESH,
+                           cur_entry != 0 && tab->fetch_state != TAB_FETCH_LOADING, 0, 0, 1).clicked) {
+        tab_fetch_current(app, app->active_tab, (cur_entry && cur_entry->kind == VIEW_CATALOG) ? 1 : 0);
+    }
     bx += nav_w + gap_l;
 
-    /* Right-aligned controls first so we know max space for quick boards */
+    /* Right-aligned settings gear button */
     i32 rx = c->w - gap_l;
-
-    Str theme_lbl = str_from_cstr(th->label);
-    i32 theme_w = ui_sc(z, VW_THEME_W_DP, VW_MIN_THEME_W);
-    rx -= theme_w;
-    ca->theme_btn = rect_make(rx, by, theme_w, bh);
-    if (ui_button(&top_f, ca->theme_btn, theme_lbl, f12, 1, app->popover == POP_THEME, 0, 0).clicked) {
-        app_toggle_popover(app, tab, POP_THEME);
-        ca->clicked_chrome_toggle = 1;
-        *ui->f.needs_redraw = 1;
-    }
-
-    i32 sfw_w = ui_sc(z, VW_SFW_W_DP, VW_MIN_SFW_W);
-    rx -= (sfw_w + gap_m);
-    if (ui_button(&top_f, rect_make(rx, by, sfw_w, bh), STR("SFW"), f12, 1, app->sfw_only, app->sfw_only, 0).clicked) {
-        app->sfw_only = !app->sfw_only;
-        app->config_save_state = CFG_SAVE_IMMEDIATE;
-        *ui->f.needs_redraw = 1;
-    }
-
-    i32 settings_w = ui_sc(z, VW_SET_W_DP, VW_MIN_SET_W);
-    rx -= (settings_w + gap_m);
-    ca->settings_btn = rect_make(rx, by, settings_w, bh);
-    if (ui_button(&top_f, ca->settings_btn, STR("Settings"), f12, 1, app->popover == POP_SETTINGS, 0, 0).clicked) {
+    i32 gear_w = nav_w;
+    rx -= gear_w;
+    ca->settings_btn = rect_make(rx, by, gear_w, bh);
+    if (ui_icon_button(&top_f, ca->settings_btn, DRAW_ICON_GEAR, 1, app->popover == POP_SETTINGS, 0, 0).clicked) {
         app_toggle_popover(app, tab, POP_SETTINGS);
         ca->clicked_chrome_toggle = 1;
         *ui->f.needs_redraw = 1;
     }
 
-    i32 zpm_w = ui_sc(z, VW_ZPM_W_DP, VW_MIN_ZPM_W);
-    i32 zpct_w = ui_sc(z, VW_ZPCT_W_DP, VW_MIN_ZPCT_W);
-    i32 zgap = ui_sc(z, VW_GAP_XS_DP, 1);
-    rx -= (zpm_w + zgap);
-    if (ui_button(&top_f, rect_make(rx, by, zpm_w, bh), STR("+"), f13, 1, 0, 0, 0).clicked)
-        app_set_zoom(app, app->zoom + app->tw.zoom_step);
-    rx -= (zpct_w + zgap);
-    Str z_lbl = str_fmt(&app->frame, "%d%%", (i32)(app->zoom * VW_PCT_SCALE + 0.5f));
-    if (ui_button(&top_f, rect_make(rx, by, zpct_w, bh), z_lbl, f12, 1, 0, 0, 0).clicked)
-        app_set_zoom(app, 1.0f);
-    rx -= (zpm_w + zgap);
-    if (ui_button(&top_f, rect_make(rx, by, zpm_w, bh), STR("-"), f13, 1, 0, 0, 0).clicked)
-        app_set_zoom(app, app->zoom - app->tw.zoom_step);
-
     i32 boards_btn_w = ui_sc(z, VW_SET_W_DP, VW_MIN_SET_W);
-    i32 copy_w = ui_sc(z, VW_COPY_W_DP, VW_MIN_COPY_W);
-    i32 addr_room = rx - bx - boards_btn_w - gap_l * 2;
-    b32 show_copy = (addr_room >= VW_MIN_JUMP_W + copy_w + gap_s);
-    i32 addr_avail = addr_room - (show_copy ? (copy_w + gap_s) : 0);
     i32 addr_def = ui_sc(z, VW_JUMP_DEF_DP, VW_MIN_JUMP_DEF);
-    i32 addr_w = i32_min(addr_def, addr_avail);
+    i32 addr_w = i32_min(addr_def, rx - bx - boards_btn_w - gap_l * 2);
     if (addr_w >= VW_MIN_JUMP_W) {
         Rect addr_r = rect_make(bx, by, addr_w, bh);
         b32 was_focused = (app->focus == FOCUS_JUMP);
@@ -107,61 +76,67 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
             ca->opened_ctx = 1;
             *ui->f.needs_redraw = 1;
         }
-        bx += addr_w + gap_s;
-        if (show_copy) {
-            if (ui_button(&top_f, rect_make(bx, by, copy_w, bh), STR("Copy"), f12, cur_entry != 0, 0, 0, 0).clicked) {
-                char cur_url[EMBED_URL_CAP];
-                app_format_entry_url(cur_entry, cur_url, (isize)sizeof(cur_url));
-                if (cur_url[0]) {
-                    os_clipboard_set(str_from_cstr(cur_url));
-                    app_set_status(app, "Copied %s", cur_url);
-                    *ui->f.needs_redraw = 1;
-                }
-            }
-            bx += copy_w;
-        }
-        bx += gap_l;
+        bx += addr_w + gap_l;
     }
 
     i32 qb_ty = by + (bh - fm12.line_height) / 2;
     i32 qb_limit = rx - boards_btn_w - ui_sc(z, VW_QB_PAD_DP, VW_MIN_QB_PAD);
     if (bx + ui_sc(z, VW_QB_ROOM_DP, VW_MIN_QB_ROOM) < qb_limit) {
         bx += draw_text(c, OS_FONT_REGULAR, f12, bx, qb_ty, STR("["), th->muted_text) + ui_sc(z, VW_GAP_XS_DP, 1);
-        isize total_qb = countof(kQuickBoardsSFW) + (app->sfw_only ? 0 : countof(kQuickBoardsNSFW));
-        for (isize qi = 0; qi < total_qb; ++qi) {
-            const char *code = (qi < countof(kQuickBoardsSFW)) ? kQuickBoardsSFW[qi]
-                                                               : kQuickBoardsNSFW[qi - countof(kQuickBoardsSFW)];
-            Str cs = str_from_cstr(code);
-            i32 cw = os_text_width(OS_FONT_BOLD, f12, cs) + ui_sc(z, VW_GAP_L_DP, VW_MIN_QB_CW);
+        Str qb_src = str_from_cstr(app->quick_boards);
+        isize qp = 0;
+        isize drawn_qb = 0;
+        while (qp < qb_src.len) {
+            while (qp < qb_src.len) {
+                char ch = qb_src.data[qp];
+                if (ch == ' ' || ch == '\t' || ch == ',' || ch == '/') qp++;
+                else break;
+            }
+            isize qs = qp;
+            while (qp < qb_src.len) {
+                char ch = qb_src.data[qp];
+                if (ch == ' ' || ch == '\t' || ch == ',' || ch == '/') break;
+                qp++;
+            }
+            if (qp <= qs) continue;
+            Str tok = str_slice(qb_src, qs, qp);
+            if (!str_is_board_code(tok) || tok.len >= BOARD_CODE_CAP) continue;
+            if (app->sfw_only && app_is_board_nsfw(app, tok)) continue;
+
+            char code_buf[BOARD_CODE_CAP];
+            cstr_copy(code_buf, (isize)sizeof(code_buf), tok);
+            i32 cw = os_text_width(OS_FONT_BOLD, f12, tok) + ui_sc(z, VW_GAP_L_DP, VW_MIN_QB_CW);
             if (bx + cw + ui_sc(z, VW_QB_PAD_DP, VW_MIN_QB_PAD) > qb_limit) break;
-            if (qi > 0) bx += draw_text(c, OS_FONT_REGULAR, f12, bx, qb_ty, STR("/"), th->muted_text);
-            b32 is_cur_b = (cur_entry && str_eq_nocase(str_from_cstr(cur_entry->board), cs));
+            if (drawn_qb > 0) bx += draw_text(c, OS_FONT_REGULAR, f12, bx, qb_ty, STR("/"), th->muted_text);
+            b32 is_cur_b = (cur_entry && str_eq_nocase(str_from_cstr(cur_entry->board), tok));
             Rect qr = rect_make(bx, by, cw, bh);
             b32 qhot = rect_contains(qr, inp->mouse_x, inp->mouse_y);
             if (qhot) {
                 *ui->f.cursor = OS_CURSOR_HAND;
                 if (!is_cur_b) {
-                    app_note_hover_prefetch(app, code, 0, ui->now_sec);
+                    app_note_hover_prefetch(app, code_buf, 0, ui->now_sec);
                 }
                 if (inp->btn_pressed[OS_MBTN_LEFT]) {
-                    tab_navigate_catalog(app, app->active_tab, code, 0);
+                    tab_navigate_catalog(app, app->active_tab, code_buf, 0);
                     *ui->f.needs_redraw = 1;
                 } else if (inp->btn_pressed[OS_MBTN_MIDDLE]) {
-                    app_create_tab(app, VIEW_CATALOG, code, 0, STR_EMPTY, 0, 0, 1);
+                    app_create_tab(app, VIEW_CATALOG, code_buf, 0, STR_EMPTY, 0, 0, 1);
                     *ui->f.needs_redraw = 1;
                 }
             }
-            draw_text_deco(c, is_cur_b ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, bx + ui_sc(z, VW_GAP_S_DP, VW_MIN_GAP_S), qb_ty, cs,
+            draw_text_deco(c, is_cur_b ? OS_FONT_BOLD : OS_FONT_REGULAR, f12, bx + ui_sc(z, VW_GAP_S_DP, VW_MIN_GAP_S), qb_ty, tok,
                            is_cur_b ? th->subject : (qhot ? th->quotelink : th->link),
                            qhot ? DECO_UNDERLINE : DECO_NONE);
             bx += cw;
+            drawn_qb++;
         }
         bx += draw_text(c, OS_FONT_REGULAR, f12, bx + ui_sc(z, VW_GAP_XS_DP, 1), qb_ty, STR("]"), th->muted_text) +
               ui_sc(z, VW_QB_END_DP, VW_MIN_QB_END);
     }
 
     ca->boards_btn = rect_make(i32_min(bx, rx - boards_btn_w - gap_l), by, boards_btn_w, bh);
-    if (ca->boards_btn.x < nav_w * 2 + gap_s + gap_l * 2) ca->boards_btn.x = nav_w * 2 + gap_s + gap_l * 2;
+    i32 min_boards_x = nav_w * VW_TOP_NAV_COUNT + gap_l;
+    if (ca->boards_btn.x < min_boards_x) ca->boards_btn.x = min_boards_x;
     if (ui_button(&top_f, ca->boards_btn, STR("Boards"), f12, 1, app->popover == POP_BOARDS, 0, 0).clicked) {
         app_toggle_popover(app, tab, POP_BOARDS);
         ca->clicked_chrome_toggle = 1;

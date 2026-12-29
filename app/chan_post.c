@@ -651,8 +651,7 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                         link_clicked_this_frame = 1;
                     }
                 }
-                b32 is_emb = (app_find_embed_c(app, tab->tab_id, ctx->instance_id, (i32)r->tok_idx) != 0);
-                Color ecol = (hot || is_emb) ? th->quotelink : th->muted_text;
+                Color ecol = hot ? th->quotelink : th->link;
                 draw_text_deco(c, OS_FONT_REGULAR, epx, rr.x, rr.y + 1, r->text, ecol,
                                hot ? DECO_UNDERLINE : DECO_NONE);
                 continue;

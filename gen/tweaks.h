@@ -78,16 +78,16 @@ typedef struct {
 } ChanTweaksMeta;
 
 static const ChanTweaksMeta kChanTweaksMeta[55] = {
-    { "top_bar_h", TWEAK_F32, (f64)34.0, (f64)20.0, (f64)64.0 },
-    { "tab_bar_h", TWEAK_F32, (f64)32.0, (f64)20.0, (f64)56.0 },
-    { "tool_bar_h", TWEAK_F32, (f64)34.0, (f64)20.0, (f64)60.0 },
-    { "status_bar_h", TWEAK_F32, (f64)26.0, (f64)16.0, (f64)48.0 },
+    { "top_bar_h", TWEAK_F32, (f64)27.0, (f64)16.0, (f64)64.0 },
+    { "tab_bar_h", TWEAK_F32, (f64)26.0, (f64)16.0, (f64)56.0 },
+    { "tool_bar_h", TWEAK_F32, (f64)27.0, (f64)16.0, (f64)60.0 },
+    { "status_bar_h", TWEAK_F32, (f64)21.0, (f64)14.0, (f64)48.0 },
     { "sbar_w", TWEAK_F32, (f64)12.0, (f64)6.0, (f64)28.0 },
     { "font_badge", TWEAK_F32, (f64)11.0, (f64)7.0, (f64)20.0 },
-    { "font_ui_xs", TWEAK_F32, (f64)12.0, (f64)8.0, (f64)24.0 },
-    { "font_ui_sm", TWEAK_F32, (f64)13.0, (f64)9.0, (f64)26.0 },
-    { "font_ui_md", TWEAK_F32, (f64)14.5, (f64)9.0, (f64)28.0 },
-    { "font_ui_lg", TWEAK_F32, (f64)16.0, (f64)10.0, (f64)32.0 },
+    { "font_ui_xs", TWEAK_F32, (f64)11.0, (f64)8.0, (f64)24.0 },
+    { "font_ui_sm", TWEAK_F32, (f64)12.0, (f64)9.0, (f64)26.0 },
+    { "font_ui_md", TWEAK_F32, (f64)13.0, (f64)9.0, (f64)28.0 },
+    { "font_ui_lg", TWEAK_F32, (f64)14.0, (f64)10.0, (f64)32.0 },
     { "font_body", TWEAK_F32, (f64)15.0, (f64)10.0, (f64)32.0 },
     { "font_cat_stats", TWEAK_F32, (f64)11.5, (f64)8.0, (f64)26.0 },
     { "font_cat_teaser", TWEAK_F32, (f64)13.0, (f64)9.0, (f64)28.0 },
@@ -137,16 +137,16 @@ static const ChanTweaksMeta kChanTweaksMeta[55] = {
 
 static inline ChanTweaks chan_tweaks_defaults(void) {
     ChanTweaks tw = {
-        .top_bar_h = 34.0f,
-        .tab_bar_h = 32.0f,
-        .tool_bar_h = 34.0f,
-        .status_bar_h = 26.0f,
+        .top_bar_h = 27.0f,
+        .tab_bar_h = 26.0f,
+        .tool_bar_h = 27.0f,
+        .status_bar_h = 21.0f,
         .sbar_w = 12.0f,
         .font_badge = 11.0f,
-        .font_ui_xs = 12.0f,
-        .font_ui_sm = 13.0f,
-        .font_ui_md = 14.5f,
-        .font_ui_lg = 16.0f,
+        .font_ui_xs = 11.0f,
+        .font_ui_sm = 12.0f,
+        .font_ui_md = 13.0f,
+        .font_ui_lg = 14.0f,
         .font_body = 15.0f,
         .font_cat_stats = 11.5f,
         .font_cat_teaser = 13.0f,
@@ -200,22 +200,22 @@ static inline b32 chan_tweaks_apply_kv(ChanTweaks *tw, Str key, Str val) {
     if (!tw || key.len <= 0) return 0;
     if (str_eq(key, STR("top_bar_h"))) {
         f32 v = 0.0f;
-        if (str_parse_f32(val, &v)) { tw->top_bar_h = f32_clamp(20.0f, v, 64.0f); return 1; }
+        if (str_parse_f32(val, &v)) { tw->top_bar_h = f32_clamp(16.0f, v, 64.0f); return 1; }
         return 0;
     }
     if (str_eq(key, STR("tab_bar_h"))) {
         f32 v = 0.0f;
-        if (str_parse_f32(val, &v)) { tw->tab_bar_h = f32_clamp(20.0f, v, 56.0f); return 1; }
+        if (str_parse_f32(val, &v)) { tw->tab_bar_h = f32_clamp(16.0f, v, 56.0f); return 1; }
         return 0;
     }
     if (str_eq(key, STR("tool_bar_h"))) {
         f32 v = 0.0f;
-        if (str_parse_f32(val, &v)) { tw->tool_bar_h = f32_clamp(20.0f, v, 60.0f); return 1; }
+        if (str_parse_f32(val, &v)) { tw->tool_bar_h = f32_clamp(16.0f, v, 60.0f); return 1; }
         return 0;
     }
     if (str_eq(key, STR("status_bar_h"))) {
         f32 v = 0.0f;
-        if (str_parse_f32(val, &v)) { tw->status_bar_h = f32_clamp(16.0f, v, 48.0f); return 1; }
+        if (str_parse_f32(val, &v)) { tw->status_bar_h = f32_clamp(14.0f, v, 48.0f); return 1; }
         return 0;
     }
     if (str_eq(key, STR("sbar_w"))) {

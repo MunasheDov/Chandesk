@@ -34,7 +34,7 @@ enum {
     MEDIA_VID_EXT_CAP        = 10,
     MEDIA_VID_EXT_MAX        = 8,
     MEDIA_VID_MAX_DIM        = 4096,
-    MEDIA_VID_DL_MAX_MB      = 64,
+    MEDIA_VID_DL_MAX_MB      = 256,
     MEDIA_VID_URI_CAP        = 640,
     MEDIA_VID_LOCAL_CAP      = 560,
     MEDIA_VID_CACHE_DIR_CAP  = 480,

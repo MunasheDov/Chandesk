@@ -263,6 +263,28 @@ i32 app_create_tab(AppState *app, ViewKind kind, const char *board, i64 thread_n
     return insert_idx;
 }
 
+void tab_expand_all_images(AppState *app, BrowserTab *tab) {
+    if (!app || !tab || !tab->has_thread) return;
+    for (isize i = 0; i < tab->thread.post_count; ++i) {
+        const Post *p = &tab->thread.posts[i];
+        if (post_has_media(p) && !post_is_video(p)) {
+            tab_expand_instance_media(app, tab, (u64)(i + 1), p);
+        }
+    }
+}
+
+b32 app_is_board_nsfw(const AppState *app, Str code) {
+    if (app) {
+        for (isize i = 0; i < app->board_count; ++i) {
+            if (str_eq_nocase(app->boards[i].code, code)) return !app->boards[i].ws_board;
+        }
+    }
+    for (isize i = 0; i < (isize)countof(kQuickBoardsNSFW); ++i) {
+        if (str_eq_nocase(code, str_from_cstr(kQuickBoardsNSFW[i]))) return 1;
+    }
+    return 0;
+}
+
 void app_switch_tab(AppState *app, i32 idx) {
     if (idx < 0 || idx >= app->tab_count || idx == app->active_tab) return;
     BrowserTab *prev = app_cur_tab(app);
@@ -275,6 +297,8 @@ void app_switch_tab(AppState *app, i32 idx) {
     app->hover_quote.active = 0;
     chan_image_bump_view_gen();
     BrowserTab *nt = app_cur_tab(app);
+    app->find_open = (nt && nt->filter_box.len > 0) ? 1 : 0;
+    if (app->focus == FOCUS_FILTER && !app->find_open) app->focus = FOCUS_NONE;
     if (nt) {
         if (nt->fetch_state == TAB_FETCH_DEFERRED) {
             tab_fetch_current(app, app->active_tab, 0);

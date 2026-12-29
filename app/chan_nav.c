@@ -97,30 +97,25 @@ void app_close_embed(AppState *app, BrowserTab *tab, EmbeddedLink *el) {
     if (el->vp.video.id != 0) os_video_close(el->vp.video);
     mem_zero(el, sizeof(*el));
     if (app && app->embed_count > 0) app->embed_count--;
-    if (tab && tab->tab_id == owner_tab_id) {
-        tab->layout_gen++;
-    } else if (app && owner_tab_id != 0) {
+    if (tab && tab->tab_id == owner_tab_id) tab->layout_gen++;
+    else if (app && owner_tab_id != 0) {
         for (i32 i = 0; i < app->tab_count; ++i) {
             if (app->tabs[i].tab_id == owner_tab_id) {
                 app->tabs[i].layout_gen++;
                 break;
             }
         }
-    } else if (tab) {
-        tab->layout_gen++;
-    }
+    } else if (tab) tab->layout_gen++;
 }
 
 void tab_collapse_all_embeds(AppState *app, BrowserTab *tab) {
     if (!app || !tab) return;
-    if (app->embed_count > 0) {
-        for (i32 i = 0; i < MAX_EMBEDDED_LINKS; ++i) {
-            EmbeddedLink *el = &app->embeds[i];
-            if (el->used && el->tab_id == tab->tab_id) {
-                if (el->vp.video.id != 0) os_video_close(el->vp.video);
-                mem_zero(el, sizeof(*el));
-                if (app->embed_count > 0) app->embed_count--;
-            }
+    for (i32 i = 0; app->embed_count > 0 && i < MAX_EMBEDDED_LINKS; ++i) {
+        EmbeddedLink *el = &app->embeds[i];
+        if (el->used && el->tab_id == tab->tab_id) {
+            if (el->vp.video.id != 0) os_video_close(el->vp.video);
+            mem_zero(el, sizeof(*el));
+            if (app->embed_count > 0) app->embed_count--;
         }
     }
     tab->layout_gen++;
@@ -128,17 +123,13 @@ void tab_collapse_all_embeds(AppState *app, BrowserTab *tab) {
 
 void tab_collapse_all_media(AppState *app, BrowserTab *tab) {
     if (!tab) return;
-    if (tab->expanded_count > 0) {
-        for (i32 i = 0; i < MAX_EXPANDED_MEDIA; ++i) {
-            if (tab->expanded[i].used) {
-                if (tab->expanded[i].vp.video.id != 0) {
-                    os_video_close(tab->expanded[i].vp.video);
-                }
-                mem_zero(&tab->expanded[i], sizeof(tab->expanded[i]));
-            }
+    for (i32 i = 0; tab->expanded_count > 0 && i < MAX_EXPANDED_MEDIA; ++i) {
+        if (tab->expanded[i].used) {
+            if (tab->expanded[i].vp.video.id != 0) os_video_close(tab->expanded[i].vp.video);
+            mem_zero(&tab->expanded[i], sizeof(tab->expanded[i]));
         }
-        tab->expanded_count = 0;
     }
+    tab->expanded_count = 0;
     tab_collapse_all_embeds(app, tab);
     tab->layout_gen++;
     app_schedule_mem_trim(app, app->tw.mem_trim_delay_sec);
@@ -151,9 +142,8 @@ void app_close_popover(AppState *app, BrowserTab *tab, b32 commit) {
     }
     app->preview_kind = PREVIEW_NONE;
     app->popover = POP_NONE;
-    if (app->focus == FOCUS_BOARD_SEARCH || app->focus == FOCUS_UPDATER_URL) {
-        app->focus = FOCUS_NONE;
-    }
+    app->settings_sub_open = SETTINGS_SUB_NONE;
+    if (app->focus == FOCUS_BOARD_SEARCH || app->focus == FOCUS_UPDATER_URL || app->focus == FOCUS_QUICK_BOARDS) app->focus = FOCUS_NONE;
 }
 
 void app_toggle_popover(AppState *app, BrowserTab *tab, ActivePopover target) {

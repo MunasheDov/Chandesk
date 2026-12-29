@@ -330,15 +330,35 @@ static void test_address_bar_and_link_copying(void) {
     CHECK(app_cur_tab(app)->pending_scroll_post == 888222);
     CHECK(str_eq(textbox_str(&app->jump_box), STR("https://boards.4chan.org/v/thread/888111")));
 
-    /* Click Copy button right next to address bar -> copies current URL */
-    g_last_clip_text[0] = 0;
-    inp.mouse_x = 6 + 26 + 3 + 26 + 6 + 320 + 3 + 20;
-    inp.mouse_y = nav_y;
-    inp.btn_down[OS_MBTN_LEFT] = 1;
-    inp.btn_pressed[OS_MBTN_LEFT] = 1;
-    canvas_init(&canvas, fb, W, H);
-    app_update_and_render(app, &inp, &canvas, 1.1);
-    CHECK(str_eq(str_from_cstr(g_last_clip_text), STR("https://boards.4chan.org/v/thread/888111")));
+    /* Verify Fitts' law zero-deadspace Back/Forward/Refresh icon buttons render & clicking Refresh triggers fetch */
+    {
+        u32 bg_px = color_pack_xrgb(app_theme(app)->reply_bg);
+        i32 btn_y0 = (i32)app->tw.tab_bar_h + 4;
+        i32 ref_x0 = 52;
+        i32 drawn_px = 0;
+        for (i32 py = btn_y0; py < btn_y0 + 18; ++py) {
+            for (i32 px = ref_x0 + 2; px < ref_x0 + 24; ++px) {
+                if (fb[py * W + px] != bg_px) drawn_px++;
+            }
+        }
+        CHECK(drawn_px > 10);
+        /* Zero-deadspace right edge of Refresh (x = 77) still triggers Refresh! */
+        app_cur_tab(app)->fetch_state = TAB_FETCH_IDLE;
+        inp.mouse_x = 77;
+        inp.mouse_y = nav_y;
+        inp.btn_down[OS_MBTN_LEFT] = 1;
+        inp.btn_pressed[OS_MBTN_LEFT] = 1;
+        canvas_init(&canvas, fb, W, H);
+        app_update_and_render(app, &inp, &canvas, 1.12);
+        CHECK(app_cur_tab(app)->fetch_state == TAB_FETCH_LOADING);
+        /* x = 0 hits Back (no error, still valid tab) */
+        inp.mouse_x = 0;
+        inp.mouse_y = (i32)app->tw.tab_bar_h;
+        canvas_init(&canvas, fb, W, H);
+        app_update_and_render(app, &inp, &canvas, 1.13);
+        inp.btn_down[OS_MBTN_LEFT] = 0;
+        inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    }
 
     /* Right-click address bar -> Paste & Go (item 2) */
     cstr_copy_cstr(g_last_clip_text, (isize)sizeof(g_last_clip_text), "boards.4chan.org/tv/thread/777");
@@ -765,7 +785,7 @@ static void test_middle_click_autoscroll(void) {
     inp.win_h = H;
     inp.focused = 1;
     inp.mouse_in_window = 1;
-    i32 vp_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h + (i32)app->tw.tool_bar_h;
+    i32 vp_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h;
 
     /* 1. Middle-click on empty margin starts AUTOSCROLL_PRESSED; hold-drag scrolls and stops on release */
     inp.mouse_x = 4;
@@ -865,7 +885,7 @@ static void test_selection_context_menu(void) {
     inp.win_h = H;
     inp.focused = 1;
     inp.mouse_in_window = 1;
-    i32 content_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h + (i32)app->tw.tool_bar_h;
+    i32 content_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h;
 
     /* Initial layout frame, then activate selection covering "C++ & world" (chars 6..17) */
     canvas_init(&cv, fb, W, H);

@@ -278,7 +278,7 @@ static void chan_media_cache_prune_dir(const char *dir, u64 max_bytes, isize max
 }
 
 static b32 chan_media_read_disk_cache(const char *url, b32 is_thumb, u8 **out_bytes, isize *out_len) {
-    enum { kThumbMaxMb = 4, kMediaMaxMb = 48 };
+    enum { kThumbMaxMb = 4, kMediaMaxMb = 256 };
     char cpath[CHAN_CACHE_PATH_CAP];
     chan_media_cache_path(url, is_thumb, cpath, (isize)sizeof(cpath));
     isize max_sz = is_thumb ? MB(kThumbMaxMb) : MB(kMediaMaxMb);
@@ -312,7 +312,7 @@ static void chan_media_write_disk_cache(const char *url, b32 is_thumb, const u8 
 
 static b32 chan_media_download_to_cache(const char *url, b32 is_thumb, char *out_path, isize out_cap,
                                         u8 **out_bytes, isize *out_len) {
-    enum { kThumbMaxMb = 4, kMediaMaxMb = 48 };
+    enum { kThumbMaxMb = 4, kMediaMaxMb = 256 };
     chan_media_cache_path(url, is_thumb, out_path, out_cap);
     if (chan_media_read_disk_cache(url, is_thumb, out_bytes, out_len)) {
         return 1;

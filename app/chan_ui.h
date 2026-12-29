@@ -13,10 +13,11 @@
 
 /* ---- Constants ---- */
 
-static const char *const kQuickBoardsSFW[] = {
-    "g", "v", "vg", "a", "tv", "mu", "lit", "sci", "his", "fit", "diy", "ck", "p", "o", "wg", "k"
+#define CHAN_DEFAULT_QUICK_BOARDS "g v vg a tv mu lit sci his fit diy ck p o wg k pol b r9k"
+
+static const char *const kQuickBoardsNSFW[] = {
+    "pol", "b", "r9k", "gif", "h", "s", "hc", "hm", "e", "u", "d", "y", "t", "hr", "aco", "r", "s4s", "bant", "soc"
 };
-static const char *const kQuickBoardsNSFW[] = { "pol", "b", "r9k" };
 
 enum {
     MAX_TABS            = 16,
@@ -31,6 +32,7 @@ enum {
     MAX_PINNED_SPOILERS = 128,
     MAX_INLINE_ANCESTORS = 8,
     BOARD_CODE_CAP      = 16,
+    QUICK_BOARDS_CAP    = 256,
     EMBED_ITEM_ID_CAP   = 64,
     EMBED_ERR_CAP       = 96,
     TAB_ERR_CAP         = 128,
@@ -58,6 +60,14 @@ enum {
     FOCUS_FILTER,
     FOCUS_BOARD_SEARCH,
     FOCUS_UPDATER_URL,
+    FOCUS_QUICK_BOARDS,
+};
+
+typedef u8 SettingsSubMenu;
+enum {
+    SETTINGS_SUB_NONE  = 0,
+    SETTINGS_SUB_THEME = 1,
+    SETTINGS_SUB_SORT  = 2,
 };
 
 /* ---- Unified Video Playback & Interactive Thread State ---- */
@@ -242,6 +252,7 @@ typedef struct {
     TextBox      filter_box;
     b32          has_filter_saved_scroll;
     f32          filter_saved_scroll_y;
+    i32          find_match_idx;
 
     ThreadData    thread;
     b32           has_thread;
@@ -354,7 +365,8 @@ typedef struct {
     f32           scroll_speed;
     f32           os_scroll_mult;
     b32           show_video_type;
-    char               initial_board[BOARD_CODE_CAP];
+    char          initial_board[BOARD_CODE_CAP];
+    char          quick_boards[QUICK_BOARDS_CAP];
     OS_WindowPlacement saved_win;
 
     Arena         boards_arena;
@@ -383,12 +395,16 @@ typedef struct {
     TextBox       jump_box;
     TextBox       board_search_box;
     TextBox       updater_url_box;
+    TextBox       quick_boards_box;
     ScrollState   board_pop_scroll;
     char          update_url[URL_CAP];
     UpdaterInfo   updater;
-    ActivePopover popover;
-    FocusedInput  focus;
-    b32           dragging_scroll_slider;
+    ActivePopover   popover;
+    SettingsSubMenu settings_sub_open;
+    FocusedInput    focus;
+    b32             find_open;
+    f32             find_anim;
+    b32             dragging_scroll_slider;
     PreviewKind   preview_kind;
     ThemeId       preview_orig_theme;
     CatalogSort   preview_orig_sort;

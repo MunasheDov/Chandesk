@@ -21,6 +21,8 @@ enum {
     OS_CURLOPT_ACCEPT_ENCODING   = 10102,
     OS_CURLOPT_WRITEFUNCTION     = 20011,
     OS_CURLOPT_HEADERFUNCTION    = 20079,
+    OS_CURLOPT_LOW_SPEED_LIMIT   = 19,
+    OS_CURLOPT_LOW_SPEED_TIME    = 20,
     OS_CURLOPT_FOLLOWLOCATION    = 52,
     OS_CURLOPT_MAXREDIRS         = 68,
     OS_CURLOPT_NOBODY            = 44,
@@ -61,6 +63,8 @@ enum {
     OS_CURL_BATCH_BUFSIZE        = 65536L,
     OS_CURL_CONN_TIMEOUT_MS      = 8000L,
     OS_CURL_TOTAL_TIMEOUT_MS     = 25000L,
+    OS_CURL_LOW_SPEED_BPS        = 1024L,
+    OS_CURL_LOW_SPEED_SEC        = 25L,
     OS_CURL_PRECONN_TIMEOUT_MS   = 6000L,
     OS_CURL_PRECONN_TOTAL_MS     = 8000L,
     OS_CURL_MAX_TOTAL_CONNS      = 4L,
@@ -287,7 +291,12 @@ static void curl_apply_common_opts(void *eh, const char *url, long buf_sz, long 
         g_curl.easy_setopt(eh, OS_CURLOPT_BUFFERSIZE, buf_sz);
     }
     g_curl.easy_setopt(eh, OS_CURLOPT_CONNECTTIMEOUT_MS, conn_ms);
-    g_curl.easy_setopt(eh, OS_CURLOPT_TIMEOUT_MS, total_ms);
+    if (total_ms > 0) {
+        g_curl.easy_setopt(eh, OS_CURLOPT_TIMEOUT_MS, total_ms);
+    } else {
+        g_curl.easy_setopt(eh, OS_CURLOPT_LOW_SPEED_LIMIT, OS_CURL_LOW_SPEED_BPS);
+        g_curl.easy_setopt(eh, OS_CURLOPT_LOW_SPEED_TIME, OS_CURL_LOW_SPEED_SEC);
+    }
     if (g_curl.share) {
         g_curl.easy_setopt(eh, OS_CURLOPT_SHARE, g_curl.share);
     }
@@ -362,7 +371,8 @@ b32 os_http_get_sync(const char *url, const char *if_modified_since, isize max_b
         slist = g_curl.slist_append(slist, ims);
     }
 
-    curl_apply_common_opts(eh, url, OS_CURL_SYNC_BUFSIZE, OS_CURL_CONN_TIMEOUT_MS, OS_CURL_TOTAL_TIMEOUT_MS);
+    long total_ms = (max_bytes > MB(OS_CURL_MAX_BODY_MB)) ? 0L : OS_CURL_TOTAL_TIMEOUT_MS;
+    curl_apply_common_opts(eh, url, OS_CURL_SYNC_BUFSIZE, OS_CURL_CONN_TIMEOUT_MS, total_ms);
     g_curl.easy_setopt(eh, OS_CURLOPT_WRITEFUNCTION, curl_write_cb);
     g_curl.easy_setopt(eh, OS_CURLOPT_WRITEDATA, &buf);
     g_curl.easy_setopt(eh, OS_CURLOPT_HEADERFUNCTION, curl_header_cb);

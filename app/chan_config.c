@@ -27,6 +27,7 @@ enum {
     INI_WIN_MAX_POS   = 16384,
     INI_WIN_POS_BOTH  = 3,
     INI_SETTINGS_HDR_LEN = 11,
+    INI_QUICK_BOARDS_HDR_LEN = 13,
     INI_HIDDEN_HDR_LEN   = 10,
     INI_READ_HDR_LEN     = 8,
 };
@@ -125,6 +126,9 @@ static void ini_apply_setting_kv(AppState *app, Str key, Str val, i32 *out_activ
         if (str_is_board_code(val)) {
             cstr_copy(app->initial_board, (isize)sizeof(app->initial_board), val);
         }
+    } else if (str_eq_nocase(key, STR("quick_boards"))) {
+        cstr_copy(app->quick_boards, (isize)sizeof(app->quick_boards), str_trim(val));
+        textbox_set(&app->quick_boards_box, str_from_cstr(app->quick_boards));
     } else if (str_eq_nocase(key, STR("sfw_only")) && str_parse_i64(val, &iv)) {
         app->sfw_only = (iv != 0);
     } else if (str_eq_nocase(key, STR("zoom")) && str_parse_f32(val, &fv)) {
@@ -179,6 +183,8 @@ b32 app_load_config(AppState *app) {
     cstr_copy_cstr(app->update_url, (isize)sizeof(app->update_url), CHAN_DEFAULT_UPDATE_URL);
     app->next_tab_id     = 1;
     cstr_copy(app->initial_board, (isize)sizeof(app->initial_board), STR("g"));
+    cstr_copy_cstr(app->quick_boards, (isize)sizeof(app->quick_boards), CHAN_DEFAULT_QUICK_BOARDS);
+    textbox_set(&app->quick_boards_box, str_from_cstr(app->quick_boards));
 
     b32 restored_tabs = 0;
     i32 saved_active_tab = 0;
@@ -384,6 +390,9 @@ void app_save_config(const AppState *app) {
     ini_raw(&io, "[settings]\n", INI_SETTINGS_HDR_LEN);
     ini_fmt(&io, "theme=%s\n", app_theme(app)->key);
     ini_fmt(&io, "board=%s\n", board);
+    ini_raw(&io, "quick_boards=", INI_QUICK_BOARDS_HDR_LEN);
+    ini_sanitized_cstr(&io, app->quick_boards);
+    ini_raw(&io, "\n", 1);
     ini_fmt(&io, "sfw_only=%d\n", app->sfw_only ? 1 : 0);
     ini_fmt(&io, "zoom=%.2f\n", (f64)app->zoom);
     ini_fmt(&io, "volume=%.2f\n", (f64)app->volume);

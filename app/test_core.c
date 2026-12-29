@@ -407,16 +407,15 @@ static void test_sort_dropdown_and_hovercard(void) {
     inp.focused = 1;
     inp.mouse_in_window = 1;
 
-    /* Frame 1: ACTUALLY CLICK the Settings button on a single ButtonPress frame (no mouse move / no release!) */
+    /* Frame 1: ACTUALLY CLICK the far-right Settings gear button on a single ButtonPress frame */
     const ThemePalette *th = &kThemes[0];
     u32 border_px = 0xFF000000u | ((u32)th->bar_border.r << 16) | ((u32)th->bar_border.g << 8) | (u32)th->bar_border.b;
-    i32 theme_btn_x = W - 6 - 104;
-    i32 settings_btn_x = theme_btn_x - 46 - 82;
+    i32 nav_w = 26;
+    i32 settings_btn_x = W - 6 - nav_w;
     i32 top_h = (i32)app->tw.top_bar_h;
     i32 tabs_h = (i32)app->tw.tab_bar_h;
-    i32 tool_h = (i32)app->tw.tool_bar_h;
     i32 nav_bot = tabs_h + top_h;
-    inp.mouse_x = settings_btn_x + 20;
+    inp.mouse_x = settings_btn_x + 13;
     inp.mouse_y = tabs_h + 14;
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
@@ -424,12 +423,13 @@ static void test_sort_dropdown_and_hovercard(void) {
     b32 nr_settings = app_update_and_render(app, &inp, &canvas, 0.96);
     CHECK(app->popover == POP_SETTINGS);
     CHECK(nr_settings == 1);
-    i32 sp_x = i32_clamp(6, settings_btn_x + 78 - 270, i32_max(6, W - 270 - 6));
-    CHECK(fb[(nav_bot + 2) * W + sp_x + 10] == border_px);             /* top border of Settings popover */
-    CHECK(fb[(nav_bot + 2 + 230 - 1) * W + sp_x + 10] == border_px);   /* bottom border of Settings popover */
+    i32 sp_x = i32_clamp(6, settings_btn_x + nav_w - 270, i32_max(6, W - 270 - 6));
+    CHECK(fb[(nav_bot + 2) * W + sp_x + 10] == border_px);            /* top border of Settings popover */
+    CHECK(fb[(nav_bot + 2 + 416 - 1) * W + sp_x + 10] == border_px);  /* bottom border of Settings popover */
 
     /* Verify whole-UI scale at 150% zoom (chrome bars + Settings popover all scale proportionally!) */
     app->zoom = 1.5f;
+    app->popover = POP_SETTINGS;
     app->popover = POP_NONE;
     inp.btn_pressed[OS_MBTN_LEFT] = 0;
     inp.btn_down[OS_MBTN_LEFT] = 0;
@@ -437,21 +437,16 @@ static void test_sort_dropdown_and_hovercard(void) {
     app_update_and_render(app, &inp, &canvas, 0.97);
     i32 s_top = (i32)(app->tw.top_bar_h * 1.5f + 0.5f);
     i32 s_tabs = (i32)(app->tw.tab_bar_h * 1.5f + 0.5f);
-    i32 s_tool = (i32)(app->tw.tool_bar_h * 1.5f + 0.5f);
     i32 s_stat = (i32)(app->tw.status_bar_h * 1.5f + 0.5f);
     CHECK(fb[(s_tabs - 1) * W + W - 8] == border_px);               /* tab bar bottom border */
     CHECK(fb[(s_tabs + s_top - 1) * W + 10] == border_px);          /* nav bar bottom border */
-    CHECK(fb[(s_tabs + s_top + s_tool - 1) * W + 10] == border_px); /* toolbar bottom border */
     CHECK(fb[(H - s_stat) * W + 10] == border_px);                  /* status bar top border */
 
-    /* Click scaled Settings button at 1.5x and confirm scaled popover opens on frame 1! */
+    /* Click scaled Settings gear button at 1.5x and confirm scaled popover opens on frame 1! */
     i32 s_gap_l = (i32)(6.0f * 1.5f + 0.5f);
-    i32 s_gap_m = (i32)(4.0f * 1.5f + 0.5f);
-    i32 s_theme_x = W - s_gap_l - (i32)(104.0f * 1.5f + 0.5f);
-    i32 s_sfw_x = s_theme_x - ((i32)(42.0f * 1.5f + 0.5f) + s_gap_m);
-    i32 s_set_w = (i32)(78.0f * 1.5f + 0.5f);
-    i32 s_set_x = s_sfw_x - (s_set_w + s_gap_m);
-    inp.mouse_x = s_set_x + 20;
+    i32 s_set_w = (i32)(26.0f * 1.5f + 0.5f);
+    i32 s_set_x = W - s_gap_l - s_set_w;
+    inp.mouse_x = s_set_x + 16;
     inp.mouse_y = s_tabs + 24;
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
@@ -464,45 +459,8 @@ static void test_sort_dropdown_and_hovercard(void) {
 
     /* Restore 1.0x for subsequent checks */
     app->zoom = 1.0f;
-    app->popover = POP_SETTINGS;
-
-    /* Switch directly from POP_SETTINGS -> POP_THEME on a single ButtonPress frame and verify exact border! */
-    inp.mouse_x = theme_btn_x + 30;
-    inp.mouse_y = tabs_h + 14;
-    inp.btn_pressed[OS_MBTN_LEFT] = 1;
-    canvas_init(&canvas, fb, W, H);
-    b32 nr_theme = app_update_and_render(app, &inp, &canvas, 0.98);
-    CHECK(app->popover == POP_THEME);
-    CHECK(nr_theme == 1);
-    i32 tp_x = i32_clamp(6, theme_btn_x + 104 - 126, i32_max(6, W - 126 - 6));
-    i32 tp_h = THEME_COUNT * 28 + 8;
-    CHECK(fb[(nav_bot + 2) * W + tp_x + 10] == border_px);
-    CHECK(fb[(nav_bot + 2 + tp_h - 1) * W + tp_x + 10] == border_px);
-
-    /* Click Sort button directly from POP_THEME on a single ButtonPress frame (fixed x independent of board title!) */
-    i32 sort_x = 250 + 210 + os_text_width(OS_FONT_REGULAR, (i32)app->tw.font_ui_sm, STR("Sort:")) + 6;
-    CHECK(sort_x > 460);
-    inp.mouse_x = sort_x + 30;
-    inp.mouse_y = top_h + tabs_h + 14;
-    inp.btn_pressed[OS_MBTN_LEFT] = 1;
-    canvas_init(&canvas, fb, W, H);
-    b32 nr_sort_open = app_update_and_render(app, &inp, &canvas, 1.0);
-    CHECK(app->popover == POP_SORT);
-    CHECK(nr_sort_open == 1);
-    i32 sort_py = top_h + tabs_h + tool_h + 2;
-    i32 sort_ph = SORT_COUNT * 26 + 8;
-    CHECK(fb[sort_py * W + sort_x + 10] == border_px);
-    CHECK(fb[(sort_py + sort_ph - 1) * W + sort_x + 10] == border_px);
-
-    /* Now click item index 2 ("Reply count") at pop_rect.x + 110 (well past old hardcoded 320+150=470!) */
-    inp.mouse_x = sort_x + 110;
-    inp.mouse_y = sort_py + 4 + 2 * 26 + 10; /* item 2 = SORT_REPLIES */
-    inp.btn_pressed[OS_MBTN_LEFT] = 1;
-    canvas_init(&canvas, fb, W, H);
-    b32 nr_sort_pick = app_update_and_render(app, &inp, &canvas, 1.02);
-    CHECK(app->tabs[0].sort_mode == SORT_REPLIES);
-    CHECK(app->popover == POP_NONE);
-    CHECK(nr_sort_pick == 1);
+    app->popover = POP_NONE;
+    app->settings_sub_open = SETTINGS_SUB_NONE;
     inp.btn_down[OS_MBTN_LEFT] = 0;
 
     /* Verify hovercard renders cleanly with border intact for 1-backlink post, long-subject OP, and image post! */
@@ -652,7 +610,7 @@ static void test_media_context_menu_and_embeds(void) {
     inp.mouse_in_window = 1;
 
     /* Right-click on first catalog thumbnail (centered in card 0) */
-    i32 content_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h + (i32)app->tw.tool_bar_h;
+    i32 content_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h;
     inp.mouse_x = 110;
     inp.mouse_y = content_y + 70;
     inp.btn_down[OS_MBTN_RIGHT] = 1;
@@ -667,7 +625,7 @@ static void test_media_context_menu_and_embeds(void) {
     inp.btn_down[OS_MBTN_RIGHT] = 0;
     inp.btn_pressed[OS_MBTN_RIGHT] = 0;
     inp.mouse_x = app->ctx_menu.x + 30;
-    inp.mouse_y = app->ctx_menu.y + 4 + 3 * 26 + 10;
+    inp.mouse_y = app->ctx_menu.y + 4 + 3 * 21 + 10;
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&canvas, fb, W, H);
@@ -690,7 +648,7 @@ static void test_media_context_menu_and_embeds(void) {
     inp.btn_down[OS_MBTN_RIGHT] = 0;
     inp.btn_pressed[OS_MBTN_RIGHT] = 0;
     inp.mouse_x = app->ctx_menu.x + 30;
-    inp.mouse_y = app->ctx_menu.y + 4 + 2 * 26 + 10;
+    inp.mouse_y = app->ctx_menu.y + 4 + 2 * 21 + 10;
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&canvas, fb, W, H);
@@ -792,27 +750,36 @@ static void test_media_context_menu_and_embeds(void) {
     CHECK(app->hover_tooltip.active == 1);
     CHECK(str_eq(str_from_cstr(app->hover_tooltip.text), STR("15 minutes ago")));
 
-    /* 8. Live preview & zero deadspace on Theme dropdown (hover previews live, Escape reverts!) */
-    i32 theme_btn_x = W - 6 - 104;
+    /* 8. Live preview on Theme sub-menu inside Settings (hover previews live, Escape reverts!) */
+    i32 gear_x = W - 6 - 26;
     i32 nav_bot = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h;
-    inp.mouse_x = theme_btn_x + 20;
+    inp.mouse_x = gear_x + 13;
     inp.mouse_y = (i32)app->tw.tab_bar_h + 14;
     inp.btn_down[OS_MBTN_LEFT] = 1;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 1.55);
-    CHECK(app->popover == POP_THEME && app->theme_id == THEME_TOMORROW);
+    CHECK(app->popover == POP_SETTINGS && app->theme_id == THEME_TOMORROW);
 
-    /* Hover Yotsuba B (row 1) at exact top boundary y = nav_bot + 2 + 4 + 28 -> ZERO deadspace + live preview! */
+    i32 sp_x = i32_clamp(6, gear_x + 26 - 270, i32_max(6, W - 270 - 6));
+    i32 pop_y = nav_bot + 2;
+    i32 dd_x = sp_x + 270 - 12 - 136;
+    inp.mouse_x = dd_x + 20;
+    inp.mouse_y = pop_y + 8 + 20 + 10;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&canvas, fb, W, H);
+    app_update_and_render(app, &inp, &canvas, 1.58);
+    CHECK(app->settings_sub_open == SETTINGS_SUB_THEME);
+
+    i32 th_sub_x = dd_x;
+    i32 th_sub_y = pop_y + 8 + 20 + 22 + 2;
     inp.btn_down[OS_MBTN_LEFT] = 0;
     inp.btn_pressed[OS_MBTN_LEFT] = 0;
-    i32 tp_x = i32_clamp(6, theme_btn_x + 104 - 126, i32_max(6, W - 126 - 6));
-    inp.mouse_x = tp_x + 30;
-    inp.mouse_y = nav_bot + 2 + 4 + 28;
+    inp.mouse_x = th_sub_x + 20;
+    inp.mouse_y = th_sub_y + 4 + 23 + 5;
     canvas_init(&canvas, fb, W, H);
     b32 nr_prev = app_update_and_render(app, &inp, &canvas, 1.6);
-    CHECK(app->theme_id == THEME_YOTSUBA_B);
-    CHECK(nr_prev == 1);
+    CHECK(app->theme_id == THEME_YOTSUBA_B && nr_prev == 1);
 
     /* Press Escape -> reverts live preview back to THEME_TOMORROW! */
     OS_KeyEvent esc_ev = { OS_KEY_ESCAPE, 0 };
@@ -821,7 +788,8 @@ static void test_media_context_menu_and_embeds(void) {
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 1.65);
     inp.key_count = 0;
-    CHECK(app->popover == POP_NONE && app->theme_id == THEME_TOMORROW);
+    CHECK(app->settings_sub_open == SETTINGS_SUB_NONE && app->theme_id == THEME_TOMORROW);
+    app->popover = POP_NONE;
 
     /* 9. Ctrl+G opens Boards dropdown & Enter picks topmost matching board */
     app->boards_arena = arena_create(KB(4));
@@ -977,6 +945,7 @@ static i32 run_all_tests(void) {
     test_selection_clear_on_outside_click();
     test_large_image_bounds_and_fit();
     test_embed_evict_owner_layout_gen();
+    test_settings_quick_boards_and_find_overlay();
     os_scratch_release();
     test_log(0, "Core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

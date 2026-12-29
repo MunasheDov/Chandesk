@@ -14,6 +14,8 @@ enum {
     UI_FONT_PX_MAX       = 44,
     UI_BTN_DISABLED_A    = 110,
     UI_BTN_PAD_X_MIN     = 3,
+    UI_ICON_MIN_PX       = 8,
+    UI_ICON_PAD_PX       = 4,
     UI_LINK_HIT_PAD      = 2,
     UI_PLACEHOLDER_A     = 135,
     UI_CARET_MIN_H       = 4,
@@ -52,6 +54,9 @@ static const f32 UI_SLIDER_KNOB_H     = 12.0f;
 static const f32 UI_SCROLL_THUMB_BASE = 26.0f;
 static const f32 UI_SCROLL_INSET_BASE = 2.0f;
 static const f32 UI_MENU_TEXT_PAD     = 10.0f;
+static const f32 UI_ICON_RATIO        = 0.68f;
+static const f32 UI_SEG_ICON_RATIO    = 0.56f;
+static const f32 UI_ICON_ROUND        = 0.5f;
 
 static inline i32 ui_sc(f32 scale, f32 base, i32 min_px) {
     return i32_max(min_px, (i32)(base * scale + 0.5f));
@@ -421,6 +426,53 @@ static inline UiBtnResult ui_button(const UiFrame *ui, Rect r, Str label, i32 fo
     i32 ty = r.y + (r.h - fm.line_height) / 2;
     canvas_push_clip(ui->c, r);
     draw_text(ui->c, fst, font_px, tx, ty, label, fg);
+    canvas_pop_clip(ui->c);
+    return res;
+}
+
+static inline UiBtnResult ui_icon_button(const UiFrame *ui, Rect r, DrawIconId icon,
+                                         b32 enabled, b32 active, b32 accent, b32 flat) {
+    UiBtnResult res = ui_button(ui, r, STR_EMPTY, UI_FONT_PX_MIN, enabled, active, accent, flat);
+    const UiStyle *st = ui->style;
+    Color fg = (accent && active) ? st->accent_fg : st->text;
+    if (!enabled) fg.a = UI_BTN_DISABLED_A;
+    i32 min_d = i32_min(r.w, r.h);
+    i32 max_isz = i32_max(UI_ICON_MIN_PX, min_d - UI_ICON_PAD_PX);
+    i32 isz = i32_clamp(UI_ICON_MIN_PX, (i32)((f32)min_d * UI_ICON_RATIO + UI_ICON_ROUND), max_isz);
+    Rect ir = rect_make(r.x + (r.w - isz) / 2, r.y + (r.h - isz) / 2, isz, isz);
+    canvas_push_clip(ui->c, r);
+    draw_icon_aa(ui->c, ir, icon, fg);
+    canvas_pop_clip(ui->c);
+    return res;
+}
+
+static inline UiBtnResult ui_icon_seg_button(const UiFrame *ui, Rect r, DrawIconId icon,
+                                             b32 enabled, b32 active, b32 draw_left_sep, b32 draw_right_sep) {
+    UiBtnResult res = {0};
+    const UiStyle *st = ui->style;
+    b32 hot = ui->allow_input && enabled && rect_contains(r, ui->inp->mouse_x, ui->inp->mouse_y);
+    res.hovered = hot;
+    if (hot) {
+        if (ui->cursor) *ui->cursor = OS_CURSOR_HAND;
+        if (ui->inp->btn_pressed[OS_MBTN_LEFT])   res.clicked = 1;
+        if (ui->inp->btn_pressed[OS_MBTN_MIDDLE]) res.middle_clicked = 1;
+    }
+
+    Color fill = (active || hot) ? st->active_bg : st->panel_bg;
+    draw_rect_fill(ui->c, r, fill);
+    draw_rect_fill(ui->c, rect_make(r.x, r.y, r.w, 1), st->panel_border);
+    draw_rect_fill(ui->c, rect_make(r.x, r.y + r.h - 1, r.w, 1), st->panel_border);
+    if (draw_left_sep)  draw_rect_fill(ui->c, rect_make(r.x, r.y, 1, r.h), st->panel_border);
+    if (draw_right_sep) draw_rect_fill(ui->c, rect_make(r.x + r.w - 1, r.y, 1, r.h), st->panel_border);
+
+    Color fg = st->text;
+    if (!enabled) fg.a = UI_BTN_DISABLED_A;
+    i32 min_d = i32_min(r.w, r.h);
+    i32 max_isz = i32_max(UI_ICON_MIN_PX, min_d - UI_ICON_PAD_PX);
+    i32 isz = i32_clamp(UI_ICON_MIN_PX, (i32)((f32)min_d * UI_SEG_ICON_RATIO + UI_ICON_ROUND), max_isz);
+    Rect ir = rect_make(r.x + (r.w - isz) / 2, r.y + (r.h - isz) / 2, isz, isz);
+    canvas_push_clip(ui->c, r);
+    draw_icon_aa(ui->c, ir, icon, fg);
     canvas_pop_clip(ui->c);
     return res;
 }

@@ -82,7 +82,7 @@ static void test_cross_thread_links_and_hovercard(void) {
     inp.win_h = H;
     inp.focused = 1;
     inp.mouse_in_window = 1;
-    i32 content_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h + (i32)app->tw.tool_bar_h;
+    i32 content_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h;
 
     /* Initial layout pass */
     canvas_init(&cv, fb, W, H);
@@ -305,6 +305,121 @@ static void test_embed_evict_owner_layout_gen(void) {
     CHECK(tab0->fetch_state == TAB_FETCH_LOADING && tab0->pending_req_id > 0);
     CHECK(!tab_needs_bg_hydrate(tab0));
 
+    app_shutdown(app);
+    os_mem_free(app);
+}
+
+static void test_settings_quick_boards_and_find_overlay(void) {
+    /* 1. Custom quick_boards config.ini roundtrip & FOCUS_QUICK_BOARDS sync */
+    g_mock_config_len = 0;
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    cstr_copy_cstr(app->quick_boards, (isize)sizeof(app->quick_boards), "g v a");
+    app_save_config(app);
+    app_shutdown(app);
+    os_mem_free(app);
+
+    app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    CHECK(str_eq(str_from_cstr(app->quick_boards), STR("g v a")));
+    CHECK(str_eq(textbox_str(&app->quick_boards_box), STR("g v a")));
+
+    /* 2. Animated Ctrl+F Find Overlay */
+    const i32 W = 900, H = 500;
+    u32 *fb = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    SwCanvas cv = {0};
+    OS_Input inp = {0};
+    inp.win_w = W;
+    inp.win_h = H;
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+
+    CHECK(app->find_open == 0 && app->find_anim == 0.0f);
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_F, OS_MOD_CTRL };
+    inp.key_count = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.0);
+    inp.key_count = 0;
+    CHECK(app->find_open == 1 && app->focus == FOCUS_FILTER);
+
+    for (i32 i = 1; i <= 10; ++i) {
+        canvas_init(&cv, fb, W, H);
+        app_update_and_render(app, &inp, &cv, 1.0 + (f64)i * 0.03);
+    }
+    CHECK(app->find_anim > 0.5f);
+
+    /* Click outside with empty query -> closes find_open & animates find_anim back toward 0.0f */
+    inp.mouse_x = 100;
+    inp.mouse_y = 300;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.5);
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    CHECK(app->find_open == 0);
+    f32 anim_before = app->find_anim;
+    for (i32 i = 1; i <= 15; ++i) {
+        canvas_init(&cv, fb, W, H);
+        app_update_and_render(app, &inp, &cv, 1.5 + (f64)i * 0.03);
+    }
+    CHECK(app->find_anim < anim_before && app->find_anim == 0.0f);
+
+    /* 3. Settings popover: Theme & Sort dropdown sub-menus (live preview + Escape revert + commit) */
+    i32 gear_x = W - 6 - 26;
+    i32 nav_bot = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h;
+    inp.mouse_x = gear_x + 13;
+    inp.mouse_y = (i32)app->tw.tab_bar_h + 14;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.0);
+    CHECK(app->popover == POP_SETTINGS);
+
+    i32 sp_x = i32_clamp(6, gear_x + 26 - 270, i32_max(6, W - 270 - 6));
+    i32 pop_y = nav_bot + 2;
+    i32 dd_x = sp_x + 270 - 12 - 136;
+
+    /* Open Theme dropdown -> hover row 1 (Yotsuba B) -> Escape reverts */
+    inp.mouse_x = dd_x + 20;
+    inp.mouse_y = pop_y + 8 + 20 + 10;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    CHECK(app_update_and_render(app, &inp, &cv, 2.05) == 1 && app->settings_sub_open == SETTINGS_SUB_THEME);
+    i32 th_sub_x = dd_x;
+    i32 th_sub_y = pop_y + 8 + 20 + 22 + 2;
+    inp.btn_down[OS_MBTN_LEFT] = 0;
+    inp.btn_pressed[OS_MBTN_LEFT] = 0;
+    inp.mouse_x = th_sub_x + 20;
+    inp.mouse_y = th_sub_y + 4 + 23 + 5;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.1);
+    CHECK(app->theme_id == THEME_YOTSUBA_B);
+    inp.keys[0] = (OS_KeyEvent){ OS_KEY_ESCAPE, 0 };
+    inp.key_count = 1;
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 2.15);
+    inp.key_count = 0;
+    CHECK(app->settings_sub_open == SETTINGS_SUB_NONE && app->theme_id == THEME_TOMORROW);
+
+    /* Open Catalog Sort dropdown -> pick item 2 (SORT_REPLIES) */
+    i32 sort_btn_y = pop_y + 8 + 20 + 26 + 26 + 7 + 20 + 21 + 23 + 17 + 26;
+    inp.mouse_x = dd_x + 20;
+    inp.mouse_y = sort_btn_y + 10;
+    inp.btn_down[OS_MBTN_LEFT] = 1;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    CHECK(app_update_and_render(app, &inp, &cv, 2.2) == 1 && app->settings_sub_open == SETTINGS_SUB_SORT);
+    i32 sort_sub_x = dd_x + 136 - 150;
+    i32 sort_sub_y = sort_btn_y + 22 + 2;
+    inp.mouse_x = sort_sub_x + 30;
+    inp.mouse_y = sort_sub_y + 4 + 2 * 21 + 8;
+    inp.btn_pressed[OS_MBTN_LEFT] = 1;
+    canvas_init(&cv, fb, W, H);
+    CHECK(app_update_and_render(app, &inp, &cv, 2.25) == 1 && app->tabs[0].sort_mode == SORT_REPLIES);
+    CHECK(app->settings_sub_open == SETTINGS_SUB_NONE);
+
+    os_mem_free(fb);
     app_shutdown(app);
     os_mem_free(app);
 }

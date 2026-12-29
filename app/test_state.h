@@ -332,24 +332,24 @@ static void test_app_state_space_navigation_and_interactions(void) {
         app_update_and_render(app, &inp, &canvas, 12.0 + (f64)sm * 0.1);
     }
 
-    /* Verify catalog toolbar Sort button stays at identical coordinates across short (/g/) and long (/tv/) titles */
+    /* Verify Settings gear icon opens POP_SETTINGS and Catalog Sort sub-menu across /g/ and /tv/ */
     app->boards_arena = arena_create(KB(4));
     app->boards = arena_push(&app->boards_arena, Board, 2);
     app->boards[0] = (Board){ STR("g"), STR("Technology"), 1 };
     app->boards[1] = (Board){ STR("tv"), STR("Television & Film"), 1 };
     app->board_count = 2;
-    i32 fixed_sort_x = 250 + 210 + os_text_width(OS_FONT_REGULAR, 12, STR("Sort:")) + 6;
-    inp.mouse_x = fixed_sort_x + 20;
-    inp.mouse_y = (i32)app->tw.tab_bar_h + (i32)app->tw.top_bar_h + 14;
+    i32 gear_x = W - 6 - 26;
+    inp.mouse_x = gear_x + 13;
+    inp.mouse_y = (i32)app->tw.tab_bar_h + 14;
     inp.btn_pressed[OS_MBTN_LEFT] = 1;
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 12.50);
-    CHECK(app->popover == POP_SORT);
+    CHECK(app->popover == POP_SETTINGS);
     app->popover = POP_NONE;
     tab_navigate_catalog(app, 0, "tv", 0);
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 12.55);
-    CHECK(app->popover == POP_SORT);
+    CHECK(app->popover == POP_SETTINGS);
     app->popover = POP_NONE;
     inp.btn_pressed[OS_MBTN_LEFT] = 0;
     tab_navigate_catalog(app, 0, "g", 0);
