@@ -250,3 +250,21 @@ static void test_selection_clear_on_outside_click(void) {
     app_shutdown(app);
     os_mem_free(app);
 }
+
+static void test_large_image_bounds_and_fit(void) {
+    /* 6780x7049 (47.8 MP) and 10000x10000 (100 MP) are valid; decompression bombs are rejected */
+    CHECK(base_img_dims_valid(6780, 7049));
+    CHECK(base_img_dims_valid(10000, 10000));
+    CHECK(!base_img_dims_valid(0, 100));
+    CHECK(!base_img_dims_valid(16384, 16384));
+    CHECK(base_img_src_dims_valid(1200, 20000));
+    CHECK(!base_img_src_dims_valid(40000, 40000));
+
+    i32 fw = 0, fh = 0;
+    base_img_fit_size(6780, 7049, 1000, 1000, &fw, &fh);
+    CHECK(fw == 962 && fh == 1000);
+    base_img_fit_size(6780, 7049, 0, 0, &fw, &fh);
+    CHECK(fw == 6780 && fh == 7049);
+    base_img_fit_size(400, 300, 1000, 1000, &fw, &fh);
+    CHECK(fw == 400 && fh == 300);
+}

@@ -607,10 +607,17 @@ b32 os_http_get_sync(const char *url, const char *if_modified_since, isize max_b
         isize len = 0;
         isize cap = 0;
         b32 oom = 0;
+        b32 read_err = 0;
+        DWORD read_err_code = 0;
         isize limit = max_bytes > 0 ? max_bytes : MB(WINHTTP_MAX_BODY_DEF_MB);
         for (;;) {
             DWORD avail = 0;
-            if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) break;
+            if (!WinHttpQueryDataAvailable(req, &avail)) {
+                read_err = 1;
+                read_err_code = GetLastError();
+                break;
+            }
+            if (avail == 0) break;
             if (len >= limit || (isize)avail > limit - len) {
                 oom = 1;
                 break;
@@ -629,12 +636,20 @@ b32 os_http_get_sync(const char *url, const char *if_modified_since, isize max_b
                 cap = ncap;
             }
             DWORD got = 0;
-            if (!WinHttpReadData(req, buf + len, avail, &got) || got == 0) break;
+            if (!WinHttpReadData(req, buf + len, avail, &got)) {
+                read_err = 1;
+                read_err_code = GetLastError();
+                break;
+            }
+            if (got == 0) break;
             len += (isize)got;
         }
         if (oom) {
             os_mem_free(buf);
             if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Response exceeded size limit");
+        } else if (read_err) {
+            os_mem_free(buf);
+            if (out_err) cstr_fmt(out_err, ERR_CAP, "HTTP read error (%u)", (u32)read_err_code);
         } else {
             if (buf) buf[len] = 0;
             *out_body = buf;

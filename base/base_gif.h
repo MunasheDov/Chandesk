@@ -16,8 +16,10 @@
 #endif
 
 enum {
-    IMG_MAX_DIM          = 8192,
-    IMG_MAX_PIXELS       = 32 * 1024 * 1024,
+    IMG_MAX_DIM          = 16384,
+    IMG_MAX_PIXELS       = 128 * 1024 * 1024,
+    IMG_MAX_SRC_DIM      = 32768,
+    IMG_MAX_SRC_PIXELS   = 256 * 1024 * 1024,
     GIF_MAX_DIM          = 4096,
     GIF_MAX_PIXELS       = 8 * 1024 * 1024,
     GIF_MAX_FRAMES       = 180,
@@ -89,6 +91,23 @@ enum {
 static inline b32 base_img_dims_valid(i32 w, i32 h) {
     return w > 0 && h > 0 && w <= IMG_MAX_DIM && h <= IMG_MAX_DIM &&
            (u64)w * (u64)h <= (u64)IMG_MAX_PIXELS;
+}
+
+static inline b32 base_img_src_dims_valid(i32 w, i32 h) {
+    return w > 0 && h > 0 && w <= IMG_MAX_SRC_DIM && h <= IMG_MAX_SRC_DIM &&
+           (u64)w * (u64)h <= (u64)IMG_MAX_SRC_PIXELS;
+}
+
+static inline void base_img_fit_size(i32 sw, i32 sh, i32 max_w, i32 max_h, i32 *out_w, i32 *out_h) {
+    i32 nw = sw;
+    i32 nh = sh;
+    if (max_w > 0 && max_h > 0 && (sw > max_w || sh > max_h)) {
+        f32 sc = f32_min((f32)max_w / (f32)sw, (f32)max_h / (f32)sh);
+        nw = i32_max(1, (i32)((f32)sw * sc + 0.5f));
+        nh = i32_max(1, (i32)((f32)sh * sc + 0.5f));
+    }
+    if (out_w) *out_w = nw;
+    if (out_h) *out_h = nh;
 }
 
 static inline BASE_GIF_HOT void base_downscale_frame_box(const u32 *src_f, i32 sw, i32 sh,
@@ -521,10 +540,10 @@ static inline b32 base_decode_gif(const u8 *data, isize len, i32 max_w, i32 max_
 
 static inline void base_downscale_image_if_needed(OS_DecodedImage *img, i32 max_w, i32 max_h) {
     if (!img || !img->pixels || img->frame_count <= 0 || !base_img_dims_valid(img->w, img->h)) return;
-    if (max_w <= 0 || max_h <= 0 || (img->w <= max_w && img->h <= max_h)) return;
-    f32 sc = f32_min((f32)max_w / (f32)img->w, (f32)max_h / (f32)img->h);
-    i32 nw = i32_max(1, (i32)((f32)img->w * sc + 0.5f));
-    i32 nh = i32_max(1, (i32)((f32)img->h * sc + 0.5f));
+    i32 nw = 0;
+    i32 nh = 0;
+    base_img_fit_size(img->w, img->h, max_w, max_h, &nw, &nh);
+    if (nw == img->w && nh == img->h) return;
     u64 bytes = (u64)img->frame_count * (u64)nw * (u64)nh * (u64)GIF_PIXEL_BYTES;
     if (bytes == 0 || bytes > (u64)MB(GIF_DOWNSCALE_MAX_MB)) return;
     u32 *dst = (u32 *)os_mem_alloc((usize)bytes);

@@ -78,7 +78,7 @@ static b32 decode_jpeg_turbo(const u8 *data, isize len, i32 max_w, i32 max_h, OS
     int src_w = 0, src_h = 0, subsamp = 0, colorspace = 0;
     u32 *pixels = 0;
     if (g_tj.decompress_header3(tj, data, (unsigned long)len, &src_w, &src_h, &subsamp, &colorspace) != 0) goto fail;
-    if (!base_img_dims_valid((i32)src_w, (i32)src_h)) goto fail;
+    if (!base_img_src_dims_valid((i32)src_w, (i32)src_h)) goto fail;
     i32 dst_w = (i32)src_w;
     i32 dst_h = (i32)src_h;
     if (max_w > 0 && max_h > 0) {
@@ -90,6 +90,7 @@ static b32 decode_jpeg_turbo(const u8 *data, isize len, i32 max_w, i32 max_h, OS
             dst_h = nh;
         }
     }
+    if (!base_img_dims_valid(dst_w, dst_h)) goto fail;
 
     pixels = (u32 *)os_mem_alloc((usize)dst_w * (usize)dst_h * sizeof(u32));
     if (!pixels) goto fail;
@@ -163,7 +164,7 @@ static b32 decode_jpeg_libjpeg(const u8 *data, isize len, i32 max_w, i32 max_h, 
     g_jpeg.create_decompress(&cinfo, JPEG_LIB_VERSION, sizeof(cinfo));
     g_jpeg.mem_src(&cinfo, data, (unsigned long)len);
     if (g_jpeg.read_header(&cinfo, TRUE) != JPEG_HEADER_OK) goto fail;
-    if (!base_img_dims_valid((i32)cinfo.image_width, (i32)cinfo.image_height)) goto fail;
+    if (!base_img_src_dims_valid((i32)cinfo.image_width, (i32)cinfo.image_height)) goto fail;
 
     if (max_w > 0 && max_h > 0) {
         unsigned int num = MEDIA_MAX_JPEG_DENOM;

@@ -419,8 +419,16 @@ static void chan_exec_image_job(const ChanWorkerJob *job) {
             ok = os_decode_image(bytes, blen, job->max_w, job->max_h, &dec);
             PROF_END();
             os_mem_free(bytes);
-            chan_finish_image_decode(job->id, 1, ok, dec);
-            return;
+            if (ok) {
+                chan_finish_image_decode(job->id, 1, ok, dec);
+                return;
+            }
+            /* Evict corrupt/truncated disk thumbnail and fall through to CDN re-fetch */
+            char bad_path[CHAN_CACHE_PATH_CAP];
+            chan_media_cache_path(job->url, 1, bad_path, (isize)sizeof(bad_path));
+            os_fs_remove(bad_path);
+            bytes = 0;
+            blen = 0;
         }
         os_mutex_lock(g_pool_mu);
         if (g_cdn_count < CHAN_JOB_QUEUE_CAP) {
@@ -441,7 +449,20 @@ static void chan_exec_image_job(const ChanWorkerJob *job) {
     }
 
     char cpath[CHAN_CACHE_PATH_CAP];
-    if (chan_media_download_to_cache(job->url, 0, cpath, (isize)sizeof(cpath), &bytes, &blen)) {
+    chan_media_cache_path(job->url, 0, cpath, (isize)sizeof(cpath));
+    if (chan_media_read_disk_cache(job->url, 0, &bytes, &blen)) {
+        PROF_BEGIN("img_decode");
+        ok = os_decode_image(bytes, blen, job->max_w, job->max_h, &dec);
+        PROF_END();
+        os_mem_free(bytes);
+        bytes = 0;
+        blen = 0;
+        if (!ok) {
+            /* Evict stale/truncated cached file so a single fresh download can heal it */
+            os_fs_remove(cpath);
+        }
+    }
+    if (!ok && chan_media_download_to_cache(job->url, 0, cpath, (isize)sizeof(cpath), &bytes, &blen)) {
         PROF_BEGIN("img_decode");
         ok = os_decode_image(bytes, blen, job->max_w, job->max_h, &dec);
         PROF_END();
