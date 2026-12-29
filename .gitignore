@@ -9,7 +9,3 @@ nob.old
 *.d
 *.spall
 *.tmp
-
-# Python caches in legacy_py/
-legacy_py/**/__pycache__/
-*.pyc
