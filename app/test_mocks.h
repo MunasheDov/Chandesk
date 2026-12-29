@@ -267,23 +267,56 @@ b32 chan_http_poll_result(ChanHttpResult *out) {
     return 1;
 }
 void chan_http_result_free(ChanHttpResult *res) { (void)res; }
+static ChanImageView g_mock_img_override = {0};
+static b32           g_mock_img_override_non_thumb = 0;
+
 ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 max_h,
                                  b32 is_thumb, f64 now_sec, b32 *out_needs_redraw) {
     (void)key_hash;
     (void)url;
     (void)max_w;
     (void)max_h;
-    (void)is_thumb;
     (void)now_sec;
     (void)out_needs_redraw;
+    if (g_mock_img_override_non_thumb && !is_thumb) return g_mock_img_override;
     return (ChanImageView){0};
 }
 void chan_image_bump_view_gen(void) {}
 static i32 g_mock_prefetch_thread_imgs_calls = 0;
+static i32 g_mock_prefetch_thread_thumbs_calls = 0;
+static i32 g_mock_prefetch_batch_calls = 0;
+static i32 g_mock_prefetch_batch_items = 0;
+static u64 g_mock_prefetch_first_hash = 0;
+static u64 g_mock_prefetch_last_hash = 0;
+static ChanThumbUrgency g_mock_prefetch_last_urg = CHAN_THUMB_URG_BG;
+static void mock_reset_prefetch_counters(void) {
+    g_mock_prefetch_thread_thumbs_calls = 0;
+    g_mock_prefetch_batch_calls = 0;
+    g_mock_prefetch_batch_items = 0;
+    g_mock_prefetch_first_hash = 0;
+    g_mock_prefetch_last_hash = 0;
+    g_mock_prefetch_last_urg = CHAN_THUMB_URG_BG;
+}
+void chan_image_prefetch_batch(const ChanThumbPrefetchItem *items, i32 count, ChanThumbUrgency urgency) {
+    g_mock_prefetch_batch_calls++;
+    g_mock_prefetch_batch_items += count;
+    g_mock_prefetch_last_urg = urgency;
+    if (items && count > 0) {
+        if (g_mock_prefetch_first_hash == 0) g_mock_prefetch_first_hash = items[0].key_hash;
+        g_mock_prefetch_last_hash = items[count - 1].key_hash;
+    }
+}
 void chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max_count) {
     (void)cat;
     (void)thumb_max;
     (void)max_count;
+}
+void chan_prefetch_thread_thumbs(const ThreadData *td, i32 op_thumb_max, i32 reply_thumb_max, i32 max_count) {
+    (void)td;
+    (void)op_thumb_max;
+    (void)reply_thumb_max;
+    (void)max_count;
+    g_mock_prefetch_thread_thumbs_calls++;
 }
 void chan_prefetch_thread_images(const ThreadData *td, i32 max_w, i32 max_h, i32 max_count) {
     (void)td;
@@ -349,6 +382,8 @@ static u32 g_mock_vid_open_count = 0;
 static u32 g_mock_vid_close_count = 0;
 static b32 g_mock_vid_last_muted = 0;
 static f64 g_mock_vid_dur_sec = 0.0;
+static OS_VideoFrame g_mock_vid_frame_override = {0};
+static b32           g_mock_vid_frame_use_override = 0;
 b32 os_font_prewarm_step(OS_FontStyle st, i32 px, i32 max_glyphs) {
     (void)st;
     (void)px;
@@ -363,6 +398,10 @@ OS_VideoHandle os_video_open(const char *url, f32 vol, b32 loop) {
 }
 OS_VideoFrame os_video_poll(OS_VideoHandle h, b32 *out_new) {
     (void)h;
+    if (g_mock_vid_frame_use_override) {
+        if (out_new) *out_new = 1;
+        return g_mock_vid_frame_override;
+    }
     (void)out_new;
     return (OS_VideoFrame){ .dur_sec = g_mock_vid_dur_sec, .playing = 1 };
 }

@@ -269,6 +269,7 @@ void draw_autoscroll_anchor(ChanUi *ui, Rect viewport) {
     i32 y0 = i32_max(c->clip.y, oy);
     i32 x1 = i32_min(c->clip.x + c->clip.w, ox + sz);
     i32 y1 = i32_min(c->clip.y + c->clip.h, oy + sz);
+    if (x0 < x1 && y0 < y1) canvas_note_dirty_y(c, y0);
     for (i32 y = y0; y < y1; ++y) {
         const u32 *srow = g_as_sprite.pixels + (usize)(y - oy) * (usize)sz;
         u32 *drow = c->pixels + (usize)y * (usize)c->w;

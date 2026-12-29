@@ -206,6 +206,7 @@ static inline void draw_icon_aa(SwCanvas *c, Rect r, DrawIconId icon, Color col)
     i32 x1 = i32_min(c->clip.x + c->clip.w, r.x + rw);
     i32 y1 = i32_min(c->clip.y + c->clip.h, r.y + rh);
     if (x0 >= x1 || y0 >= y1) return;
+    canvas_note_dirty_y(c, y0);
     UI_VERIFY_STAMP_R(c, rect_make(x0, y0, x1 - x0, y1 - y0));
 
     f32 inv_hs = 1.0f / half_s;

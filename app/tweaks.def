@@ -63,7 +63,7 @@ f64  auto_refresh_sec      30.0     5.0   600.0
 f64  cache_prune_delay_sec  5.0     1.0   120.0
 f64  mem_trim_delay_sec     8.0     1.0   300.0
 f64  idle_media_evict_sec   8.0     1.0   600.0
-f64  idle_thumb_evict_sec  45.0     5.0  3600.0
+f64  idle_thumb_evict_sec 180.0     5.0  3600.0
 f64  unused_cat_evict_sec  90.0    10.0  3600.0
 f64  pref_thread_ttl_sec   20.0     2.0   300.0
 f64  seek_grace_sec         0.35    0.05    2.0
@@ -75,4 +75,4 @@ f64  rss_poll_sec           2.00    0.50   30.0
 # Default Window Size & Prefetch Counts
 i32  default_win_w       1360     640    3840
 i32  default_win_h        860     480    2160
-i32  catalog_prefetch_n    28       8      96
+i32  catalog_prefetch_n   160       8     256

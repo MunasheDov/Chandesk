@@ -977,6 +977,8 @@ static i32 run_all_tests(void) {
     test_hovercard_mouse_tracking_and_offsets();
     test_rect_cut_primitives();
     test_main_bar_home_sort_and_classic_view();
+    test_aggressive_thumb_prefetch();
+    test_chrome_dirty_overlap_cleanup();
     test_syntax_lang_detection_and_tokens();
     test_syntax_power_of_ten_adversarial();
     test_codeblock_parse_render_select_copy();

@@ -828,6 +828,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         scroll_blit_record_chrome(app, c, inp, ca.content_y, chrome_sig);
         PROF_END();
     }
+    canvas_reset_dirty_y(c);
 
     i32 scroll_bar_w = ui_sc(ui.f.scale, app->tw.sbar_w, POP_SBAR_MIN_W);
     Rect content_area = rect_make(0, ca.content_y, c->w, ca.content_h);
@@ -939,6 +940,9 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         if (app->hover_media.active) draw_hover_media_overlay(app, c, now_sec, &needs_redraw);
         if (app->hover_yt.active) draw_hover_yt_overlay(app, c, viewport, now_sec, &needs_redraw);
         draw_hover_tooltip(&ui);
+    }
+    if (c->dirty_min_y < ca.content_y) {
+        scroll_blit_invalidate_chrome_buf(app, c);
     }
 
     os_set_cursor(cursor);

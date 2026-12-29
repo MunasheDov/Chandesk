@@ -67,7 +67,8 @@ enum {
     OS_CURL_LOW_SPEED_SEC        = 25L,
     OS_CURL_PRECONN_TIMEOUT_MS   = 6000L,
     OS_CURL_PRECONN_TOTAL_MS     = 8000L,
-    OS_CURL_MAX_TOTAL_CONNS      = 4L,
+    OS_CURL_MAX_HOST_CONNS       = 2L,
+    OS_CURL_MAX_TOTAL_CONNS      = 8L,
     OS_CURL_POLL_MS              = 50,
 };
 
@@ -432,7 +433,7 @@ static void *curl_get_h2_multi(void) {
         void *m = g_curl.multi_init();
         if (m) {
             g_curl.multi_setopt(m, OS_CURLMOPT_PIPELINING, (long)OS_CURLPIPE_MULTIPLEX);
-            g_curl.multi_setopt(m, OS_CURLMOPT_MAX_HOST_CONNECTIONS, 1L);
+            g_curl.multi_setopt(m, OS_CURLMOPT_MAX_HOST_CONNECTIONS, OS_CURL_MAX_HOST_CONNS);
             g_curl.multi_setopt(m, OS_CURLMOPT_MAX_TOTAL_CONNECTIONS, OS_CURL_MAX_TOTAL_CONNS);
             g_h2_multi = m;
         }
@@ -482,7 +483,7 @@ void os_http_preconnect(const char *origin_url) {
 }
 
 enum {
-    OS_HTTP_BATCH_MAX_INFLIGHT = 24,
+    OS_HTTP_BATCH_MAX_INFLIGHT = 48,
 };
 
 typedef struct {

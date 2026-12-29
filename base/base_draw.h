@@ -132,6 +132,7 @@ typedef struct {
     Rect  clip_stack[CLIP_STACK_MAX];
     i32            clip_depth;
     Rect           clip;
+    i32            dirty_min_y;
     ImgScaleCache *img_cache;
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
     UiVerify      *verify;
@@ -144,10 +145,19 @@ static inline void canvas_init(SwCanvas *c, u32 *pixels, i32 w, i32 h) {
     c->h = i32_max(0, h);
     c->clip_depth = 0;
     c->clip = rect_make(0, 0, c->w, c->h);
+    c->dirty_min_y = c->h;
     c->img_cache = 0;
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
     c->verify = 0;
 #endif
+}
+
+static inline void canvas_reset_dirty_y(SwCanvas *c) {
+    if (c) c->dirty_min_y = c->h;
+}
+
+static inline void canvas_note_dirty_y(SwCanvas *c, i32 y0) {
+    if (y0 < c->dirty_min_y) c->dirty_min_y = y0;
 }
 
 static inline void canvas_push_clip(SwCanvas *c, Rect r) {
@@ -204,6 +214,7 @@ static inline BASE_DRAW_HOT void fill_u32_span(u32 *dst, usize count, u32 val) {
 
 static inline BASE_DRAW_HOT void canvas_clear(SwCanvas *c, Color col) {
     if (!c->pixels || c->w <= 0 || c->h <= 0) return;
+    canvas_note_dirty_y(c, 0);
     UI_VERIFY_STAMP_R(c, rect_make(0, 0, c->w, c->h));
     fill_u32_span(c->pixels, (usize)c->w * (usize)c->h, color_pack_xrgb(col));
 }
@@ -212,6 +223,7 @@ static inline BASE_DRAW_HOT void draw_rect_fill(SwCanvas *c, Rect r, Color col) 
     if (!c->pixels || col.a == 0 || r.w <= 0 || r.h <= 0) return;
     Rect cr = rect_intersect(r, c->clip);
     if (cr.w <= 0 || cr.h <= 0) return;
+    canvas_note_dirty_y(c, cr.y);
     UI_VERIFY_STAMP_R(c, cr);
     i32 x0 = cr.x;
     i32 w  = cr.w;
@@ -253,6 +265,7 @@ static inline BASE_DRAW_HOT void draw_image_scaled(SwCanvas *c, const u32 *src, 
     if (!c->pixels || !src || sw <= 0 || sh <= 0 || dst.w <= 0 || dst.h <= 0) return;
     Rect cr = rect_intersect(dst, c->clip);
     if (cr.w <= 0 || cr.h <= 0) return;
+    canvas_note_dirty_y(c, cr.y);
     UI_VERIFY_STAMP_R(c, cr);
 
     i32 cw = cr.w;
@@ -577,6 +590,10 @@ static inline BASE_DRAW_HOT i32 draw_text_deco_bg(SwCanvas *c, OS_FontStyle styl
             i32 gx = px_x + g.left;
             i32 gy = base_y - g.top;
             if (gx + g.w + 1 > c->clip.x && gx < c->clip.x + c->clip.w) {
+                i32 gy0 = i32_max(c->clip.y, gy);
+                if (gy0 < i32_min(c->clip.y + c->clip.h, gy + g.h)) {
+                    canvas_note_dirty_y(c, gy0);
+                }
                 if (g.format == OS_GLYPH_SUBPX_RGB || g.format == OS_GLYPH_SUBPX_BGR) {
                     text_blit_glyph_subpx_cached(c->pixels, c->w, c->clip, &g, gx, gy, lcd_shift, col, clut, str_bg, str_lut);
                 } else {
@@ -693,6 +710,7 @@ static inline void draw_circle_aa_impl(SwCanvas *c, f32 cx, f32 cy, f32 radius,
     i32 x1 = i32_min(c->clip.x + c->clip.w, (i32)f32_floor(cx + pad) + 1);
     i32 y1 = i32_min(c->clip.y + c->clip.h, (i32)f32_floor(cy + pad) + 1);
     if (x0 >= x1 || y0 >= y1) return;
+    canvas_note_dirty_y(c, y0);
     UI_VERIFY_STAMP_R(c, rect_make(x0, y0, x1 - x0, y1 - y0));
 
     f32 inner_r = f32_max(0.0f, radius - border_w);
@@ -757,6 +775,7 @@ static inline void draw_tri_aa_impl(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1,
     i32 bx1 = i32_min(c->clip.x + c->clip.w, (i32)f32_floor(max_x) + 1);
     i32 by1 = i32_min(c->clip.y + c->clip.h, (i32)f32_floor(max_y) + 1);
     if (bx0 >= bx1 || by0 >= by1) return;
+    canvas_note_dirty_y(c, by0);
     UI_VERIFY_STAMP_R(c, rect_make(bx0, by0, bx1 - bx0, by1 - by0));
 
     for (i32 y = by0; y < by1; ++y) {
@@ -791,6 +810,7 @@ static inline void draw_line_aa(SwCanvas *c, f32 x0, f32 y0, f32 x1, f32 y1, f32
     i32 bx1 = i32_min(c->clip.x + c->clip.w, (i32)f32_floor(f32_max(x0, x1) + pad) + 1);
     i32 by1 = i32_min(c->clip.y + c->clip.h, (i32)f32_floor(f32_max(y0, y1) + pad) + 1);
     if (bx0 >= bx1 || by0 >= by1) return;
+    canvas_note_dirty_y(c, by0);
     UI_VERIFY_STAMP_R(c, rect_make(bx0, by0, bx1 - bx0, by1 - by0));
 
     f32 bax = x1 - x0;

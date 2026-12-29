@@ -32,7 +32,7 @@ enum {
     RAM_TM_MAX_TILES       = 512,
     RAM_TM_WORK_CAP        = 512,
     RAM_TM_GHOST_CAP       = 128,
-    RAM_TM_IMG_CAP         = 256,
+    RAM_TM_IMG_CAP         = 512,
     RAM_TM_FONT_CAP        = 64,
     RAM_TM_CRUMB_CAP       = 12,
     RAM_TM_HIST_CAP        = 32,
@@ -366,12 +366,16 @@ static inline const char *ram_font_style_name(OS_FontStyle s) {
 }
 
 static inline void ram_tm_build_images(RamTreemapState *st, const AppState *app, i32 root, u64 *tracked) {
-    ChanImgRamItem imgs[RAM_TM_IMG_CAP];
+    ArenaTemp scratch = scratch_begin(0, 0);
+    ChanImgRamItem *imgs = arena_push_raw(scratch.arena, ChanImgRamItem, RAM_TM_IMG_CAP);
     u64 retired_bytes = 0;
     isize img_n = chan_image_ram_snapshot(imgs, RAM_TM_IMG_CAP, &retired_bytes);
     isize copy_n = isize_min(img_n, (isize)RAM_TM_IMG_CAP);
     usize scaled_bytes = app->img_scale_cache.used_bytes;
-    if (copy_n <= 0 && retired_bytes == 0 && scaled_bytes == 0) return;
+    if (copy_n <= 0 && retired_bytes == 0 && scaled_bytes == 0) {
+        scratch_end(scratch);
+        return;
+    }
 
     i32 g_img = ram_tm_add_node(st, root, "cat:images", RAM_CAT_IMAGES, 1, 0, 0, 0, "Image Cache", 0);
     i32 g_thumbs = IDX_NONE;
@@ -427,6 +431,7 @@ static inline void ram_tm_build_images(RamTreemapState *st, const AppState *app,
             *tracked += retired_bytes;
         }
     }
+    scratch_end(scratch);
 }
 
 static inline void ram_tm_build_tabs(RamTreemapState *st, const AppState *app, i32 root, u64 *tracked) {

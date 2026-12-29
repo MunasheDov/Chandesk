@@ -122,7 +122,7 @@ static const ChanTweaksMeta kChanTweaksMeta[55] = {
     { "cache_prune_delay_sec", TWEAK_F64, (f64)5.0, (f64)1.0, (f64)120.0 },
     { "mem_trim_delay_sec", TWEAK_F64, (f64)8.0, (f64)1.0, (f64)300.0 },
     { "idle_media_evict_sec", TWEAK_F64, (f64)8.0, (f64)1.0, (f64)600.0 },
-    { "idle_thumb_evict_sec", TWEAK_F64, (f64)45.0, (f64)5.0, (f64)3600.0 },
+    { "idle_thumb_evict_sec", TWEAK_F64, (f64)180.0, (f64)5.0, (f64)3600.0 },
     { "unused_cat_evict_sec", TWEAK_F64, (f64)90.0, (f64)10.0, (f64)3600.0 },
     { "pref_thread_ttl_sec", TWEAK_F64, (f64)20.0, (f64)2.0, (f64)300.0 },
     { "seek_grace_sec", TWEAK_F64, (f64)0.35, (f64)0.05, (f64)2.0 },
@@ -132,7 +132,7 @@ static const ChanTweaksMeta kChanTweaksMeta[55] = {
     { "rss_poll_sec", TWEAK_F64, (f64)2.00, (f64)0.50, (f64)30.0 },
     { "default_win_w", TWEAK_I32, (f64)1360, (f64)640, (f64)3840 },
     { "default_win_h", TWEAK_I32, (f64)860, (f64)480, (f64)2160 },
-    { "catalog_prefetch_n", TWEAK_I32, (f64)28, (f64)8, (f64)96 },
+    { "catalog_prefetch_n", TWEAK_I32, (f64)160, (f64)8, (f64)256 },
 };
 
 static inline ChanTweaks chan_tweaks_defaults(void) {
@@ -181,7 +181,7 @@ static inline ChanTweaks chan_tweaks_defaults(void) {
         .cache_prune_delay_sec = 5.0,
         .mem_trim_delay_sec = 8.0,
         .idle_media_evict_sec = 8.0,
-        .idle_thumb_evict_sec = 45.0,
+        .idle_thumb_evict_sec = 180.0,
         .unused_cat_evict_sec = 90.0,
         .pref_thread_ttl_sec = 20.0,
         .seek_grace_sec = 0.35,
@@ -191,7 +191,7 @@ static inline ChanTweaks chan_tweaks_defaults(void) {
         .rss_poll_sec = 2.00,
         .default_win_w = 1360,
         .default_win_h = 860,
-        .catalog_prefetch_n = 28,
+        .catalog_prefetch_n = 160,
     };
     return tw;
 }
@@ -470,7 +470,7 @@ static inline b32 chan_tweaks_apply_kv(ChanTweaks *tw, Str key, Str val) {
     }
     if (str_eq(key, STR("catalog_prefetch_n"))) {
         i64 v = 0;
-        if (str_parse_i64(val, &v)) { tw->catalog_prefetch_n = i32_clamp(8, (i32)v, 96); return 1; }
+        if (str_parse_i64(val, &v)) { tw->catalog_prefetch_n = i32_clamp(8, (i32)v, 256); return 1; }
         return 0;
     }
     return 0;

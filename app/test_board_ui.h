@@ -6,6 +6,9 @@
  * Included by app/test_core.c. Pure C11, zero libc, zero OS headers.
  */
 
+#include "base/base_prof.h"
+#include "app/chan_scroll_blit.h"
+
 static void test_rect_cut_primitives(void) {
     Rect r = rect_make(10, 20, 100, 80);
 
@@ -270,4 +273,324 @@ static void test_main_bar_home_sort_and_classic_view(void) {
     app_shutdown(app);
     os_mem_free(app);
     os_mem_free(fb);
+}
+
+static void test_aggressive_thumb_prefetch(void) {
+    g_mock_config_len = 0;
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    CHECK(app->tw.catalog_prefetch_n == 160);
+    CHECK(app->tw.idle_thumb_evict_sec >= 180.0);
+
+    /* Build a 60-thread catalog with media on every OP and on every last_reply */
+    CatalogData *cat = app_alloc_catalog_slot(app, "g");
+    cat->arena = arena_create(KB(512));
+    cat->threads = arena_push(&cat->arena, Post, 60);
+    cat->thread_count = 60;
+    cat->fetched_at = 1.0;
+    for (i32 i = 0; i < 60; ++i) {
+        Post *p = &cat->threads[i];
+        p->no = 1000 + i;
+        p->resto = 0;
+        p->board = STR("g");
+        p->tim = 9000000 + i;
+        p->has_tim = 1;
+        p->ext = STR(".jpg");
+        p->w = 800;
+        p->h = 600;
+        p->tn_w = 200;
+        p->tn_h = 150;
+        p->thumb_url = str_fmt(&cat->arena, "https://i.4cdn.org/g/%llds.jpg", (i64)p->tim);
+        p->thumb_hash = hash64_str(p->thumb_url);
+        p->media_url = str_fmt(&cat->arena, "https://i.4cdn.org/g/%lld.jpg", (i64)p->tim);
+        p->media_hash = hash64_str(p->media_url);
+        p->sub = str_fmt(&cat->arena, "Thread %d", i);
+        p->teaser = STR("body");
+        p->search_blob = p->sub;
+        p->last_replies = arena_push(&cat->arena, Post, 1);
+        p->last_reply_count = 1;
+        Post *rp = &p->last_replies[0];
+        rp->no = 2000 + i;
+        rp->resto = p->no;
+        rp->board = STR("g");
+        rp->tim = 9500000 + i;
+        rp->has_tim = 1;
+        rp->ext = STR(".jpg");
+        rp->w = 640;
+        rp->h = 480;
+        rp->tn_w = 125;
+        rp->tn_h = 94;
+        rp->thumb_url = str_fmt(&cat->arena, "https://i.4cdn.org/g/%llds.jpg", (i64)rp->tim);
+        rp->thumb_hash = hash64_str(rp->thumb_url);
+    }
+
+    i32 W = 1280;
+    i32 H = 720;
+    u32 *fb = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    SwCanvas cv = {0};
+    OS_Input inp = {0};
+    inp.win_w = W;
+    inp.win_h = H;
+    inp.focused = 1;
+    BrowserTab *tab = app_cur_tab(app);
+
+    /* 1. Catalog grid lookahead prefetches far beyond the old 2 rows */
+    app->board_view_mode = BOARD_DISP_CATALOG;
+    mock_reset_prefetch_counters();
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.0);
+    CHECK(g_mock_prefetch_batch_calls >= 1);
+    CHECK(g_mock_prefetch_batch_items >= 28);
+    CHECK(g_mock_prefetch_last_urg == CHAN_THUMB_URG_NEAR);
+    CHECK(app->scroll_blit.had_pending_media == 1);
+
+    /* Upward scroll prioritizes rows above viewport first */
+    tab->scroll.cur_y = 1200.0f;
+    tab->scroll.target_y = 800.0f;
+    mock_reset_prefetch_counters();
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.05);
+    CHECK(g_mock_prefetch_batch_calls >= 1 && g_mock_prefetch_batch_items > 0);
+    CHECK(g_mock_prefetch_first_hash != 0);
+
+    /* 2. Classic board view prefetches both OP and last_reply thumbnails ahead */
+    app->board_view_mode = BOARD_DISP_CLASSIC;
+    tab->scroll.cur_y = 0.0f;
+    tab->scroll.target_y = 0.0f;
+    mock_reset_prefetch_counters();
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.1);
+    CHECK(g_mock_prefetch_batch_calls >= 1);
+    CHECK(g_mock_prefetch_batch_items >= 6);
+    CHECK(g_mock_prefetch_last_urg == CHAN_THUMB_URG_NEAR);
+
+    /* 3. Thread view prefetches off-screen post thumbnails ahead and behind */
+    tab_navigate_thread(app, app->active_tab, "g", 5555, STR("T"), 0);
+    tab = app_cur_tab(app);
+    tab->thread.arena = arena_create(KB(256));
+    tab->thread.op_no = 5555;
+    cstr_copy_cstr(tab->thread.board, (isize)sizeof(tab->thread.board), "g");
+    tab->thread.posts = arena_push(&tab->thread.arena, Post, 40);
+    tab->thread.post_count = 40;
+    for (i32 i = 0; i < 40; ++i) {
+        Post *p = &tab->thread.posts[i];
+        p->no = 5555 + i;
+        p->resto = (i == 0) ? 0 : 5555;
+        p->board = STR("g");
+        p->tim = 8800000 + i;
+        p->has_tim = 1;
+        p->ext = STR(".jpg");
+        p->w = 800;
+        p->h = 600;
+        p->tn_w = 125;
+        p->tn_h = 94;
+        p->thumb_url = str_fmt(&tab->thread.arena, "https://i.4cdn.org/g/%llds.jpg", (i64)p->tim);
+        p->thumb_hash = hash64_str(p->thumb_url);
+        p->com_plain = STR("Post text");
+    }
+    tab->has_thread = 1;
+    tab->layout_gen++;
+    mock_reset_prefetch_counters();
+    canvas_init(&cv, fb, W, H);
+    app_update_and_render(app, &inp, &cv, 1.2);
+    CHECK(g_mock_prefetch_batch_calls >= 1);
+    CHECK(g_mock_prefetch_batch_items >= 8);
+    CHECK(g_mock_prefetch_last_urg == CHAN_THUMB_URG_NEAR);
+
+    app_shutdown(app);
+    os_mem_free(app);
+    os_mem_free(fb);
+}
+
+static b32 test_pixels_eq(const u32 *a, const u32 *b, usize count) {
+    for (usize i = 0; i < count; ++i) {
+        if (a[i] != b[i]) return 0;
+    }
+    return 1;
+}
+
+static void test_chrome_dirty_overlap_cleanup(void) {
+    g_mock_now_sec = 50.0;
+    g_mock_config_len = 0;
+    g_mock_dpi_scale = 1.0f;
+    g_mock_custom_chrome = 1;
+    g_mock_maximized = 0;
+    g_mock_fullscreen = 0;
+
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    app->board_view_mode = BOARD_DISP_CATALOG;
+
+    /* 2 catalog threads: [0] tall image (.jpg), [1] tall video (.webm) */
+    CatalogData *cat = app_alloc_catalog_slot(app, "g");
+    cat->arena = arena_create(KB(64));
+    cat->threads = arena_push(&cat->arena, Post, 2);
+    cat->thread_count = 2;
+    cat->fetched_at = 50.0;
+    for (i32 i = 0; i < 2; ++i) {
+        Post *p = &cat->threads[i];
+        p->no = 7000 + i;
+        p->board = STR("g");
+        p->tim = 7700000 + i;
+        p->has_tim = 1;
+        p->ext = (i == 0) ? STR(".jpg") : STR(".webm");
+        p->w = 600;
+        p->h = 900;
+        p->tn_w = 180;
+        p->tn_h = 140;
+        p->thumb_url = str_fmt(&cat->arena, "https://i.4cdn.org/g/%llds.jpg", (i64)p->tim);
+        p->thumb_hash = hash64_str(p->thumb_url);
+        p->media_url = str_fmt(&cat->arena, "https://i.4cdn.org/g/%lld%.*s",
+                               (i64)p->tim, (i32)p->ext.len, p->ext.cdata);
+        p->media_hash = hash64_str(p->media_url);
+        p->sub = (i == 0) ? STR("Image thread") : STR("Video thread");
+        p->teaser = STR("hover chrome cleanup test");
+        p->search_blob = p->sub;
+    }
+
+    i32 W = 1024;
+    i32 H = 640;
+    u32 *fb0 = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    u32 *fb1 = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    u32 *clean_chrome = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    i32 media_w = 400;
+    i32 media_h = 600;
+    u32 *media_px = (u32 *)os_mem_calloc((usize)media_w * (usize)media_h, sizeof(u32));
+    for (i32 i = 0; i < media_w * media_h; ++i) media_px[i] = 0xFFFF00FFu;
+
+    i32 chrome_h = ui_sc(app->zoom, app->tw.tab_bar_h, 17) + ui_sc(app->zoom, app->tw.top_bar_h, 18);
+    usize chrome_px_cnt = (usize)W * (usize)chrome_h;
+    CHECK(chrome_h > 30 && chrome_h < H);
+
+    OS_Input inp = {0};
+    inp.win_w = W;
+    inp.win_h = H;
+    inp.focused = 1;
+    inp.visible = 1;
+    inp.mouse_in_window = 1;
+    inp.mouse_x = W - 20;
+    inp.mouse_y = H - 80;
+
+    /* Warm both double-buffered slots so chrome_valid == 1 on fb0 and fb1 */
+    SwCanvas cv = {0};
+    canvas_init(&cv, fb0, W, H);
+    app_update_and_render(app, &inp, &cv, 50.0);
+    canvas_init(&cv, fb1, W, H);
+    app_update_and_render(app, &inp, &cv, 50.02);
+    mem_copy(clean_chrome, fb0, chrome_px_cnt * sizeof(u32));
+    CHECK(test_pixels_eq(fb0, fb1, chrome_px_cnt));
+    CHECK(app->scroll_blit.slots[0].chrome_valid == 1);
+    CHECK(app->scroll_blit.slots[1].chrome_valid == 1);
+
+    /* Compute thumbnail hit coordinates for card 0 (image) and card 1 (video) */
+    i32 margin_x  = i32_max(8, (i32)(app->tw.catalog_margin_x * app->zoom));
+    i32 col_gap   = i32_max(8, (i32)(app->tw.catalog_col_gap * app->zoom));
+    i32 card_w    = i32_max(105, (i32)(app->tw.catalog_card_w * app->zoom));
+    i32 sbar_w    = ui_sc(app->zoom, app->tw.sbar_w, 8);
+    i32 vp_w      = W - sbar_w;
+    i32 avail_w   = i32_max(card_w, vp_w - margin_x * 2);
+    i32 cols      = i32_max(1, (avail_w + col_gap) / (card_w + col_gap));
+    i32 grid_w    = cols * card_w + (cols - 1) * col_gap;
+    i32 grid_x0   = margin_x + i32_max(0, (avail_w - grid_w) / 2);
+    i32 card0_x   = grid_x0 + card_w / 2;
+    i32 card1_x   = grid_x0 + (card_w + col_gap) + card_w / 2;
+    i32 thumb_y   = chrome_h + margin_x + 40;
+
+    /* 1. Hover image overlaps top chrome (full height preserved), then cleans up immediately */
+    g_mock_img_override = (ChanImageView){ .pixels = media_px, .w = media_w, .h = media_h, .ready = 1, .failed = 0 };
+    g_mock_img_override_non_thumb = 1;
+    inp.mouse_x = card0_x;
+    inp.mouse_y = thumb_y;
+    canvas_init(&cv, fb0, W, H);
+    app_update_and_render(app, &inp, &cv, 50.04);
+    CHECK(app->hover_media.active == 1 && !app->hover_media.is_video);
+    /* Verify hover image actually overlapped top chrome (full vertical space kept) */
+    CHECK(!test_pixels_eq(fb0, clean_chrome, chrome_px_cnt));
+    CHECK(app->scroll_blit.slots[0].chrome_valid == 0);
+
+    /* Shrink hover image below chrome while still hovering: exposed top chrome must clean up */
+    g_mock_img_override.h = 40;
+    canvas_init(&cv, fb0, W, H);
+    app_update_and_render(app, &inp, &cv, 50.05);
+    CHECK(app->hover_media.active == 1 && !app->hover_media.is_video);
+    CHECK(test_pixels_eq(fb0, clean_chrome, chrome_px_cnt));
+    CHECK(app->scroll_blit.slots[0].chrome_valid == 1);
+
+    /* Restore tall image overlapping chrome, then move mouse off thumbnail (staying in viewport) */
+    g_mock_img_override.h = media_h;
+    canvas_init(&cv, fb0, W, H);
+    app_update_and_render(app, &inp, &cv, 50.055);
+    CHECK(!test_pixels_eq(fb0, clean_chrome, chrome_px_cnt));
+    CHECK(app->scroll_blit.slots[0].chrome_valid == 0);
+
+    inp.mouse_x = W - 20;
+    inp.mouse_y = H - 80;
+    canvas_init(&cv, fb0, W, H);
+    app_update_and_render(app, &inp, &cv, 50.06);
+    CHECK(app->hover_media.active == 0);
+    CHECK(test_pixels_eq(fb0, clean_chrome, chrome_px_cnt));
+    CHECK(app->scroll_blit.slots[0].chrome_valid == 1);
+    g_mock_img_override_non_thumb = 0;
+
+    /* 2. Hover video overlaps top chrome across BOTH double-buffered slots (fb0 & fb1) */
+    g_mock_vid_frame_override = (OS_VideoFrame){ .pixels = media_px, .w = media_w, .h = media_h, .ready = 1, .playing = 1 };
+    g_mock_vid_frame_use_override = 1;
+    inp.mouse_x = card1_x;
+    inp.mouse_y = thumb_y;
+    canvas_init(&cv, fb0, W, H);
+    app_update_and_render(app, &inp, &cv, 50.08);
+    CHECK(app->hover_media.active == 1 && app->hover_media.is_video);
+    CHECK(!test_pixels_eq(fb0, clean_chrome, chrome_px_cnt));
+    CHECK(app->scroll_blit.slots[0].chrome_valid == 0);
+
+    canvas_init(&cv, fb1, W, H);
+    app_update_and_render(app, &inp, &cv, 50.10);
+    CHECK(app->hover_media.active == 1 && app->hover_media.is_video);
+    CHECK(!test_pixels_eq(fb1, clean_chrome, chrome_px_cnt));
+    CHECK(app->scroll_blit.slots[1].chrome_valid == 0);
+
+    /* Leave thumbnail (still in viewport): BOTH fb0 and fb1 must clean up their chrome */
+    inp.mouse_x = W - 20;
+    inp.mouse_y = H - 80;
+    canvas_init(&cv, fb0, W, H);
+    app_update_and_render(app, &inp, &cv, 50.12);
+    CHECK(app->hover_media.active == 0);
+    CHECK(test_pixels_eq(fb0, clean_chrome, chrome_px_cnt));
+    CHECK(app->scroll_blit.slots[0].chrome_valid == 1);
+
+    canvas_init(&cv, fb1, W, H);
+    app_update_and_render(app, &inp, &cv, 50.14);
+    CHECK(test_pixels_eq(fb1, clean_chrome, chrome_px_cnt));
+    CHECK(app->scroll_blit.slots[1].chrome_valid == 1);
+
+    /* 3. Verify chrome skip fast-path still works once clean */
+    {
+        u64 sig = 0;
+        const BrowserTab *ctab = app_cur_tab(app);
+        canvas_init(&cv, fb0, W, H);
+        CHECK(scroll_blit_can_skip_chrome(app, &cv, ctab, tab_cur_entry_c(ctab), &inp, chrome_h, &sig) == 1);
+    }
+
+    /* 4. Find bar erases 1px border at viewport.y - 1; closing it cleanly restores top chrome */
+    app->find_open = 1;
+    app->find_anim = 1.0f;
+    canvas_init(&cv, fb0, W, H);
+    app_update_and_render(app, &inp, &cv, 50.16);
+    CHECK(!test_pixels_eq(fb0, clean_chrome, chrome_px_cnt));
+    CHECK(app->scroll_blit.slots[0].chrome_valid == 0);
+
+    app->find_open = 0;
+    app->find_anim = 0.0f;
+    canvas_init(&cv, fb0, W, H);
+    app_update_and_render(app, &inp, &cv, 50.18);
+    CHECK(test_pixels_eq(fb0, clean_chrome, chrome_px_cnt));
+    CHECK(app->scroll_blit.slots[0].chrome_valid == 1);
+
+    g_mock_vid_frame_use_override = 0;
+    app_shutdown(app);
+    os_mem_free(app);
+    os_mem_free(fb0);
+    os_mem_free(fb1);
+    os_mem_free(clean_chrome);
+    os_mem_free(media_px);
 }

@@ -496,6 +496,10 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
                         cstr_copy(e->title, (isize)sizeof(e->title), tab->thread.posts[0].sub);
                         if (tab_idx == app->active_tab) app_sync_window_title(app);
                     }
+                    chan_prefetch_thread_thumbs(&tab->thread,
+                                                i32_max(NAV_THUMB_MIN_PX, (i32)(app->tw.post_op_thumb_max * app->zoom)),
+                                                i32_max(NAV_THUMB_MIN_PX, (i32)(app->tw.post_thumb_max * app->zoom)),
+                                                CHAN_THREAD_THUMB_PREFETCH_N);
                     app_set_status(app, "Loaded /%s/ #%lld (%lld posts, prefetched)",
                                    e->board, e->thread_no, (i64)tab->thread.post_count);
                     return;

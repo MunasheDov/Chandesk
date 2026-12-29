@@ -176,10 +176,21 @@ ChanImageView chan_image_request(u64 kh, const char *u, i32 mw, i32 mh, b32 is_t
     vui_init_synthetic_thumb();
     return (ChanImageView){ .pixels = g_vui_thumb_px, .w = 160, .h = 120, .ready = 1 };
 }
+void chan_image_prefetch_batch(const ChanThumbPrefetchItem *items, i32 count, ChanThumbUrgency urg) {
+    (void)items;
+    (void)count;
+    (void)urg;
+}
 void chan_image_bump_view_gen(void) {}
 void chan_prefetch_catalog_thumbs(const CatalogData *c, i32 tm, i32 mc) {
     (void)c;
     (void)tm;
+    (void)mc;
+}
+void chan_prefetch_thread_thumbs(const ThreadData *td, i32 om, i32 rm, i32 mc) {
+    (void)td;
+    (void)om;
+    (void)rm;
     (void)mc;
 }
 void chan_prefetch_thread_images(const ThreadData *td, i32 mw, i32 mh, i32 mc) {

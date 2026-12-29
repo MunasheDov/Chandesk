@@ -247,6 +247,23 @@ static inline ScrollBlitSlot *scroll_blit_find_slot(AppState *app, const u32 *pi
     return 0;
 }
 
+static inline ScrollBlitSlot *scroll_blit_get_or_alloc_slot(AppState *app, u32 *pixels) {
+    ScrollBlitSlot *slot = scroll_blit_find_slot(app, pixels);
+    if (!slot) {
+        slot = &app->scroll_blit.slots[app->scroll_blit.next_slot];
+        app->scroll_blit.next_slot = (app->scroll_blit.next_slot + 1) % SBLIT_SLOTS;
+        mem_zero(slot, sizeof(*slot));
+        slot->pixels = pixels;
+    }
+    return slot;
+}
+
+static inline void scroll_blit_invalidate_chrome_buf(AppState *app, const SwCanvas *c) {
+    if (!app || !c || !c->pixels) return;
+    ScrollBlitSlot *slot = scroll_blit_find_slot(app, c->pixels);
+    if (slot) slot->chrome_valid = 0;
+}
+
 static inline BASE_DRAW_HOT void scroll_blit_shift_rows(u32 *dst_base, const u32 *src_base,
                                                         usize stride, Rect content_r, i32 dy) {
     usize row_px = (usize)content_r.w;
@@ -366,12 +383,7 @@ static inline void scroll_blit_record_span(AppState *app, const SwCanvas *c, con
                                            i32 paint_x0, i32 paint_x1) {
     if (!app || !c || !c->pixels) return;
     app->scroll_blit.prev_cursor = cur_cursor;
-    ScrollBlitSlot *slot = scroll_blit_find_slot(app, c->pixels);
-    if (!slot) {
-        slot = &app->scroll_blit.slots[app->scroll_blit.next_slot];
-        app->scroll_blit.next_slot = (app->scroll_blit.next_slot + 1) % SBLIT_SLOTS;
-    }
-    slot->pixels = c->pixels;
+    ScrollBlitSlot *slot = scroll_blit_get_or_alloc_slot(app, c->pixels);
     slot->fb_w = c->w;
     slot->fb_h = c->h;
     slot->content_rect = content_r;
@@ -475,12 +487,7 @@ static inline b32 scroll_blit_can_skip_chrome(AppState *app, const SwCanvas *c, 
 static inline void scroll_blit_record_chrome(AppState *app, const SwCanvas *c, const OS_Input *inp,
                                              i32 chrome_h, u64 sig) {
     if (!app || !c || !c->pixels) return;
-    ScrollBlitSlot *slot = scroll_blit_find_slot(app, c->pixels);
-    if (!slot) {
-        slot = &app->scroll_blit.slots[app->scroll_blit.next_slot];
-        app->scroll_blit.next_slot = (app->scroll_blit.next_slot + 1) % SBLIT_SLOTS;
-        slot->pixels = c->pixels;
-    }
+    ScrollBlitSlot *slot = scroll_blit_get_or_alloc_slot(app, c->pixels);
     slot->chrome_sig = sig;
     slot->chrome_valid = 1;
     slot->chrome_had_hover = (inp && inp->mouse_y < chrome_h) ? 1 : 0;

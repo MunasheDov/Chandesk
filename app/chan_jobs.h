@@ -12,15 +12,21 @@ enum {
     CHAN_RETIRED_BATCH_CAP   = 32,
     CHAN_SAVE_NAME_CAP       = 160,
     CHAN_BYTES_PER_PIXEL     = 4,
-    CHAN_DEFAULT_THUMB_MAX   = 148,
-    CHAN_DEFAULT_PREFETCH_N  = 28,
-    CHAN_GIF_MIN_DELAY_MS    = 20,
-    CHAN_GIF_DEF_DELAY_MS    = 80,
-    CHAN_JOB_PRI_HIGH        = 0,
-    CHAN_JOB_PRI_MED         = 1,
-    CHAN_JOB_PRI_THUMB       = 2,
-    CHAN_JOB_PRI_LOW         = 3,
-    CHAN_JOB_PRI_SENTINEL    = 99,
+    CHAN_DEFAULT_THUMB_MAX       = 148,
+    CHAN_DEFAULT_OP_THUMB_MAX    = 250,
+    CHAN_DEFAULT_REPLY_THUMB_MAX = 125,
+    CHAN_DEFAULT_PREFETCH_N      = 160,
+    CHAN_THREAD_THUMB_PREFETCH_N = 160,
+    CHAN_HOVER_THUMB_PREFETCH_N  = 32,
+    CHAN_GIF_MIN_DELAY_MS        = 20,
+    CHAN_GIF_DEF_DELAY_MS        = 80,
+    CHAN_JOB_PRI_HIGH            = 0,
+    CHAN_JOB_PRI_THUMB_VIS       = 1,
+    CHAN_JOB_PRI_MED             = 2,
+    CHAN_JOB_PRI_THUMB_NEAR      = 3,
+    CHAN_JOB_PRI_THUMB_BG        = 4,
+    CHAN_JOB_PRI_LOW             = 5,
+    CHAN_JOB_PRI_SENTINEL        = 99,
     CHAN_WORKER_NAME_CAP     = 24,
     CHAN_IMG_RETRY_SEC       = 3,
     CHAN_CACHE_BOARD_CAP     = 24,
@@ -132,10 +138,26 @@ u64           chan_http_fetch_async(ChanHttpKind kind, const char *url, const ch
 b32           chan_http_poll_result(ChanHttpResult *out);
 void          chan_http_result_free(ChanHttpResult *res);
 
+typedef u8 ChanThumbUrgency;
+enum {
+    CHAN_THUMB_URG_VIS  = 0,
+    CHAN_THUMB_URG_NEAR = 1,
+    CHAN_THUMB_URG_BG   = 2,
+};
+
+typedef struct {
+    u64         key_hash;
+    const char *url;
+    i32         max_w;
+    i32         max_h;
+} ChanThumbPrefetchItem;
+
 ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 max_h,
                                  b32 is_thumb, f64 now_sec, b32 *out_needs_redraw);
+void          chan_image_prefetch_batch(const ChanThumbPrefetchItem *items, i32 count, ChanThumbUrgency urgency);
 void          chan_image_bump_view_gen(void);
 void          chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max_count);
+void          chan_prefetch_thread_thumbs(const ThreadData *td, i32 op_thumb_max, i32 reply_thumb_max, i32 max_count);
 void          chan_prefetch_thread_images(const ThreadData *td, i32 max_w, i32 max_h, i32 max_count);
 void          chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_idle_sec);
 typedef struct {

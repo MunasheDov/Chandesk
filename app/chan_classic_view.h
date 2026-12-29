@@ -160,13 +160,12 @@ static inline void draw_classic_board_view(ChanUi *ui, BrowserTab *tab, const Hi
         app->hover_tooltip.active = 0;
         hover_media_stop(app);
     }
-    app->scroll_blit.had_pending_media = 0;
-
     i32 view_top = (i32)(tab->scroll.cur_y + 0.5f);
     i32 view_bot = view_top + viewport.h;
     Rect dirty_strip = {0};
     b32 blit_ok = scroll_blit_try_shift(app, c, tab, cur_entry, inp, viewport, view_top,
                                         th->page_bg, &dirty_strip);
+    if (!blit_ok) app->scroll_blit.had_pending_media = 0;
     ui->has_dirty_strip = blit_ok;
     ui->dirty_strip = dirty_strip;
     chan_surface_begin(c, CHAN_WT_VIEWPORT, STR("classic"), viewport, UI_WF_NONE);
@@ -191,12 +190,16 @@ static inline void draw_classic_board_view(ChanUi *ui, BrowserTab *tab, const Hi
     i64 open_th_no = 0;
     Str open_th_title = STR_EMPTY;
     b32 open_th_new_tab = 0;
+    isize first_vis_ti = IDX_NONE;
+    isize last_vis_ti = IDX_NONE;
 
     for (isize ti = 0; ti < shown; ++ti) {
         i32 ty = thread_y[ti];
         i32 th_h = tab->post_heights[ti];
         if (ty + th_h < view_top - CL_CULL_PAD) continue;
         if (ty > view_bot + CL_CULL_PAD) break;
+        if (first_vis_ti < 0) first_vis_ti = ti;
+        last_vis_ti = ti;
 
         Post *op = &cat->threads[idxs[ti]];
         i32 cy = viewport.y + ty - view_top;
@@ -262,6 +265,12 @@ static inline void draw_classic_board_view(ChanUi *ui, BrowserTab *tab, const Hi
 
     canvas_pop_clip(c);
     chan_surface_end(c);
+    i32 cl_sdir = (tab->scroll.target_y < tab->scroll.cur_y - 0.5f) ? -1 : 1;
+    i32 cl_op_tm = i32_max(VW_CAT_THUMB_MIN, (i32)(app->tw.post_op_thumb_max * z));
+    i32 cl_rp_tm = i32_max(VW_CAT_THUMB_MIN, (i32)(app->tw.post_thumb_max * z));
+    chan_prefetch_classic_lookahead(app, cat, idxs, thread_y, tab->post_heights, shown,
+                                    first_vis_ti, last_vis_ti, view_top, view_bot, viewport.h,
+                                    cl_op_tm, cl_rp_tm, cl_sdir);
     ui_scrollbar_draw(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
     scroll_blit_record(app, c, tab, cur_entry, viewport, view_top,
                        scroll_blit_can_use(app, tab, cur_entry, inp, viewport), *ui->f.cursor);

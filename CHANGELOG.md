@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.10 (2026-12-29)
+- Fixed a dirty-buffer issue where hover image and video previews (or other overlays) overlapping the top chrome could leave stale pixels behind, while keeping full vertical height for hover previews.
+- Added bidirectional, scroll-aware thumbnail lookahead prefetching with priority queuing across catalog, classic, and thread views so thumbnails load ahead of scrolling.
+
 ## v0.1.9 (2026-12-29)
 - Added hover previews with thumbnail, title, and channel name for YouTube links.
 - Added syntax highlighting, line numbers, and a Copy button to code blocks.

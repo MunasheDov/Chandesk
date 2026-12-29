@@ -56,6 +56,7 @@ static const f32 VW_TAB_TOP_PAD_DP = 3.0f, VW_BAR_PAD_Y_DP = 3.0f, VW_WIN_STROKE
 
 #include "app/chan_chrome.h"
 #include "app/chan_scroll_blit.h"
+#include "app/chan_thumb_prefetch.h"
 #include "app/chan_classic_view.h"
 
 static inline f64 catalog_thread_ppm(const Post *p, i64 now_unix) {
@@ -160,12 +161,11 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
         app->hover_yt.active = 0;
         app->hover_tooltip.active = 0;
     }
-    app->scroll_blit.had_pending_media = 0;
-
     i32 cur_scroll_px = (i32)(tab->scroll.cur_y + 0.5f);
     Rect dirty_strip = {0};
     b32 blit_ok = scroll_blit_try_shift(app, c, tab, cur_entry, inp, viewport, cur_scroll_px,
                                         th->page_bg, &dirty_strip);
+    if (!blit_ok) app->scroll_blit.had_pending_media = 0;
     chan_surface_begin(c, CHAN_WT_VIEWPORT, STR("catalog"), viewport, UI_WF_NONE);
     if (!blit_ok) {
         draw_rect_fill(c, viewport, th->page_bg);
@@ -328,19 +328,10 @@ void draw_catalog_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
     canvas_pop_clip(c);
     chan_surface_end(c);
 
-    /* Prefetch 2 rows below the viewport so scrolling reveals already-decoded thumbnails */
-    for (i32 pre_row = last_row + 1; pre_row <= last_row + 2 && pre_row < rows; ++pre_row) {
-        for (i32 col = 0; col < cols; ++col) {
-            isize item_i = (isize)pre_row * cols + col;
-            if (item_i >= shown) break;
-            const Post *pp = &cat->threads[idxs[item_i]];
-            if (post_has_media(pp) && pp->thumb_url.len > 0) {
-                char purl[VW_CAT_TURL_CAP];
-                cstr_copy(purl, (isize)sizeof(purl), pp->thumb_url);
-                (void)chan_image_request(pp->thumb_hash, purl, thumb_max, thumb_max, 1, ui->now_sec, 0);
-            }
-        }
-    }
+    /* Bidirectional velocity-aware lookahead prefetch (single batched mutex acquisition) */
+    i32 cat_sdir = (tab->scroll.target_y < tab->scroll.cur_y - 0.5f) ? -1 : 1;
+    chan_prefetch_catalog_lookahead(app, cat, idxs, shown, cols, rows, first_row, last_row,
+                                    thumb_max, cat_sdir, tab->sort_mode != SORT_BUMP || q.len > 0);
 
     ui_scrollbar_draw(&ui->f, sbar_rect, total_h, (f32)viewport.h, &tab->scroll);
     scroll_blit_record_span(app, c, tab, cur_entry, viewport, cur_scroll_px,
@@ -380,6 +371,7 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
         Str msg = tab->error_msg[0] ? str_from_cstr(tab->error_msg) : STR("Loading thread…");
         draw_text(c, OS_FONT_REGULAR, f14, ui_sc(z, VW_EMPTY_PAD_DP, VW_MIN_EMPTY_PAD), ca->content_y + ui_sc(z, VW_EMPTY_PAD_DP, VW_MIN_EMPTY_PAD), msg, th->muted_text);
         chan_surface_end(c);
+        scroll_blit_record(app, c, tab, cur_entry, viewport, 0, 0, *ui->f.cursor);
         return;
     }
 
@@ -591,13 +583,12 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
         app->hover_tooltip.active = 0;
         hover_media_stop(app);
     }
-    app->scroll_blit.had_pending_media = 0;
-
     i32 view_top = (i32)(tab->scroll.cur_y + 0.5f);
     i32 view_bot = view_top + viewport.h;
     Rect dirty_strip = {0};
     b32 blit_ok = scroll_blit_try_shift(app, c, tab, cur_entry, inp, viewport, view_top,
                                         th->page_bg, &dirty_strip);
+    if (!blit_ok) app->scroll_blit.had_pending_media = 0;
     ui->has_dirty_strip = blit_ok;
     ui->dirty_strip = dirty_strip;
     chan_surface_begin(c, CHAN_WT_VIEWPORT, STR("thread"), viewport, UI_WF_NONE);
@@ -605,6 +596,8 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
     i32 last_cleared_y = viewport.y;
     i32 vp_bot_y = viewport.y + viewport.h;
     i32 max_paint_x1 = viewport.x;
+    isize first_vis_post = IDX_NONE;
+    isize last_vis_post = IDX_NONE;
 
     for (isize i = 0; i < n; ++i) {
         i32 ph = tab->post_heights[i];
@@ -612,6 +605,8 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
         i32 py = post_y[i];
         if (py + ph < view_top - VW_TH_CULL_PAD) continue;
         if (py > view_bot + VW_TH_CULL_PAD) break;
+        if (first_vis_post < 0) first_vis_post = i;
+        last_vis_post = i;
 
         if (py < view_bot && py + ph > view_top) {
             if ((i32)(i + 1) > tab->read_post_count) {
@@ -694,6 +689,13 @@ void draw_thread_view(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry
     }
     canvas_pop_clip(c);
     chan_surface_end(c);
+
+    i32 th_sdir = (tab->scroll.target_y < tab->scroll.cur_y - 0.5f) ? -1 : 1;
+    i32 th_op_tm = i32_max(VW_CAT_THUMB_MIN, (i32)(app->tw.post_op_thumb_max * z));
+    i32 th_rp_tm = i32_max(VW_CAT_THUMB_MIN, (i32)(app->tw.post_thumb_max * z));
+    chan_prefetch_thread_lookahead(app, &tab->thread, post_y, tab->post_heights, n,
+                                   first_vis_post, last_vis_post, view_top, view_bot, viewport.h,
+                                   th_op_tm, th_rp_tm, th_sdir);
 
     /* Deferred scroll only when expanded media/videos may intercept wheel for audio volume */
     if (defer_scroll) {

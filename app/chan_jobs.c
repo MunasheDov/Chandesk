@@ -18,18 +18,19 @@
 
 enum {
     CHAN_WORKER_THREADS       = 7,
-    CHAN_JOB_QUEUE_CAP        = 256,
-    CHAN_CDN_ACTIVE_CAP       = 64,
+    CHAN_JOB_QUEUE_CAP        = 512,
+    CHAN_JOB_PREFETCH_CAP     = 416,
+    CHAN_CDN_ACTIVE_CAP       = 96,
     CHAN_HTTP_RES_CAP         = 64,
-    CHAN_IMG_CACHE_SLOTS      = 256,
-    CHAN_IMG_HT_SIZE          = 512,
-    CHAN_IMG_HT_MASK          = 511,
-    CHAN_IMG_THUMB_LIMIT      = 128,
+    CHAN_IMG_CACHE_SLOTS      = 512,
+    CHAN_IMG_HT_SIZE          = 1024,
+    CHAN_IMG_HT_MASK          = 1023,
+    CHAN_IMG_THUMB_LIMIT      = 384,
     CHAN_IMG_MEDIA_LIMIT      = 3,
     CHAN_CACHE_PRUNE_MAX      = 4096,
 };
 
-#define CHAN_IMG_RAM_BUDGET_BYTES   ((u64)MB(16))
+#define CHAN_IMG_RAM_BUDGET_BYTES   ((u64)MB(32))
 #define CHAN_DISK_THUMBS_CAP_BYTES  ((u64)MB(120))
 #define CHAN_DISK_MEDIA_CAP_BYTES   ((u64)MB(250))
 
@@ -57,19 +58,21 @@ typedef struct {
     char         extra[UPD_VER_CAP];
     i64          thread_no;
     i32          tab_index;
-    i32          max_w;
-    i32          max_h;
-    b32          is_thumb;
-    u8          *raw_bytes;
-    isize        raw_len;
+    i32              max_w;
+    i32              max_h;
+    b32              is_thumb;
+    ChanThumbUrgency thumb_urg;
+    u8              *raw_bytes;
+    isize            raw_len;
 } ChanWorkerJob;
 
 typedef struct {
-    b32  used;
-    u64  key_hash;
-    char url[URL_CAP];
-    i32  max_w;
-    i32  max_h;
+    b32              used;
+    u64              key_hash;
+    char             url[URL_CAP];
+    i32              max_w;
+    i32              max_h;
+    ChanThumbUrgency thumb_urg;
 } ChanCdnActive;
 
 typedef u8 ChanImgSlotState;
@@ -360,8 +363,16 @@ static void chan_exec_http_job(const ChanWorkerJob *job) {
     } else if (ok && status == HTTP_OK) {
         if (body && len > 0) {
             chan_parse_http_body(job->http_kind, job->board, job->thread_no, body, len, res);
-            if (res->parsed_ok && job->http_kind == CHAN_HTTP_CATALOG) {
-                chan_prefetch_catalog_thumbs(&res->catalog, CHAN_DEFAULT_THUMB_MAX, CHAN_DEFAULT_PREFETCH_N);
+            if (res->parsed_ok) {
+                if (job->http_kind == CHAN_HTTP_CATALOG || job->http_kind == CHAN_HTTP_PREFETCH_CATALOG) {
+                    chan_prefetch_catalog_thumbs(&res->catalog, CHAN_DEFAULT_THUMB_MAX, CHAN_DEFAULT_PREFETCH_N);
+                } else if (job->http_kind == CHAN_HTTP_THREAD) {
+                    chan_prefetch_thread_thumbs(&res->thread, CHAN_DEFAULT_OP_THUMB_MAX,
+                                                CHAN_DEFAULT_REPLY_THUMB_MAX, CHAN_THREAD_THUMB_PREFETCH_N);
+                } else if (job->http_kind == CHAN_HTTP_PREFETCH_THREAD) {
+                    chan_prefetch_thread_thumbs(&res->thread, CHAN_DEFAULT_OP_THUMB_MAX,
+                                                CHAN_DEFAULT_REPLY_THUMB_MAX, CHAN_HOVER_THUMB_PREFETCH_N);
+                }
             }
         }
         os_mem_free(body);
@@ -428,8 +439,12 @@ static void chan_exec_decode_mem_job(const ChanWorkerJob *job) {
         ok = os_decode_image(job->raw_bytes, job->raw_len, job->max_w, job->max_h, &dec);
         PROF_END();
     }
-    os_mem_free(job->raw_bytes);
+    /* Publish decoded pixels and wake the UI BEFORE writing the compressed thumbnail to disk */
     chan_finish_image_decode(job->id, job->is_thumb, ok, dec);
+    if (ok && job->is_thumb && job->url[0] && job->raw_bytes && job->raw_len > 0) {
+        chan_media_write_disk_cache(job->url, 1, job->raw_bytes, job->raw_len);
+    }
+    os_mem_free(job->raw_bytes);
 }
 
 static void chan_exec_image_job(const ChanWorkerJob *job) {
@@ -501,8 +516,16 @@ static void chan_exec_image_job(const ChanWorkerJob *job) {
 static i32 chan_job_priority(const ChanWorkerJob *j) {
     if (j->kind == CHAN_JOB_HTTP) return CHAN_JOB_PRI_HIGH;
     if (j->kind == CHAN_JOB_IMAGE && !j->is_thumb) return CHAN_JOB_PRI_HIGH;
+    if (j->kind == CHAN_JOB_DECODE_MEM) {
+        if (!j->is_thumb || j->thumb_urg == CHAN_THUMB_URG_VIS) return CHAN_JOB_PRI_HIGH;
+        return CHAN_JOB_PRI_THUMB_VIS;
+    }
+    if (j->kind == CHAN_JOB_IMAGE) {
+        if (j->thumb_urg == CHAN_THUMB_URG_VIS) return CHAN_JOB_PRI_THUMB_VIS;
+        if (j->thumb_urg == CHAN_THUMB_URG_NEAR) return CHAN_JOB_PRI_THUMB_NEAR;
+        return CHAN_JOB_PRI_THUMB_BG;
+    }
     if (j->kind == CHAN_JOB_SAVE || j->kind == CHAN_JOB_COPY_MEDIA) return CHAN_JOB_PRI_MED;
-    if (j->kind == CHAN_JOB_IMAGE) return CHAN_JOB_PRI_THUMB;
     return CHAN_JOB_PRI_LOW;
 }
 
@@ -514,8 +537,9 @@ static ChanWorkerJob chan_pop_best_job_locked(void) {
         i32 idx = (g_job_head + k) % CHAN_JOB_QUEUE_CAP;
         const ChanWorkerJob *j = &g_job_q[idx];
         i32 pri = chan_job_priority(j);
-        /* For thumbnails (pri == 2): prefer newest view_gen, FIFO top-to-bottom within same gen! */
-        if (pri < best_pri || (pri == CHAN_JOB_PRI_THUMB && best_pri == CHAN_JOB_PRI_THUMB && j->req_gen > best_gen)) {
+        b32 is_t = (j->kind == CHAN_JOB_IMAGE || j->kind == CHAN_JOB_DECODE_MEM) && j->is_thumb;
+        /* Prefer higher priority, then newest view_gen for thumbnails, FIFO within same (pri, gen) */
+        if (pri < best_pri || (pri == best_pri && is_t && j->req_gen > best_gen)) {
             best_pri = pri;
             best_gen = j->req_gen;
             best_pos = k;
@@ -742,6 +766,9 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
         ChanImgSlot *s = &g_img_cache[hit];
         s->last_use = g_img_use_tick;
         s->last_use_sec = now_sec;
+        if (s->state == IMG_SLOT_LOADING && is_thumb) {
+            chan_thumb_promote_locked(key_hash, CHAN_THUMB_URG_VIS);
+        }
         /* Retry transient failures after 3s instead of leaving a permanent gray box */
         if (s->state == IMG_SLOT_FAILED && (now_sec - s->failed_at) >= (f64)CHAN_IMG_RETRY_SEC && g_job_count < CHAN_JOB_QUEUE_CAP) {
             s->state = IMG_SLOT_LOADING;
@@ -753,6 +780,7 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
             j.max_w = max_w;
             j.max_h = max_h;
             j.is_thumb = is_thumb;
+            j.thumb_urg = CHAN_THUMB_URG_VIS;
             if (chan_job_push_locked(&j)) os_cond_signal(g_pool_cv);
             os_mutex_unlock(g_pool_mu);
             return view;
@@ -789,6 +817,7 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
         j.max_w = max_w;
         j.max_h = max_h;
         j.is_thumb = is_thumb;
+        j.thumb_urg = CHAN_THUMB_URG_VIS;
         if (chan_job_push_locked(&j)) os_cond_signal(g_pool_cv);
     }
     os_mutex_unlock(g_pool_mu);
@@ -833,59 +862,6 @@ void chan_image_bump_view_gen(void) {
     }
     g_cdn_count = cwrite;
     g_cdn_tail = (g_cdn_head + g_cdn_count) % CHAN_JOB_QUEUE_CAP;
-    os_mutex_unlock(g_pool_mu);
-}
-
-void chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max_count) {
-    if (!cat || !cat->threads || cat->thread_count <= 0) return;
-    if (g_pool_state == POOL_STOPPED) chan_jobs_init();
-    isize lim = isize_min(cat->thread_count, (isize)max_count);
-    i32 added = 0;
-    f64 now_sec = os_now_sec();
-    os_mutex_lock(g_pool_mu);
-    for (isize i = 0; i < lim && g_job_count < CHAN_JOB_QUEUE_CAP; ++i) {
-        const Post *p = &cat->threads[i];
-        if (!post_has_media(p) || p->thumb_url.len <= 0 || p->thumb_hash == 0) continue;
-        if (chan_img_ht_find_locked(p->thumb_hash) >= 0) continue;
-        ChanWorkerJob j = {0};
-        cstr_copy(j.url, (isize)sizeof(j.url), p->thumb_url);
-        if (!chan_img_alloc_slot_locked(p->thumb_hash, j.url, 1, now_sec)) break;
-
-        j.kind = CHAN_JOB_IMAGE;
-        j.id = p->thumb_hash;
-        j.req_gen = g_view_gen;
-        j.max_w = thumb_max;
-        j.max_h = thumb_max;
-        j.is_thumb = 1;
-        if (chan_job_push_locked(&j)) added++;
-    }
-    if (added > 0) os_cond_broadcast(g_pool_cv);
-    os_mutex_unlock(g_pool_mu);
-}
-
-void chan_prefetch_thread_images(const ThreadData *td, i32 max_w, i32 max_h, i32 max_count) {
-    if (!td || !td->posts || td->post_count <= 0) return;
-    if (g_pool_state == POOL_STOPPED) chan_jobs_init();
-    i32 added = 0;
-    f64 now_sec = os_now_sec();
-    os_mutex_lock(g_pool_mu);
-    for (isize i = 0; i < td->post_count && added < max_count && g_job_count < CHAN_JOB_QUEUE_CAP; ++i) {
-        const Post *p = &td->posts[i];
-        if (!post_has_media(p) || post_is_video(p) || p->media_url.len <= 0 || p->media_hash == 0) continue;
-        if (chan_img_ht_find_locked(p->media_hash) >= 0) continue;
-        ChanWorkerJob j = {0};
-        cstr_copy(j.url, (isize)sizeof(j.url), p->media_url);
-        if (!chan_img_alloc_slot_locked(p->media_hash, j.url, 0, now_sec)) break;
-
-        j.kind = CHAN_JOB_IMAGE;
-        j.id = p->media_hash;
-        j.req_gen = g_view_gen;
-        j.max_w = max_w;
-        j.max_h = max_h;
-        j.is_thumb = 0;
-        if (chan_job_push_locked(&j)) added++;
-    }
-    if (added > 0) os_cond_broadcast(g_pool_cv);
     os_mutex_unlock(g_pool_mu);
 }
 

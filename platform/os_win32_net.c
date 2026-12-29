@@ -54,8 +54,8 @@ enum {
     WINHTTP_LM_WIDE_CAP     = 128,
     WINHTTP_MAX_BODY_DEF_MB = 64,
     WINHTTP_BUF_INIT_CAP    = 16384,
-    WINHTTP_BATCH_WORKERS   = 12,
-    WINHTTP_MAX_CONNS_SRV   = 16,
+    WINHTTP_BATCH_WORKERS   = 16,
+    WINHTTP_MAX_CONNS_SRV   = 24,
 };
 
 /* ============================================================================
