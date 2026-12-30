@@ -214,6 +214,7 @@ void chan_image_evict_idle(f64 n, f64 mm, f64 mt) {
     (void)mm;
     (void)mt;
 }
+void chan_image_end_frame(void) {}
 void chan_image_flush_retired(void) {}
 void chan_image_clear_ram_cache(void) {}
 isize chan_image_ram_snapshot(ChanImgRamItem *out, isize cap, u64 *ret) {

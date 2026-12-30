@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.13 (2026-12-29)
+- Fixed image hover previews flickering under RAM cache pressure by tracking active-frame media and protecting currently displayed hover previews and thumbnails from background thumbnail/prefetch eviction and idle trimming.
+- Refreshed image LRU timestamps upon decode completion and avoided waking the UI loop for offscreen background prefetch completions.
+
 ## v0.1.12 (2026-12-29)
 - Added a centralized network scheduler and HTTP gate across API, CDN, thumbnail batch, media, video, embed, and updater transfers with per-origin concurrency caps, request pacing, shared `429`/`503` cooldowns, and full `Retry-After` parsing (seconds and HTTP-date).
 - Deduplicated concurrent identical API and prefetch requests, isolated failed image retry backoff from the pixel cache LRU to prevent retry loops, and prioritized visible/urgent media loads over background prefetches.

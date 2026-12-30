@@ -336,6 +336,7 @@ static ChanImgRamItem g_mock_img_ram[16];
 static isize g_mock_img_ram_count = 0;
 static u64 g_mock_img_retired_bytes = 0;
 
+void chan_image_end_frame(void) {}
 void chan_image_flush_retired(void) {}
 void chan_image_clear_ram_cache(void) {
     g_mock_img_ram_count = 0;

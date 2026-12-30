@@ -941,6 +941,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         if (app->hover_yt.active) draw_hover_yt_overlay(app, c, viewport, now_sec, &needs_redraw);
         draw_hover_tooltip(&ui);
     }
+    if (!view_ui.has_dirty_strip) chan_image_end_frame();
     if (c->dirty_min_y < ca.content_y) {
         scroll_blit_invalidate_chrome_buf(app, c);
     }

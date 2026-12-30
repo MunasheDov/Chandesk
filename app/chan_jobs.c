@@ -80,15 +80,9 @@ typedef struct {
 } ChanCdnActive;
 
 #include "app/chan_img_retry.h"
+#include "app/chan_img_evict.h"
 
 static ChanImgRetries g_img_retries;
-
-typedef u8 ChanImgSlotState;
-enum {
-    IMG_SLOT_EMPTY   = 0,
-    IMG_SLOT_LOADING = 1,
-    IMG_SLOT_READY   = 2,
-};
 
 typedef u8 ChanPoolState;
 enum {
@@ -96,21 +90,6 @@ enum {
     POOL_RUNNING  = 1,
     POOL_STOPPING = 2,
 };
-
-typedef struct {
-    u64              key_hash;
-    ChanImgSlotState state;
-    b32              is_thumb;
-    u64              last_use;
-    f64              last_use_sec;
-    u64              mem_bytes;
-    ChanImgRetry    *retry;
-    ChanThumbUrgency urgency;
-    OS_DecodedImage  img;
-    i32              anim_frame;
-    f64              anim_next_t;
-    char             label[CHAN_IMG_LABEL_CAP];
-} ChanImgSlot;
 
 /* ============================================================================
  * Pool, Cache & Status State
@@ -148,6 +127,8 @@ static ChanImgSlot    g_img_cache[CHAN_IMG_CACHE_SLOTS];
 static i16            g_img_ht[CHAN_IMG_HT_SIZE];
 static b32            g_img_ht_inited = 0;
 static u64            g_img_use_tick = 1;
+static u64            g_img_render_frame = 1;
+static u64            g_img_active_frame = 0;
 static u64            g_img_ram_bytes = 0;
 static OS_DecodedImage *g_retired_imgs = 0;
 static i32              g_retired_count = 0;
@@ -271,21 +252,8 @@ static b32 chan_img_enqueue_locked(u64 key_hash, const char *url, i32 max_w, i32
     if (g_job_count + g_job_reserved >= cap) return 0;
     ChanImgRetry *retry = chan_img_retry_find(&g_img_retries, key_hash);
     if (chan_img_retry_blocked(retry, now_sec)) return 0;
-    i32 free_slot = -1;
-    i32 lru_slot = -1;
-    i32 loading_count = 0;
-    u64 oldest = ~(u64)0;
-    for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
-        ChanImgSlot *s = &g_img_cache[i];
-        if (s->state == IMG_SLOT_EMPTY && free_slot < 0) free_slot = i;
-        if (s->state == IMG_SLOT_LOADING) loading_count++;
-        if (s->state != IMG_SLOT_EMPTY && s->state != IMG_SLOT_LOADING && s->last_use < oldest) {
-            oldest = s->last_use;
-            lru_slot = i;
-        }
-    }
-    if (urg != CHAN_THUMB_URG_VIS && loading_count >= CHAN_IMG_PREFETCH_LOADING_CAP) return 0;
-    i32 target = (free_slot >= 0) ? free_slot : lru_slot;
+    i32 target = chan_img_pick_enqueue_slot(g_img_cache, CHAN_IMG_CACHE_SLOTS, urg,
+                                            CHAN_IMG_PREFETCH_LOADING_CAP, g_img_active_frame);
     if (target < 0) return 0;
     ChanImgSlot *s = &g_img_cache[target];
     chan_img_slot_clear_locked(s);
@@ -293,6 +261,7 @@ static b32 chan_img_enqueue_locked(u64 key_hash, const char *url, i32 max_w, i32
     s->state = IMG_SLOT_LOADING;
     s->is_thumb = is_thumb;
     s->last_use = ++g_img_use_tick;
+    s->last_frame = (urg == CHAN_THUMB_URG_VIS) ? g_img_render_frame : 0;
     s->last_use_sec = now_sec;
     chan_img_label_from_url(url, s->label);
     s->urgency = urg;
@@ -324,37 +293,24 @@ static void chan_img_evict_if_needed_locked(b32 is_thumb, u64 keep_key_hash) {
         }
     }
     while (count > limit) {
-        i32 victim = -1;
-        u64 oldest = ~(u64)0;
-        for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
-            ChanImgSlot *s = &g_img_cache[i];
-            if (s->state != IMG_SLOT_EMPTY && s->state != IMG_SLOT_LOADING && s->is_thumb == is_thumb &&
-                s->key_hash != keep_key_hash && s->last_use < oldest) {
-                oldest = s->last_use;
-                victim = i;
-            }
-        }
+        i32 victim = chan_img_pick_count_victim(g_img_cache, CHAN_IMG_CACHE_SLOTS,
+                                                is_thumb, keep_key_hash, g_img_active_frame);
         if (victim < 0) break;
         chan_img_slot_clear_locked(&g_img_cache[victim]);
         count--;
     }
 
-    /* Evict full-size media BEFORE thumbnails when over RAM budget so hover media never blanks thumbnails */
+    i32 keep_idx = chan_img_ht_find_locked(keep_key_hash);
+    b32 keep_active = (keep_idx >= 0) && chan_img_slot_is_active(&g_img_cache[keep_idx], g_img_active_frame);
     while (g_img_ram_bytes > CHAN_IMG_RAM_BUDGET_BYTES) {
-        i32 victim = -1;
-        u64 oldest = ~(u64)0;
-        for (i32 pass = 0; pass < 2 && victim < 0; ++pass) {
-            b32 target_thumb = (pass == 1);
-            for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
-                ChanImgSlot *s = &g_img_cache[i];
-                if (s->state != IMG_SLOT_EMPTY && s->state != IMG_SLOT_LOADING && s->mem_bytes > 0 && s->is_thumb == target_thumb &&
-                    s->key_hash != keep_key_hash && s->last_use < oldest) {
-                    oldest = s->last_use;
-                    victim = i;
-                }
+        i32 victim = chan_img_pick_ram_victim(g_img_cache, CHAN_IMG_CACHE_SLOTS,
+                                              keep_key_hash, keep_active, g_img_active_frame);
+        if (victim < 0) {
+            if (!keep_active && keep_idx >= 0 && g_img_cache[keep_idx].state == IMG_SLOT_READY) {
+                chan_img_slot_clear_locked(&g_img_cache[keep_idx]);
             }
+            break;
         }
-        if (victim < 0) break;
         chan_img_slot_clear_locked(&g_img_cache[victim]);
     }
 }
@@ -384,9 +340,11 @@ static void chan_img_fail_locked(ChanImgSlot *s) {
 
 static void chan_finish_image_decode(u64 key_hash, b32 is_thumb, b32 ok, OS_DecodedImage dec) {
     os_mutex_lock(g_pool_mu);
+    b32 wake_ui = 0;
     i32 hit = chan_img_ht_find_locked(key_hash);
     if (hit >= 0 && g_img_cache[hit].state == IMG_SLOT_LOADING) {
         ChanImgSlot *s = &g_img_cache[hit];
+        wake_ui = (s->urgency == CHAN_THUMB_URG_VIS || chan_img_slot_is_active(s, g_img_active_frame));
         if (ok && chan_img_calc_bytes(&dec)) {
             chan_img_retry_finish(s->retry, 1, 0, 0);
             s->retry = 0;
@@ -394,6 +352,7 @@ static void chan_finish_image_decode(u64 key_hash, b32 is_thumb, b32 ok, OS_Deco
             s->mem_bytes = chan_img_calc_bytes(&dec);
             g_img_ram_bytes += s->mem_bytes;
             s->state = IMG_SLOT_READY;
+            s->last_use = ++g_img_use_tick;
             s->last_use_sec = os_now_sec();
             i32 d0 = (dec.delays_ms && dec.delays_ms[0] >= CHAN_GIF_MIN_DELAY_MS) ? dec.delays_ms[0] : CHAN_GIF_DEF_DELAY_MS;
             s->anim_next_t = s->last_use_sec + (f64)d0 * kMsToSec;
@@ -404,9 +363,9 @@ static void chan_finish_image_decode(u64 key_hash, b32 is_thumb, b32 ok, OS_Deco
         }
     }
     os_decoded_image_free(&dec);
-    g_jobs_wakeup_pending = 1;
+    if (wake_ui) g_jobs_wakeup_pending = 1;
     os_mutex_unlock(g_pool_mu);
-    os_wake_event_loop();
+    if (wake_ui) os_wake_event_loop();
 }
 
 static void chan_exec_decode_mem_job(const ChanWorkerJob *job) {
@@ -627,6 +586,8 @@ void chan_jobs_init(void) {
     g_res_head = 0;
     g_res_tail = 0;
     g_res_count = 0;
+    g_img_render_frame = 1;
+    g_img_active_frame = 0;
     g_img_ram_bytes = 0;
     g_clip_has_status = 0;
     g_clip_status[0] = 0;
@@ -682,6 +643,8 @@ void chan_jobs_shutdown(void) {
     g_retired_imgs = 0;
     g_retired_count = 0;
     g_retired_cap = 0;
+    g_img_render_frame = 1;
+    g_img_active_frame = 0;
     g_img_ram_bytes = 0;
     for (i32 i = 0; i < g_res_count; ++i) {
         chan_http_result_free(&g_http_res[(g_res_head + i) % CHAN_HTTP_RES_CAP]);
@@ -734,6 +697,7 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
     if (hit >= 0) {
         ChanImgSlot *s = &g_img_cache[hit];
         s->last_use = g_img_use_tick;
+        s->last_frame = g_img_render_frame;
         s->last_use_sec = now_sec;
         if (demand && s->state == IMG_SLOT_LOADING) {
             chan_img_promote_locked(s, CHAN_THUMB_URG_VIS);
@@ -763,6 +727,14 @@ ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 m
     }
     os_mutex_unlock(g_pool_mu);
     return view;
+}
+
+void chan_image_end_frame(void) {
+    if (g_pool_state == POOL_STOPPED) return;
+    os_mutex_lock(g_pool_mu);
+    g_img_active_frame = g_img_render_frame;
+    g_img_render_frame++;
+    os_mutex_unlock(g_pool_mu);
 }
 
 void chan_image_bump_view_gen(void) {
@@ -813,6 +785,7 @@ void chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_id
     for (i32 i = 0; i < CHAN_IMG_CACHE_SLOTS; ++i) {
         ChanImgSlot *s = &g_img_cache[i];
         if (s->state == IMG_SLOT_EMPTY || s->state == IMG_SLOT_LOADING || s->mem_bytes == 0) continue;
+        if (chan_img_slot_is_active(s, g_img_active_frame)) continue;
         f64 lim = s->is_thumb ? max_thumb_idle_sec : max_media_idle_sec;
         if (lim > 0.0 && s->last_use_sec > 0.0 && (now_sec - s->last_use_sec) >= lim) {
             chan_img_slot_clear_locked(s);

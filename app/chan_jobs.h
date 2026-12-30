@@ -162,6 +162,7 @@ typedef struct {
 
 ChanImageView chan_image_request(u64 key_hash, const char *url, i32 max_w, i32 max_h,
                                  b32 is_thumb, f64 now_sec, b32 *out_needs_redraw);
+void          chan_image_end_frame(void);
 void          chan_image_prefetch_batch(const ChanThumbPrefetchItem *items, i32 count, ChanThumbUrgency urgency);
 void          chan_image_bump_view_gen(void);
 void          chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max_count);

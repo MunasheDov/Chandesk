@@ -5,11 +5,13 @@
 
 #include "app/test_share.h"
 #include "app/test_img_retry.h"
+#include "app/test_img_evict.h"
 #include "app/test_hover_net.h"
 
 static void test_net_policy(void) {
     test_share();
     test_img_retry();
+    test_img_evict();
     test_hover_net();
     static ChanNetwork net;
     mem_zero(&net, sizeof(net));
