@@ -1,8 +1,4 @@
-/*
- * Headless Core Unit Tests (Pure C11, zero X11 / curl / GStreamer dependencies!).
- * Built and run under ASan + UBSan on Linux and CRT-free KERNEL32-only on Windows.
- */
-
+/* Headless core tests: Linux sanitizers and CRT-free Windows. */
 #include "base/base.h"
 #include "app/chan_types.h"
 #include "app/chan_parse.h"
@@ -138,6 +134,8 @@ static i32 g_tests_failed = 0;
 #include "app/test_state.h"
 #include "app/test_extra.h"
 #include "app/test_board_ui.h"
+#include "app/test_http_retry.h"
+#include "app/test_net.h"
 #include "app/test_ram_treemap.h"
 #include "app/test_updater.h"
 #include "app/test_codeblock.h"
@@ -977,6 +975,8 @@ static i32 run_all_tests(void) {
     test_hovercard_mouse_tracking_and_offsets();
     test_rect_cut_primitives();
     test_main_bar_home_sort_and_classic_view();
+    test_http_retry();
+    test_net_policy();
     test_aggressive_thumb_prefetch();
     test_chrome_dirty_overlap_cleanup();
     test_url_cache_path();

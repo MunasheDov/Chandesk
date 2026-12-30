@@ -714,7 +714,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         } else if (k == OS_KEY_FWD_NAV || (alt && k == OS_KEY_RIGHT)) {
             app_go_forward(app);
         } else if (k == OS_KEY_F5 || (ctrl && k == OS_KEY_R)) {
-            tab_fetch_current(app, app->active_tab, cur_entry && cur_entry->kind == VIEW_CATALOG);
+            tab_fetch_current(app, app->active_tab, 1);
         } else if (k == OS_KEY_F11 && !ctrl && !alt && !shift) {
             os_window_toggle_fullscreen();
             needs_redraw = 1;

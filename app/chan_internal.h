@@ -6,6 +6,13 @@
  */
 
 #include "app/chan_ui.h"
+#include "app/chan_jobs.h"
+
+static inline f64 app_cdn_rate_limit_until(const AppState *app) {
+    f64 net_until = chan_net_stats().cdn_until;
+    f64 ui_until = app ? app->cdn_rate_limit_until : 0.0;
+    return net_until > ui_until ? net_until : ui_until;
+}
 
 typedef struct {
     AppState           *app;
@@ -479,3 +486,17 @@ static const f32 kHoverMediaHudPad      = 8.0f;
 /* ---- app/chan_popovers.c ---- */
 void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca);
 void draw_hover_tooltip(ChanUi *ui);
+
+static inline b32 app_cdn_video_blocked(AppState *app, const char *url) {
+    enum { kSecPerMin = 60 };
+    if (!url || !url[0] || os_video_is_cached(url) || !str_contains_nocase(str_from_cstr(url), STR(".4cdn.org"))) {
+        return 0;
+    }
+    f64 now_s = app->last_time_sec > 0.0 ? app->last_time_sec : os_now_sec();
+    f64 cdn_until = app_cdn_rate_limit_until(app);
+    if (cdn_until <= now_s) return 0;
+    i32 rem = (i32)(cdn_until - now_s);
+    app_set_status(app, "CDN rate limited (HTTP 429) — cached media still works (retry in %dm %ds)",
+                   rem / kSecPerMin, rem % kSecPerMin);
+    return 1;
+}

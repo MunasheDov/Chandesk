@@ -32,7 +32,6 @@ enum {
 static const f32 NAV_PCT_SCALE   = 100.0f;
 static const f32 NAV_EPS_TINY    = 0.001f;
 static const f64 NAV_BOARDS_CACHED_DEFER_SEC = 1.2;
-static const f64 NAV_BOARDS_MIN_INTERVAL_SEC = 1.1;
 static void app_schedule_page_catalog(AppState *app, const char *board);
 
 void app_set_status(AppState *app, const char *fmt, ...) {
@@ -92,6 +91,10 @@ void hover_media_stop(AppState *app) {
     app->hover_media.url[0] = 0;
     app->hover_media.has_audio = 0;
     app->hover_media.started_at = 0.0;
+    app->hover_media.vid_open_pending = 0;
+    app->hover_media.failed = 0;
+    app->hover_media.fail_http_status = 0;
+    app->hover_media.fail_retry_after = 0;
     app->hover_media.vid_ready = 0;
     app->hover_media.vid_w = 0;
     app->hover_media.vid_h = 0;
@@ -434,7 +437,9 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
     HistoryEntry *e = tab_cur_entry(tab);
     if (!e) return;
     tab->fetch_state = TAB_FETCH_IDLE;
+    tab->pending_req_id = 0;
 
+    u64 req_id;
     char url[URL_CAP];
     if (e->kind == VIEW_CATALOG) {
         CatalogData *cached = app_find_catalog(app, e->board);
@@ -464,18 +469,11 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
                 PROF_END();
             }
         }
-        const char *ims = (!force && cat_for_ims && cat_for_ims->last_modified[0])
-                              ? cat_for_ims->last_modified
-                              : 0;
+        const char *ims = (cat_for_ims && cat_for_ims->thread_count && cat_for_ims->last_modified[0])
+                              ? cat_for_ims->last_modified : 0;
         cstr_fmt(url, (isize)sizeof(url), "https://a.4cdn.org/%s/catalog.json", e->board);
-        u64 req_id = chan_http_fetch_async(CHAN_HTTP_CATALOG, url, ims, e->board, 0, tab_idx);
-        if (req_id != 0) {
-            tab->fetch_state = TAB_FETCH_LOADING;
-            tab->error_msg[0] = 0;
-            tab->pending_req_id = req_id;
-            app->last_api_req_t = os_now_sec();
-            if (tab_idx == app->active_tab) app_set_status(app, "Loading /%s/ catalog…", e->board);
-        }
+        if (force) chan_net_allow_retry(url);
+        req_id = chan_http_fetch_async(CHAN_HTTP_CATALOG, url, ims, e->board, 0, tab_idx);
     } else {
         app_schedule_page_catalog(app, e->board);
         if (!tab->has_thread) {
@@ -512,17 +510,24 @@ void tab_fetch_current(AppState *app, i32 tab_idx, b32 force) {
             }
         }
         cstr_fmt(url, (isize)sizeof(url), "https://a.4cdn.org/%s/thread/%lld.json", e->board, e->thread_no);
-        const char *ims = (!force && tab->has_thread && tab->thread.op_no == e->thread_no && tab->thread.last_modified[0])
-                              ? tab->thread.last_modified
-                              : 0;
-        u64 req_id = chan_http_fetch_async(CHAN_HTTP_THREAD, url, ims, e->board, e->thread_no, tab_idx);
-        if (req_id != 0) {
-            tab->fetch_state = TAB_FETCH_LOADING;
-            tab->error_msg[0] = 0;
-            tab->pending_req_id = req_id;
-            app->last_api_req_t = os_now_sec();
-            if (tab_idx == app->active_tab) app_set_status(app, "Loading /%s/ #%lld…", e->board, e->thread_no);
-        }
+        const char *ims = (tab->has_thread && tab->thread.op_no == e->thread_no && tab->thread.last_modified[0] &&
+                           str_eq_nocase(str_from_cstr(tab->thread.board), str_from_cstr(e->board)))
+                              ? tab->thread.last_modified : 0;
+        if (force) chan_net_allow_retry(url);
+        req_id = chan_http_fetch_async(CHAN_HTTP_THREAD, url, ims, e->board, e->thread_no, tab_idx);
+    }
+    if (!req_id) {
+        cstr_copy(tab->error_msg, (isize)sizeof(tab->error_msg), STR("Request queue busy — refresh to retry"));
+        if (tab_idx == app->active_tab) app_set_status(app, "%s", tab->error_msg);
+        return;
+    }
+    tab->fetch_state = TAB_FETCH_LOADING;
+    tab->error_msg[0] = 0;
+    tab->pending_req_id = req_id;
+    app->last_api_req_t = os_now_sec();
+    if (tab_idx == app->active_tab) {
+        if (e->kind == VIEW_CATALOG) app_set_status(app, "Loading /%s/ catalog…", e->board);
+        else app_set_status(app, "Loading /%s/ #%lld…", e->board, e->thread_no);
     }
 }
 
@@ -770,14 +775,14 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                     slot->fetched_at = now_sec;
                     app_set_status(app, "/%s/ (%lld threads, up to date)", slot->board, (i64)slot->thread_count);
                 }
-                tab_apply_pending_scroll(tab);
+                if (tab && tab->pending_req_id == res->req_id) tab_apply_pending_scroll(tab);
             } else if (res->status_code == HTTP_OK && res->parsed_ok) {
                 CatalogData *slot = app_alloc_catalog_slot(app, res->board);
                 *slot = res->catalog;
                 mem_zero(&res->catalog, sizeof(res->catalog));
                 slot->fetched_at = now_sec;
                 app_set_status(app, "Loaded /%s/ (%lld threads)", slot->board, (i64)slot->thread_count);
-                tab_apply_pending_scroll(tab);
+                if (tab && tab->pending_req_id == res->req_id) tab_apply_pending_scroll(tab);
             } else if (tab && tab->pending_req_id == res->req_id) {
                 if (res->status_code == HTTP_OK && !res->parsed_ok) {
                     cstr_fmt(tab->error_msg, (isize)sizeof(tab->error_msg), "Failed to parse /%s/ catalog", res->board);
@@ -865,6 +870,10 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                     } else {
                         if (!tab->is_dead) {
                             tab->next_auto_refresh_t = now_sec + tab_auto_refresh_interval(app, matched_idx);
+                            f64 api_until = chan_net_stats().api_until;
+                            if (api_until > tab->next_auto_refresh_t) {
+                                tab->next_auto_refresh_t = api_until + (f64)(matched_idx + 1) * app->tw.api_min_interval_sec;
+                            }
                         }
                         cstr_fmt(tab->error_msg, (isize)sizeof(tab->error_msg), "Error: %.115s", res->error);
                     }
@@ -875,7 +884,8 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
             (void)chan_yt_meta_on_http_result(app, res);
             for (i32 ei = 0; ei < MAX_EMBEDDED_LINKS; ++ei) {
                 EmbeddedLink *el = &app->embeds[ei];
-                if (!el->used || el->meta_req_id != res->req_id) continue;
+                if (!el->used || !el->meta_req_id || el->meta_req_id != res->req_id) continue;
+                el->meta_req_id = 0;
                 if (res->status_code == HTTP_OK && res->parsed_ok) {
                     char prev_thumb[sizeof(el->meta.thumb_url)];
                     cstr_fmt(prev_thumb, (isize)sizeof(prev_thumb), "%s", el->meta.thumb_url);
@@ -918,7 +928,6 @@ b32 app_poll_http(AppState *app, f64 now_sec) {
                 if (tab) {
                     tab->layout_gen++;
                 }
-                break;
             }
         }
         chan_http_result_free(res);
@@ -954,34 +963,15 @@ void app_tick_background_tasks(AppState *app, f64 now_sec) {
         app->rss_mb = os_rss_mb();
     }
     if (app->boards_refresh_pending && now_sec >= app->boards_refresh_at_sec &&
-        (now_sec - app->last_api_req_t) >= NAV_BOARDS_MIN_INTERVAL_SEC) {
-        app->boards_refresh_pending = 0;
-        app->boards_req_id = chan_http_fetch_async(CHAN_HTTP_BOARDS, "https://a.4cdn.org/boards.json", 0, "", 0, IDX_NONE);
-        app->last_api_req_t = now_sec;
-    }
-    app_tick_page_catalog(app, now_sec);
-    if (app->hover_pref_state == HOVER_PREF_ARMED &&
-        (now_sec - app->hover_pref_since) >= app->tw.hover_prefetch_sec &&
         (now_sec - app->last_api_req_t) >= app->tw.api_min_interval_sec) {
-        app->hover_pref_state = HOVER_PREF_FIRED;
-        char url[URL_CAP];
-        if (app->hover_pref_thread > 0) {
-            if (!app_has_cached_pref_thread(app, app->hover_pref_board, app->hover_pref_thread, now_sec)) {
-                cstr_fmt(url, (isize)sizeof(url), "https://a.4cdn.org/%s/thread/%lld.json",
-                         app->hover_pref_board, app->hover_pref_thread);
-                (void)chan_http_fetch_async(CHAN_HTTP_PREFETCH_THREAD, url, 0,
-                                            app->hover_pref_board, app->hover_pref_thread, IDX_NONE);
-                app->last_api_req_t = now_sec;
-            }
+        app->boards_req_id = chan_http_fetch_async(CHAN_HTTP_BOARDS, "https://a.4cdn.org/boards.json", 0, "", 0, IDX_NONE);
+        if (app->boards_req_id) {
+            app->boards_refresh_pending = 0;
+            app->last_api_req_t = now_sec;
         } else {
-            CatalogData *cached = app_find_catalog(app, app->hover_pref_board);
-            b32 fresh = (cached && cached->thread_count > 0 && cached->fetched_at > 0.0 &&
-                         (now_sec - cached->fetched_at) < app->tw.catalog_ttl_sec);
-            if (!fresh) {
-                cstr_fmt(url, (isize)sizeof(url), "https://a.4cdn.org/%s/catalog.json", app->hover_pref_board);
-                (void)chan_http_fetch_async(CHAN_HTTP_PREFETCH_CATALOG, url, 0, app->hover_pref_board, 0, IDX_NONE);
-                app->last_api_req_t = now_sec;
-            }
+            app->boards_refresh_at_sec = now_sec + app->tw.api_min_interval_sec;
         }
     }
+    app_tick_page_catalog(app, now_sec);
+    app_tick_hover_prefetch(app, now_sec);
 }

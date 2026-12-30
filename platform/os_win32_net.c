@@ -1,12 +1,7 @@
-/*
- * Windows Synchronous WinHTTP Client (Keep-Alive + Gzip/Deflate + TLS + IMS),
- * Win32 Threading Primitives (CRITICAL_SECTION / CONDITION_VARIABLE / CreateThread),
- * and Win32 Filesystem + Standard App Directory Helpers.
- *
- * Pure C11, 100% CRT-free, zero app-domain types.
- */
+/* WinHTTP client, threading primitives and filesystem helpers. CRT-free. */
 
 #include "os_win32_internal.h"
+#include "base/base_http_gate.h"
 
 #include <commdlg.h>
 #include <objbase.h>
@@ -33,6 +28,9 @@
 #ifndef WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
 #define WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP 1
 #endif
+#ifndef WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+#define WINHTTP_OPTION_REDIRECT_POLICY_NEVER 0
+#endif
 #ifndef WINHTTP_OPTION_MAX_CONNS_PER_SERVER
 #define WINHTTP_OPTION_MAX_CONNS_PER_SERVER 73
 #endif
@@ -56,8 +54,8 @@ enum {
     WINHTTP_BUF_INIT_CAP    = 16384,
     WINHTTP_STREAM_BUF_CAP  = 65536,
     WINHTTP_CL_WIDE_CAP     = 32,
-    WINHTTP_BATCH_WORKERS   = 16,
-    WINHTTP_MAX_CONNS_SRV   = 24,
+    WINHTTP_BATCH_WORKERS   = 4,
+    WINHTTP_MAX_CONNS_SRV   = 6,
 };
 
 /* ============================================================================
@@ -77,13 +75,8 @@ void os_mutex_destroy(OS_Mutex m) {
     os_mem_free(m.h);
 }
 
-void os_mutex_lock(OS_Mutex m) {
-    if (m.h) EnterCriticalSection((CRITICAL_SECTION *)m.h);
-}
-
-void os_mutex_unlock(OS_Mutex m) {
-    if (m.h) LeaveCriticalSection((CRITICAL_SECTION *)m.h);
-}
+void os_mutex_lock(OS_Mutex m) { if (m.h) EnterCriticalSection((CRITICAL_SECTION *)m.h); }
+void os_mutex_unlock(OS_Mutex m) { if (m.h) LeaveCriticalSection((CRITICAL_SECTION *)m.h); }
 
 OS_Cond os_cond_create(void) {
     CONDITION_VARIABLE *cv = (CONDITION_VARIABLE *)os_mem_calloc(1, sizeof(CONDITION_VARIABLE));
@@ -92,23 +85,11 @@ OS_Cond os_cond_create(void) {
     return c;
 }
 
-void os_cond_destroy(OS_Cond c) {
-    if (c.h) os_mem_free(c.h);
-}
-
-void os_cond_wait(OS_Cond c, OS_Mutex m) {
-    if (c.h && m.h) {
-        SleepConditionVariableCS((CONDITION_VARIABLE *)c.h, (CRITICAL_SECTION *)m.h, INFINITE);
-    }
-}
-
-void os_cond_signal(OS_Cond c) {
-    if (c.h) WakeConditionVariable((CONDITION_VARIABLE *)c.h);
-}
-
-void os_cond_broadcast(OS_Cond c) {
-    if (c.h) WakeAllConditionVariable((CONDITION_VARIABLE *)c.h);
-}
+void os_cond_destroy(OS_Cond c) { if (c.h) os_mem_free(c.h); }
+void os_delay_ms(i32 ms) { if (ms > 0) Sleep((DWORD)ms); }
+void os_cond_wait(OS_Cond c, OS_Mutex m) { if (c.h && m.h) SleepConditionVariableCS((CONDITION_VARIABLE *)c.h, (CRITICAL_SECTION *)m.h, INFINITE); }
+void os_cond_signal(OS_Cond c) { if (c.h) WakeConditionVariable((CONDITION_VARIABLE *)c.h); }
+void os_cond_broadcast(OS_Cond c) { if (c.h) WakeAllConditionVariable((CONDITION_VARIABLE *)c.h); }
 
 typedef struct {
     OS_ThreadFn fn;
@@ -546,11 +527,49 @@ static b32 winhttp_open_req(HINTERNET sess, const wchar_t *verb, const char *url
         return 0;
     }
 
-    DWORD rpol = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &rpol, sizeof(rpol));
+    b32 direct = os_gate_direct(url);
+    DWORD rpol = direct ? WINHTTP_OPTION_REDIRECT_POLICY_NEVER : WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    if (!WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &rpol, sizeof(rpol)) && direct) {
+        WinHttpCloseHandle(req);
+        WinHttpCloseHandle(conn);
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Cannot disable redirects");
+        return 0;
+    }
     *out_conn = conn;
     *out_req = req;
     return 1;
+}
+
+static i32 winhttp_headers(HINTERNET req, OS_HttpPermit *p, i32 *out_status) {
+    DWORD status = 0;
+    DWORD size = sizeof(status);
+    WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
+    *out_status = (i32)status;
+    i32 retry = 0;
+    wchar_t wide[WINHTTP_LM_WIDE_CAP];
+    size = sizeof(wide);
+    if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CUSTOM, L"Retry-After",
+                            wide, &size, WINHTTP_NO_HEADER_INDEX)) {
+        char value[WINHTTP_LM_WIDE_CAP];
+        win32_wide_to_utf8(wide, (int)wstr_len(wide), value, sizeof(value));
+        retry = os_http_retry_seconds(str_from_cstr(value));
+    }
+    os_gate_headers(p, *out_status, retry);
+    return retry;
+}
+
+static b32 winhttp_begin_get(const char *url, HINTERNET *out_conn, HINTERNET *out_req, char out_err[ERR_CAP]) {
+    if (!str_url_is_http(url)) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Invalid HTTP URL");
+        return 0;
+    }
+    HINTERNET sess = winhttp_get_session();
+    if (!sess) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "WinHttpOpen failed");
+        return 0;
+    }
+    return winhttp_open_req(sess, L"GET", url, out_conn, out_req, out_err);
 }
 
 b32 os_http_get_sync(const char *url, const char *if_modified_since, isize max_bytes,
@@ -566,16 +585,23 @@ b32 os_http_get_sync(const char *url, const char *if_modified_since, isize max_b
         if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Invalid HTTP arguments");
         return 0;
     }
+    if (!str_url_is_http(url)) {
+        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Invalid HTTP URL");
+        return 0;
+    }
 
-    HINTERNET sess = winhttp_get_session();
-    if (!sess) {
-        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "WinHttpOpen failed");
+    OS_HttpPermit p = {0};
+    if (!os_gate_begin(&p, url, out_status)) {
+        if (*out_status == OS_HTTP_DENIED && out_err) {
+            cstr_copy_cstr(out_err, ERR_CAP, "Request blocked after repeated errors");
+        }
         return 0;
     }
 
     HINTERNET conn = 0;
     HINTERNET req = 0;
-    if (!winhttp_open_req(sess, L"GET", url, &conn, &req, out_err)) {
+    if (!winhttp_begin_get(url, &conn, &req, out_err)) {
+        os_gate_finish(&p, 0, 0);
         return 0;
     }
 
@@ -590,12 +616,7 @@ b32 os_http_get_sync(const char *url, const char *if_modified_since, isize max_b
     b32 ok = 0;
     if (WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(req, 0)) {
-        DWORD status = 0;
-        DWORD status_sz = sizeof(status);
-        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
-        *out_status = (i32)status;
-
+        winhttp_headers(req, &p, out_status);
         if (out_lm) {
             wchar_t wlm[WINHTTP_LM_WIDE_CAP] = {0};
             DWORD lm_sz = sizeof(wlm);
@@ -662,6 +683,7 @@ b32 os_http_get_sync(const char *url, const char *if_modified_since, isize max_b
         if (out_err) cstr_fmt(out_err, ERR_CAP, "HTTP error (%u)", (u32)GetLastError());
     }
 
+    os_gate_finish(&p, *out_status, ok);
     WinHttpCloseHandle(req);
     WinHttpCloseHandle(conn);
     return ok;
@@ -672,29 +694,33 @@ b32 os_http_get_stream(const char *url, isize max_bytes,
                        i32 *out_status, char out_err[ERR_CAP]) {
     if (out_status) *out_status = 0;
     if (out_err) out_err[0] = 0;
-    if (!url || !url[0] || !on_chunk) {
+    if (!on_chunk || !str_url_is_http(url)) {
         if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Invalid HTTP stream arguments");
         return 0;
     }
-    HINTERNET sess = winhttp_get_session();
-    if (!sess) {
-        if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "WinHttpOpen failed");
+    OS_HttpPermit p = {0};
+    i32 local_status = 0;
+    if (!out_status) out_status = &local_status;
+    if (!os_gate_stream_begin(&p, url, out_status, on_chunk, ctx)) {
+        if (*out_status == OS_HTTP_DENIED && out_err) cstr_copy_cstr(out_err, ERR_CAP, "Request blocked after repeated errors");
         return 0;
     }
     HINTERNET conn = 0;
     HINTERNET req = 0;
-    if (!winhttp_open_req(sess, L"GET", url, &conn, &req, out_err)) {
+    if (!winhttp_begin_get(url, &conn, &req, out_err)) {
+        os_gate_finish(&p, 0, 0);
         return 0;
     }
-
     b32 ok = 0;
+    b32 canceled = 0;
     if (WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(req, 0)) {
-        DWORD status = 0;
-        DWORD status_sz = sizeof(status);
-        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
-        if (out_status) *out_status = (i32)status;
+        i32 retry = winhttp_headers(req, &p, out_status);
+        if (*out_status >= HTTP_BAD_REQUEST) {
+            if (out_err && retry > 0) cstr_fmt(out_err, ERR_CAP, "HTTP %d retry-after=%d", *out_status, retry);
+            else if (out_err) cstr_fmt(out_err, ERR_CAP, "HTTP %d", *out_status);
+            goto finish;
+        }
 
         isize content_len = -1;
         wchar_t wcl[WINHTTP_CL_WIDE_CAP] = {0};
@@ -713,6 +739,7 @@ b32 os_http_get_stream(const char *url, isize max_bytes,
         if (!chunk_buf) {
             if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Out of memory");
         } else if (!on_chunk(0, 0, content_len, ctx)) {
+            canceled = 1;
             if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Aborted");
         } else {
             isize total = 0;
@@ -744,8 +771,8 @@ b32 os_http_get_stream(const char *url, isize max_bytes,
                         break;
                     }
                     if (!on_chunk(chunk_buf, (isize)got, content_len, ctx)) {
+                        canceled = failed = 1;
                         if (out_err) cstr_copy_cstr(out_err, ERR_CAP, "Aborted");
-                        failed = 1;
                         break;
                     }
                     total += (isize)got;
@@ -760,13 +787,15 @@ b32 os_http_get_stream(const char *url, isize max_bytes,
         if (out_err) cstr_fmt(out_err, ERR_CAP, "HTTP error (%u)", (u32)GetLastError());
     }
 
+finish:
+    os_gate_finish(&p, canceled ? OS_HTTP_CANCELED : *out_status, ok);
     WinHttpCloseHandle(req);
     WinHttpCloseHandle(conn);
     return ok;
 }
-
+#include "platform/os_win32_range.h"
 void os_http_preconnect(const char *origin_url) {
-    if (!origin_url || !origin_url[0]) return;
+    if (os_gate_enabled() || !origin_url || !origin_url[0]) return;
     HINTERNET sess = winhttp_get_session();
     if (!sess) return;
 
@@ -791,6 +820,7 @@ static void winhttp_batch_drain(OS_HttpBatchPullFn pull_fn, OS_HttpBatchDoneFn d
         char err[ERR_CAP];
         b32 ok = os_http_get_sync(req.url, 0, req.max_bytes, &body, &len, &status, lm, err);
         done_fn(req.user_id, ok, status, ok ? body : 0, ok ? len : 0, ctx);
+        if (status == OS_HTTP_DEFERRED) break;
     }
 }
 
@@ -902,15 +932,17 @@ void os_http_get_batch(OS_HttpBatchPullFn pull_fn, OS_HttpBatchDoneFn done_fn, v
 }
 
 void os_http_batch_wake(void) {
-    if (!g_batch_pool.inited) return;
-    EnterCriticalSection(&g_batch_pool.mu);
-    if (g_batch_pool.batch_active) {
-        g_batch_pool.batch_gen++;
-        WakeAllConditionVariable(&g_batch_pool.work_cv);
+    AcquireSRWLockShared(&g_http_init_lock);
+    if (g_batch_pool.inited) {
+        EnterCriticalSection(&g_batch_pool.mu);
+        if (g_batch_pool.batch_active) {
+            g_batch_pool.batch_gen++;
+            WakeAllConditionVariable(&g_batch_pool.work_cv);
+        }
+        LeaveCriticalSection(&g_batch_pool.mu);
     }
-    LeaveCriticalSection(&g_batch_pool.mu);
+    ReleaseSRWLockShared(&g_http_init_lock);
 }
-
 typedef BOOL (WINAPI *WinGetSaveFileNameWFn)(LPOPENFILENAMEW);
 
 b32 os_dialog_save_file(const char *title, const char *initial_dir, const char *default_name,

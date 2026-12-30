@@ -178,6 +178,13 @@ void os_cond_destroy(OS_Cond c) {
     os_mem_free(c.h);
 }
 
+void os_delay_ms(i32 ms) {
+    if (ms <= 0) return;
+    enum { kMillis = 1000 };
+    struct timespec delay = {ms / kMillis, (ms % kMillis) * (LINUX_NS_PER_SEC_U64 / kMillis)};
+    while (nanosleep(&delay, &delay) && errno == EINTR) {}
+}
+
 void os_cond_wait(OS_Cond c, OS_Mutex m) {
     if (c.h && m.h) {
         pthread_cond_wait((pthread_cond_t *)c.h, (pthread_mutex_t *)m.h);

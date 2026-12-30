@@ -374,10 +374,22 @@ typedef struct {
     b32            has_audio;
     f64            hud_until;
     f64            started_at;
+    b32            vid_open_pending;
+    b32            failed;
+    i32            fail_http_status;
+    i32            fail_retry_after;
     b32            vid_ready;
     i32            vid_w, vid_h;
     f64            vid_pos;
 } HoverMediaState;
+
+enum {
+    MAX_FAILED_VID_CACHE   = 8,
+    CDN_RETRY_MIN_SEC      = 15,
+    CDN_RETRY_DEF_SEC      = 60,
+    CDN_RETRY_MAX_SEC      = 3600,
+    VID_FAIL_COOLDOWN_SEC  = 30,
+};
 
 typedef struct {
     b32            used;
@@ -390,6 +402,8 @@ typedef struct {
 
 typedef struct {
     b32  active;
+    f64  started_at;
+    b32  meta_rejected;
     char video_id[EMBED_ITEM_ID_CAP];
     u64  thumb_hash;
     char thumb_url[EMBED_URL_CAP];
@@ -530,7 +544,45 @@ typedef struct {
 
     ThreadReadMark read_marks[MAX_READ_THREADS];
     i32            read_mark_count;
+
+    u64            failed_vid_hash[MAX_FAILED_VID_CACHE];
+    f64            failed_vid_until[MAX_FAILED_VID_CACHE];
+    i32            failed_vid_next;
+    f64            cdn_rate_limit_until;
 } AppState;
+
+static inline b32 app_vid_in_fail_cooldown(const AppState *app, u64 media_hash, f64 now_sec) {
+    if (!app || media_hash == 0) return 0;
+    for (i32 i = 0; i < MAX_FAILED_VID_CACHE; ++i) {
+        if (app->failed_vid_hash[i] == media_hash && now_sec < app->failed_vid_until[i]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static inline void app_record_vid_failure(AppState *app, u64 media_hash, i32 http_status,
+                                          i32 retry_after_sec, f64 now_sec) {
+    if (!app) return;
+    if (http_status == HTTP_TOO_MANY_REQUESTS) {
+        i32 wait_s = (retry_after_sec > 0) ? retry_after_sec : CDN_RETRY_DEF_SEC;
+        wait_s = i32_clamp(CDN_RETRY_MIN_SEC, wait_s, CDN_RETRY_MAX_SEC);
+        f64 until = now_sec + (f64)wait_s;
+        if (until > app->cdn_rate_limit_until) app->cdn_rate_limit_until = until;
+        return;
+    }
+    if (media_hash == 0) return;
+    for (i32 i = 0; i < MAX_FAILED_VID_CACHE; ++i) {
+        if (app->failed_vid_hash[i] == media_hash) {
+            app->failed_vid_until[i] = now_sec + (f64)VID_FAIL_COOLDOWN_SEC;
+            return;
+        }
+    }
+    i32 slot = app->failed_vid_next % MAX_FAILED_VID_CACHE;
+    app->failed_vid_next++;
+    app->failed_vid_hash[slot] = media_hash;
+    app->failed_vid_until[slot] = now_sec + (f64)VID_FAIL_COOLDOWN_SEC;
+}
 
 /* ---- Inline Helpers on AppState / BrowserTab ---- */
 
@@ -628,6 +680,9 @@ static inline const Board *app_find_board(const AppState *app, const char *code)
     }
     return 0;
 }
+
+static const f64 HOVER_COLD_DEBOUNCE_SEC = 0.085;
+YtMetaCacheSlot *chan_yt_meta_ensure(AppState *app, const char *video_id);
 
 /* ---- Public Core Lifecycle API ---- */
 

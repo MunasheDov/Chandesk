@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.12 (2026-12-29)
+- Added a centralized network scheduler and HTTP gate across API, CDN, thumbnail batch, media, video, embed, and updater transfers with per-origin concurrency caps, request pacing, shared `429`/`503` cooldowns, and full `Retry-After` parsing (seconds and HTTP-date).
+- Deduplicated concurrent identical API and prefetch requests, isolated failed image retry backoff from the pixel cache LRU to prevent retry loops, and prioritized visible/urgent media loads over background prefetches.
+- Streamed MP4 videos progressively on Windows through a custom Media Foundation byte stream backed by the shared HTTP gate and disk cache, with automatic HTTP Range tail-`moov` fetching for non-faststart MP4s.
+- Added a live network activity and cooldown readout to the status bar, raised the auto-refresh minimum to 10s, reduced initial catalog thumbnail prefetching, and fixed overdraw/ghost-tile rendering in the RAM treemap.
+
 ## v0.1.11 (2026-12-29)
 - Streamed hover and inline videos progressively on both Linux (GStreamer `appsrc`) and Windows (progressive WebM + Media Foundation) so playback starts on the initial chunks instead of waiting for full downloads.
 - Shared watched videos with the persistent media disk cache for instant replays and Save/Copy reuse, and added immediate mid-flight download cancellation when leaving a hover preview.

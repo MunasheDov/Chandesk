@@ -15,9 +15,10 @@ enum {
     CHAN_DEFAULT_THUMB_MAX       = 148,
     CHAN_DEFAULT_OP_THUMB_MAX    = 250,
     CHAN_DEFAULT_REPLY_THUMB_MAX = 125,
-    CHAN_DEFAULT_PREFETCH_N      = 160,
-    CHAN_THREAD_THUMB_PREFETCH_N = 160,
-    CHAN_HOVER_THUMB_PREFETCH_N  = 32,
+    CHAN_DEFAULT_PREFETCH_N      = 36,
+    CHAN_THREAD_THUMB_PREFETCH_N = 32,
+    CHAN_HOVER_THUMB_PREFETCH_N  = 12,
+    CHAN_THROTTLE_RETRY_MAX      = 2,
     CHAN_GIF_MIN_DELAY_MS        = 20,
     CHAN_GIF_DEF_DELAY_MS        = 80,
     CHAN_JOB_PRI_HIGH            = 0,
@@ -129,6 +130,13 @@ typedef struct {
 } ChanHttpResult;
 
 /* Implemented in app/chan_jobs.c (or mocked in app/test_core.c) */
+typedef struct {
+    u64 starts, throttles;
+    i32 active;
+    f64 api_until, cdn_until, other_until;
+} ChanNetStats;
+ChanNetStats chan_net_stats(void);
+void         chan_net_allow_retry(const char *url);
 void          chan_jobs_init(void);
 void          chan_jobs_shutdown(void);
 void          chan_schedule_cache_prune(void);

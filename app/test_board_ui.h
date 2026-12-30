@@ -279,7 +279,7 @@ static void test_aggressive_thumb_prefetch(void) {
     g_mock_config_len = 0;
     AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
     app_init(app);
-    CHECK(app->tw.catalog_prefetch_n == 160);
+    CHECK(app->tw.catalog_prefetch_n == 36);
     CHECK(app->tw.idle_thumb_evict_sec >= 180.0);
 
     /* Build a 60-thread catalog with media on every OP and on every last_reply */
@@ -340,7 +340,7 @@ static void test_aggressive_thumb_prefetch(void) {
     canvas_init(&cv, fb, W, H);
     app_update_and_render(app, &inp, &cv, 1.0);
     CHECK(g_mock_prefetch_batch_calls >= 1);
-    CHECK(g_mock_prefetch_batch_items >= 28);
+    CHECK(g_mock_prefetch_batch_items >= 12);
     CHECK(g_mock_prefetch_last_urg == CHAN_THUMB_URG_NEAR);
     CHECK(app->scroll_blit.had_pending_media == 1);
 
@@ -618,4 +618,103 @@ static void test_url_cache_path(void) {
     CHECK(str_ends_with(str_from_cstr(p3), STR(".bin")));
     CHECK(base_url_cache_path("/tmp/cache", "https://cdn.example/video/a.toolongext", p3, (isize)sizeof(p3)));
     CHECK(str_ends_with(str_from_cstr(p3), STR(".bin")));
+
+    /* Regression: cold video hover debounce, zero retry storm on failure, and HTTP 429 backoff */
+    AppState *app = (AppState *)os_mem_calloc(1, sizeof(AppState));
+    app_init(app);
+    i32 W = 800, H = 600;
+    u32 *fb = (u32 *)os_mem_calloc((usize)W * (usize)H, sizeof(u32));
+    SwCanvas cv = {0};
+    OS_Input inp = {0};
+    inp.win_w = W;
+    inp.win_h = H;
+    inp.focused = 1;
+    inp.mouse_in_window = 1;
+    inp.mouse_x = 120;
+    inp.mouse_y = 200;
+
+    Post vp1 = {0};
+    vp1.has_tim = 1;
+    vp1.tim = 1001;
+    vp1.ext = STR(".webm");
+    vp1.w = 640;
+    vp1.h = 480;
+    vp1.media_url = STR("https://i.4cdn.org/wsg/1001.webm");
+    vp1.media_hash = hash64_str(vp1.media_url);
+
+    Post vp2 = vp1;
+    vp2.tim = 1002;
+    vp2.media_url = STR("https://i.4cdn.org/wsg/1002.webm");
+    vp2.media_hash = hash64_str(vp2.media_url);
+
+    /* 1. Cold video hover debounces for 85ms before calling os_video_open */
+    g_mock_vid_is_cached = 0;
+    g_mock_vid_frame_use_override = 1;
+    g_mock_vid_frame_override = (OS_VideoFrame){ .failed = 1, .http_status = HTTP_NOT_FOUND };
+    u32 opens0 = g_mock_vid_open_count;
+    app->last_time_sec = 10.0;
+    hover_media_trigger(app, &vp1, &inp);
+    CHECK(app->hover_media.active == 1 && app->hover_media.vid_open_pending == 1);
+    CHECK(g_mock_vid_open_count == opens0);
+    b32 nr = 0;
+    canvas_init(&cv, fb, W, H);
+    draw_hover_media_overlay(app, &cv, 10.04, &nr);
+    CHECK(g_mock_vid_open_count == opens0); /* Still debouncing at 40ms */
+    draw_hover_media_overlay(app, &cv, 10.10, &nr);
+    CHECK(g_mock_vid_open_count == opens0 + 1); /* Fired once at 100ms, immediately saw 404 */
+    CHECK(app->hover_media.active == 1 && app->hover_media.failed == 1);
+
+    /* 2. Staying hovered for 10 frames MUST NOT re-open (fixes 60 FPS retry storm) */
+    for (i32 f = 0; f < 10; ++f) {
+        app->last_time_sec = 10.12 + (f64)f * 0.016;
+        hover_media_trigger(app, &vp1, &inp);
+        canvas_init(&cv, fb, W, H);
+        draw_hover_media_overlay(app, &cv, app->last_time_sec, &nr);
+    }
+    CHECK(g_mock_vid_open_count == opens0 + 1);
+
+    /* Leaving and re-hovering same failed video within 30s cooldown also stays quiet */
+    hover_media_stop(app);
+    app->last_time_sec = 15.0;
+    hover_media_trigger(app, &vp1, &inp);
+    CHECK(app->hover_media.failed == 1 && g_mock_vid_open_count == opens0 + 1);
+
+    /* 3. HTTP 429 latches global CDN backoff while still allowing cached videos to play */
+    hover_media_stop(app);
+    g_mock_vid_frame_override = (OS_VideoFrame){
+        .failed = 1, .http_status = HTTP_TOO_MANY_REQUESTS, .retry_after_sec = 120,
+    };
+    app->last_time_sec = 20.0;
+    hover_media_trigger(app, &vp2, &inp);
+    canvas_init(&cv, fb, W, H);
+    draw_hover_media_overlay(app, &cv, 20.10, &nr);
+    CHECK(g_mock_vid_open_count == opens0 + 2);
+    CHECK(app->cdn_rate_limit_until >= 139.0);
+    CHECK(str_contains_nocase(str_from_cstr(app->status_msg), STR("429")));
+
+    /* Another uncached video during 429 window makes 0 network opens */
+    hover_media_stop(app);
+    Post vp3 = vp1;
+    vp3.tim = 1003;
+    vp3.media_url = STR("https://i.4cdn.org/wsg/1003.webm");
+    vp3.media_hash = hash64_str(vp3.media_url);
+    app->last_time_sec = 25.0;
+    hover_media_trigger(app, &vp3, &inp);
+    CHECK(app->hover_media.failed == 1 && app->hover_media.fail_http_status == HTTP_TOO_MANY_REQUESTS);
+    CHECK(g_mock_vid_open_count == opens0 + 2);
+
+    /* Cached video during 429 window opens immediately (0ms, no network hit) */
+    hover_media_stop(app);
+    g_mock_vid_is_cached = 1;
+    g_mock_vid_frame_override = (OS_VideoFrame){ .ready = 1, .playing = 1, .w = 320, .h = 240 };
+    app->last_time_sec = 26.0;
+    hover_media_trigger(app, &vp3, &inp);
+    CHECK(app->hover_media.failed == 0 && app->hover_media.vid_open_pending == 0);
+    CHECK(g_mock_vid_open_count == opens0 + 3);
+
+    g_mock_vid_frame_use_override = 0;
+    g_mock_vid_is_cached = 1;
+    app_shutdown(app);
+    os_mem_free(app);
+    os_mem_free(fb);
 }

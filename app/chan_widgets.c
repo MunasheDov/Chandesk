@@ -86,8 +86,8 @@ static const f32 WID_AS_QUAD_SPD        = 0.045f;
 static const f32 WID_AS_MAX_SPD         = 16000.0f;
 static const f32 WID_AS_EPS             = 0.01f;
 static const f32 WID_AS_WHEEL_EPS       = 0.001f;
-static const f64 WID_SEL_MULTICLICK_SEC = 0.45;
-static const f64 WID_HOVER_LOAD_GRACE_S = 0.30;
+static const f64 WID_SEL_MULTICLICK_SEC   = 0.45;
+static const f64 WID_HOVER_LOAD_GRACE_S   = 0.30;
 
 b32 chan_tick_autoscroll(AppState *app, const BrowserTab *tab, const OS_Input *inp, b32 *out_needs_redraw) {
     if (app->autoscroll.mode == AUTOSCROLL_IDLE) return 0;
@@ -575,6 +575,9 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
 
     b32 new_vf = 0;
     OS_VideoFrame vf = os_video_poll(vp->video, &new_vf);
+    if (vf.failed && vf.http_status == HTTP_TOO_MANY_REQUESTS) {
+        app_record_vid_failure(app, 0, vf.http_status, vf.retry_after_sec, ui->now_sec);
+    }
     if (vf.ready && !vf.playing && !vp->loop) vp->playing = 0;
     if (vp->scrub_state == VSCRUB_GRACE && ui->now_sec >= vp->seek_grace_until) vp->scrub_state = VSCRUB_IDLE;
     if (new_vf && ui->f.needs_redraw) *ui->f.needs_redraw = 1;
@@ -585,15 +588,29 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
     UI_VERIFY_SCOPE_BEGIN(c, CHAN_WT_VIDEO_PLAYER, UI_WK_INTERACTIVE, STR("video"), vid_r,
                           UI_WF_ENABLED | UI_WF_ALLOW_OVERFLOW, __FILE__, __FILE__, __LINE__);
     if (vf.ready && vf.pixels && vf.w > 0 && vf.h > 0) {
-        draw_image_scaled(c, vf.pixels, vf.w, vf.h, vid_r);
+        draw_image_scaled_uncached(c, vf.pixels, vf.w, vf.h, vid_r);
     } else {
         draw_rect_fill(c, vid_r, th->inline_bg);
-        const char *lbl = vf.failed ? failed_lbl : loading_lbl;
+        Str lbl_s;
         i32 px = ui_font_px(z, app->tw.font_ui_sm);
         OS_FontMetrics fm = os_font_metrics(OS_FONT_REGULAR, px);
-        i32 tw = os_text_width(OS_FONT_REGULAR, px, str_from_cstr(lbl));
-        draw_text(c, OS_FONT_REGULAR, px, vid_r.x + (vid_r.w - tw) / 2,
-                  vid_r.y + (vid_r.h - fm.line_height) / 2, str_from_cstr(lbl), th->muted_text);
+        if (vf.failed && vf.http_status == HTTP_TOO_MANY_REQUESTS) {
+            f64 cdn_until = app_cdn_rate_limit_until(app);
+            i32 rem = cdn_until > ui->now_sec ? (i32)(cdn_until - ui->now_sec) : vf.retry_after_sec;
+            lbl_s = (rem > 0)
+                        ? str_fmt(&app->frame, "CDN rate limited (HTTP 429, %dm %ds)",
+                                  rem / WID_SEC_PER_MIN, rem % WID_SEC_PER_MIN)
+                        : STR("CDN rate limited (HTTP 429)");
+            if (os_text_width(OS_FONT_REGULAR, px, lbl_s) > vid_r.w - WID_TIME_PAD_MIN * 2) {
+                lbl_s = (rem > 0) ? str_fmt(&app->frame, "HTTP 429 (%dm %ds)", rem / WID_SEC_PER_MIN, rem % WID_SEC_PER_MIN) : STR("HTTP 429");
+            }
+        } else {
+            lbl_s = str_from_cstr(vf.failed ? failed_lbl : loading_lbl);
+        }
+        i32 tw = os_text_width(OS_FONT_REGULAR, px, lbl_s);
+        canvas_push_clip(c, vid_r);
+        draw_text(c, OS_FONT_REGULAR, px, vid_r.x + (vid_r.w - tw) / 2, vid_r.y + (vid_r.h - fm.line_height) / 2, lbl_s, th->muted_text);
+        canvas_pop_clip(c);
     }
     draw_rect_outline(c, vid_r, th->preview_border, 1);
 
@@ -723,35 +740,6 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
     return close_clicked;
 }
 
-void hover_media_trigger(AppState *app, const Post *p, const OS_Input *inp) {
-    if (!app || !p || !post_has_media(p)) return;
-    app->hover_yt.active = 0;
-    HoverMediaState *hm = &app->hover_media;
-    if (!hm->active || hm->media_hash != p->media_hash) {
-        hover_media_stop(app);
-        hm->active = 1;
-        hm->media_hash = p->media_hash;
-        cstr_copy(hm->url, (isize)sizeof(hm->url), p->media_url);
-        hm->nat_w = i32_max(1, p->w);
-        hm->nat_h = i32_max(1, p->h);
-        hm->is_video = post_is_video(p);
-        hm->is_gif = post_is_gif(p);
-        hm->place_right = (inp->mouse_x < inp->win_w / 2);
-        hm->started_at = (app->last_time_sec > 0.0) ? app->last_time_sec : os_now_sec();
-        hm->vid_ready = 0;
-        hm->vid_w = 0;
-        hm->vid_h = 0;
-        hm->vid_pos = 0.0;
-        if (hm->is_video && hm->url[0]) {
-            PROF_BEGIN("os_video_open");
-            hm->video = os_video_open(hm->url, app->volume, 1);
-            PROF_END();
-        }
-    }
-    hm->anchor_x = inp->mouse_x;
-    hm->anchor_y = inp->mouse_y;
-}
-
 isize wrap_next_line(Str text, isize start, OS_FontStyle st, i32 px, i32 max_w,
                      isize bold_end, i32 *out_w) {
     if (out_w) *out_w = 0;
@@ -869,9 +857,22 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
 
     const u32 *pixels = 0;
     i32 src_w = 0, src_h = 0;
-    b32 ready = 0, failed = 0;
+    b32 ready = 0, failed = hm->failed;
+    i32 fail_status = hm->fail_http_status;
+    i32 fail_retry = hm->fail_retry_after;
 
-    if (hm->is_video) {
+    if (!failed && hm->is_video) {
+        if (hm->vid_open_pending) {
+            *out_needs_redraw = 1;
+            if ((now_sec - hm->started_at) < HOVER_COLD_DEBOUNCE_SEC) {
+                PROF_END();
+                return;
+            }
+            hm->vid_open_pending = 0;
+            PROF_BEGIN("os_video_open");
+            hm->video = os_video_open(hm->url, app->volume, 1);
+            PROF_END();
+        }
         b32 new_vf = 0;
         OS_VideoFrame vf = os_video_poll(hm->video, &new_vf);
         if (vf.has_audio && !hm->has_audio) {
@@ -880,6 +881,8 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
         }
         ready = vf.ready;
         failed = vf.failed;
+        fail_status = vf.http_status;
+        fail_retry = vf.retry_after_sec;
         pixels = vf.pixels;
         src_w = vf.w;
         src_h = vf.h;
@@ -888,8 +891,15 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
         hm->vid_h = vf.h;
         hm->vid_pos = vf.pos_sec;
         if (!failed) *out_needs_redraw = 1;
-    } else {
-        ChanImageView iv = chan_image_request(hm->media_hash, hm->url, max_w, max_h, 0, now_sec, out_needs_redraw);
+    } else if (!failed) {
+        b32 probing = now_sec - hm->started_at < HOVER_COLD_DEBOUNCE_SEC;
+        ChanImageView iv = chan_image_request(hm->media_hash, probing ? 0 : hm->url,
+                                              max_w, max_h, 0, now_sec, out_needs_redraw);
+        if (probing && !iv.ready) {
+            *out_needs_redraw = 1;
+            PROF_END();
+            return;
+        }
         ready = iv.ready;
         failed = iv.failed;
         pixels = iv.pixels;
@@ -898,16 +908,41 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
     }
 
     if (failed) {
-        hover_media_stop(app);
-        PROF_END();
-        return;
+        if (!hm->failed) {
+            if (hm->video.id != 0) {
+                os_video_close(hm->video);
+                hm->video.id = 0;
+            }
+            hm->vid_open_pending = 0;
+            hm->failed = 1;
+            hm->fail_http_status = fail_status;
+            hm->fail_retry_after = fail_retry;
+            if (hm->is_video) {
+                app_record_vid_failure(app, hm->media_hash, fail_status, fail_retry, now_sec);
+                if (fail_status == HTTP_TOO_MANY_REQUESTS) {
+                    f64 cdn_until = app_cdn_rate_limit_until(app);
+                    i32 rem = (cdn_until > now_sec) ? (i32)(cdn_until - now_sec) : fail_retry;
+                    app_set_status(app, "CDN rate limited (HTTP 429) — cached media still works (retry in %dm %ds)",
+                                   rem / WID_SEC_PER_MIN, rem % WID_SEC_PER_MIN);
+                }
+            }
+        }
     }
 
     f32 z = app->zoom;
     i32 ov_px = ui_font_px(z, app->tw.font_ui_md);
     OS_FontMetrics fm_ov = os_font_metrics(OS_FONT_REGULAR, ov_px);
     i32 disp_w = 0, disp_h = 0;
-    if (ready && src_w > 0 && src_h > 0) {
+    Str status_badge = STR_EMPTY;
+    if (hm->failed && hm->fail_http_status == HTTP_TOO_MANY_REQUESTS) {
+        f64 cdn_until = app_cdn_rate_limit_until(app);
+        i32 rem = (cdn_until > now_sec) ? (i32)(cdn_until - now_sec) : hm->fail_retry_after;
+        status_badge = (rem > 0) ? str_fmt(&app->frame, "CDN rate limited (HTTP 429, %dm %ds)", rem / WID_SEC_PER_MIN, rem % WID_SEC_PER_MIN) : STR("CDN rate limited (HTTP 429)");
+    } else if (hm->failed) {
+        status_badge = (hm->fail_http_status == HTTP_NOT_FOUND) ? STR("Media not found (HTTP 404)")
+                     : (hm->fail_http_status >= HTTP_BAD_REQUEST) ? str_fmt(&app->frame, "Media unavailable (HTTP %d)", hm->fail_http_status)
+                     : (hm->is_video ? STR("Video unavailable") : STR("Image unavailable"));
+    } else if (ready && src_w > 0 && src_h > 0) {
         f32 sc = f32_min(1.0f, f32_min((f32)max_w / (f32)src_w, (f32)max_h / (f32)src_h));
         disp_w = i32_max(HOVER_MEDIA_DISP_MIN, (i32)((f32)src_w * sc + 0.5f));
         disp_h = i32_max(HOVER_MEDIA_DISP_MIN, (i32)((f32)src_h * sc + 0.5f));
@@ -916,14 +951,17 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
             PROF_END();
             return;
         }
-        Str badge = str_fmt(&app->frame, "Loading %s (%dx%d)…",
-                            hm->is_video ? "video" : "image", hm->nat_w, hm->nat_h);
-        disp_w = os_text_width(OS_FONT_REGULAR, ov_px, badge) + ui_sc(z, kHoverMediaLoadPadW, HOVER_MEDIA_LOAD_PAD_W);
+        status_badge = str_fmt(&app->frame, "Loading %s (%dx%d)…",
+                               hm->is_video ? "video" : "image", hm->nat_w, hm->nat_h);
+    }
+    if (status_badge.len > 0) {
+        disp_w = os_text_width(OS_FONT_REGULAR, ov_px, status_badge) + ui_sc(z, kHoverMediaLoadPadW, HOVER_MEDIA_LOAD_PAD_W);
+        disp_w = i32_min(disp_w, i32_max(HOVER_MEDIA_DISP_MIN, c->w - HOVER_MEDIA_CLAMP_X * 2 - 2));
         disp_h = fm_ov.line_height + ui_sc(z, kHoverMediaLoadPadH, HOVER_MEDIA_LOAD_PAD_H);
     }
 
     i32 px = hm->place_right ? (hm->anchor_x + gap) : (hm->anchor_x - gap - disp_w);
-    px = i32_clamp(HOVER_MEDIA_CLAMP_X, px, i32_max(HOVER_MEDIA_CLAMP_X, c->w - disp_w - HOVER_MEDIA_CLAMP_X));
+    px = i32_clamp(HOVER_MEDIA_CLAMP_X, px, i32_max(HOVER_MEDIA_CLAMP_X, c->w - (disp_w + 2) - HOVER_MEDIA_CLAMP_X));
     i32 py = i32_clamp(HOVER_MEDIA_CLAMP_Y, hm->anchor_y - disp_h / 2, i32_max(HOVER_MEDIA_CLAMP_Y, c->h - disp_h - HOVER_MEDIA_CLAMP_Y));
 
     Rect box = rect_make(px, py, disp_w + 2, disp_h + 2);
@@ -932,12 +970,12 @@ void draw_hover_media_overlay(AppState *app, SwCanvas *c, f64 now_sec, b32 *out_
     draw_rect_fill(c, box, rgb_hex(HOVER_MEDIA_BG_HEX));
 
     if (ready && pixels) {
-        draw_image_scaled(c, pixels, src_w, src_h, rect_make(px + 1, py + 1, disp_w, disp_h));
+        if (hm->is_video) draw_image_scaled_uncached(c, pixels, src_w, src_h, rect_make(px + 1, py + 1, disp_w, disp_h));
+        else draw_image_scaled(c, pixels, src_w, src_h, rect_make(px + 1, py + 1, disp_w, disp_h));
     } else {
-        Str badge = str_fmt(&app->frame, "Loading %s (%dx%d)…",
-                            hm->is_video ? "video" : "image", hm->nat_w, hm->nat_h);
-        draw_text(c, OS_FONT_REGULAR, ov_px, px + ui_sc(z, kHoverMediaTextX, HOVER_MEDIA_TEXT_X_MIN),
-                  py + 1 + (disp_h - fm_ov.line_height) / 2, badge, rgb_hex(HOVER_MEDIA_FG_HEX));
+        canvas_push_clip(c, rect_pad(box, 1));
+        draw_text(c, OS_FONT_REGULAR, ov_px, px + ui_sc(z, kHoverMediaTextX, HOVER_MEDIA_TEXT_X_MIN), py + 1 + (disp_h - fm_ov.line_height) / 2, status_badge, rgb_hex(HOVER_MEDIA_FG_HEX));
+        canvas_pop_clip(c);
     }
     draw_rect_outline(c, box, app_theme(app)->bar_border, 1);
 

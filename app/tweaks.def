@@ -59,7 +59,7 @@ f64  boards_ttl_sec     86400.0    60.0 604800.0
 f64  boards_defer_sec       1.15    1.0    30.0
 f64  hover_prefetch_sec     0.18    0.05    2.0
 f64  api_min_interval_sec   1.15    1.0    10.0
-f64  auto_refresh_sec      30.0     5.0   600.0
+f64  auto_refresh_sec      30.0    10.0   600.0
 f64  cache_prune_delay_sec  5.0     1.0   120.0
 f64  mem_trim_delay_sec     8.0     1.0   300.0
 f64  idle_media_evict_sec   8.0     1.0   600.0
@@ -75,4 +75,4 @@ f64  rss_poll_sec           2.00    0.50   30.0
 # Default Window Size & Prefetch Counts
 i32  default_win_w       1360     640    3840
 i32  default_win_h        860     480    2160
-i32  catalog_prefetch_n   160       8     256
+i32  catalog_prefetch_n    36       8     120

@@ -21,21 +21,29 @@ static void ram_tm_draw_arena_fill(SwCanvas *c, Rect r, Color base_fill, b32 is_
 
     Color slack = oklab_adjust(base_fill, is_light ? kSlackLightDL : kSlackDarkDL, kSlackChroma);
     slack.a = alpha;
-    draw_rect_fill(c, r, slack);
-
-    if (cap_bytes == 0 || used_bytes == 0 || r.w <= 0 || r.h <= 0) return;
+    if (cap_bytes == 0 || used_bytes == 0 || r.w <= 0 || r.h <= 0) {
+        draw_rect_fill(c, r, slack);
+        return;
+    }
     f32 frac = f32_clamp(0.0f, (f32)((f64)used_bytes / (f64)cap_bytes), 1.0f);
     i32 used_w = (i32)((f32)r.w * frac + kRamTmHalf);
-    if (used_w <= 0) return;
+    if (used_w <= 0) {
+        draw_rect_fill(c, r, slack);
+        return;
+    }
     if (used_w > r.w) used_w = r.w;
 
     Color used_col = base_fill;
     used_col.a = alpha;
-    draw_rect_fill(c, rect_make(r.x, r.y, used_w, r.h), used_col);
+    i32 fill_w = (used_w < r.w) ? (used_w - 1) : used_w;
+    if (fill_w > 0) {
+        draw_rect_fill(c, rect_make(r.x, r.y, fill_w, r.h), used_col);
+    }
     if (used_w < r.w) {
         Color edge = oklab_adjust(base_fill, is_light ? kEdgeLightDL : kEdgeDarkDL, kEdgeChroma);
         edge.a = alpha;
         draw_rect_fill(c, rect_make(r.x + used_w - 1, r.y, 1, r.h), edge);
+        draw_rect_fill(c, rect_make(r.x + used_w, r.y, r.w - used_w, r.h), slack);
     }
 }
 
@@ -219,7 +227,7 @@ static void ram_tm_rebuild_layout(RamTreemapState *st, Rect canvas, f32 scale, i
     st->ghost_count = 0;
     if (do_anim) {
         for (i32 i = 0; i < st->old_count && st->ghost_count < RAM_TM_GHOST_CAP; ++i) {
-            if (old_used[i]) continue;
+            if (old_used[i] || st->old_tiles[i].is_dir) continue;
             RamGhostTile *g = &st->ghosts[st->ghost_count++];
             g->x = st->old_tiles[i].x;
             g->y = st->old_tiles[i].y;
@@ -245,6 +253,7 @@ static void ram_tm_rebuild_layout(RamTreemapState *st, Rect canvas, f32 scale, i
             col = ram_cat_leaf_color(m->cat, t->depth, is_light);
         }
         st->old_tiles[i].id = t->id;
+        st->old_tiles[i].is_dir = m->is_dir;
         st->old_tiles[i].x = t->x;
         st->old_tiles[i].y = t->y;
         st->old_tiles[i].w = t->w;

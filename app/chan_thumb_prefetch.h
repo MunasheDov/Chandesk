@@ -6,17 +6,17 @@
  */
 
 enum {
-    PF_CAT_ROWS_AHEAD   = 8,
-    PF_CAT_ROWS_BEHIND  = 3,
-    PF_CAT_BATCH_CAP    = 128,
-    PF_CAT_BG_ROWS      = 8,
-    PF_VIEW_AHEAD_MUL   = 3,
-    PF_VIEW_BEHIND_MUL  = 3,
-    PF_VIEW_BEHIND_DIV  = 2,
-    PF_TH_AHEAD_CAP     = 48,
-    PF_TH_BEHIND_CAP    = 24,
-    PF_TH_BATCH_CAP     = 72,
-    PF_CL_BATCH_CAP     = 96,
+    PF_CAT_ROWS_AHEAD   = 3,
+    PF_CAT_ROWS_BEHIND  = 2,
+    PF_CAT_BATCH_CAP    = 48,
+    PF_CAT_BG_ROWS      = 3,
+    PF_VIEW_AHEAD_MUL   = 2,
+    PF_VIEW_BEHIND_MUL  = 1,
+    PF_VIEW_BEHIND_DIV  = 1,
+    PF_TH_AHEAD_CAP     = 16,
+    PF_TH_BEHIND_CAP    = 8,
+    PF_TH_BATCH_CAP     = 24,
+    PF_CL_BATCH_CAP     = 32,
 };
 
 static inline void chan_pf_push_post(Arena *a, ChanThumbPrefetchItem *items, i32 *count, i32 cap,

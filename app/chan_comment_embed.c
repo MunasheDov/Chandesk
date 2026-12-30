@@ -490,8 +490,7 @@ void tab_collapse_instance_media(BrowserTab *tab, u64 instance_id) {
 }
 
 void tab_expand_instance_media(AppState *app, BrowserTab *tab, u64 instance_id, const Post *p) {
-    if (!tab || !p || !post_has_media(p)) return;
-    if (tab_find_expanded(tab, instance_id)) return;
+    if (!tab || !p || !post_has_media(p) || tab_find_expanded(tab, instance_id)) return;
     i32 slot = -1;
     for (i32 i = 0; i < MAX_EXPANDED_MEDIA; ++i) {
         if (!tab->expanded[i].used) {
@@ -517,33 +516,26 @@ void tab_expand_instance_media(AppState *app, BrowserTab *tab, u64 instance_id, 
         } else {
             char url_c[EMBED_URL_CAP];
             cstr_copy(url_c, (isize)sizeof(url_c), p->media_url);
+            if (app_cdn_video_blocked(app, url_c)) {
+                mem_zero(em, sizeof(*em));
+                return;
+            }
             em->vp.video = os_video_open(url_c, app->volume, 1);
         }
     }
     tab->expanded_count++;
     tab->layout_gen++;
 }
-
 EmbeddedLink *app_find_embed(AppState *app, u64 tab_id, u64 instance_id, i32 tok_idx) {
     if (!app || app->embed_count <= 0) return 0;
     for (i32 i = 0; i < MAX_EMBEDDED_LINKS; ++i) {
         if (app->embeds[i].used && app->embeds[i].tab_id == tab_id &&
-            app->embeds[i].instance_id == instance_id && app->embeds[i].tok_idx == tok_idx) {
-            return &app->embeds[i];
-        }
+            app->embeds[i].instance_id == instance_id && app->embeds[i].tok_idx == tok_idx) return &app->embeds[i];
     }
     return 0;
 }
-
 const EmbeddedLink *app_find_embed_c(const AppState *app, u64 tab_id, u64 instance_id, i32 tok_idx) {
-    if (!app || app->embed_count <= 0) return 0;
-    for (i32 i = 0; i < MAX_EMBEDDED_LINKS; ++i) {
-        if (app->embeds[i].used && app->embeds[i].tab_id == tab_id &&
-            app->embeds[i].instance_id == instance_id && app->embeds[i].tok_idx == tok_idx) {
-            return &app->embeds[i];
-        }
-    }
-    return 0;
+    return app_find_embed((AppState *)app, tab_id, instance_id, tok_idx);
 }
 
 void tab_toggle_embed(AppState *app, BrowserTab *tab, i32 tab_idx, u64 instance_id, i32 tok_idx, Str url) {
@@ -558,7 +550,11 @@ void tab_toggle_embed(AppState *app, BrowserTab *tab, i32 tab_idx, u64 instance_
     b32 is_gif = 0;
     EmbedKind kind = classify_embed_url(url, item_id, &is_gif);
     if (kind == EMBED_NONE) return;
-
+    if (kind == EMBED_VIDEO) {
+        char url_c[EMBED_URL_CAP];
+        cstr_copy(url_c, (isize)sizeof(url_c), url);
+        if (app_cdn_video_blocked(app, url_c)) return;
+    }
     i32 slot = -1;
     for (i32 i = 0; i < MAX_EMBEDDED_LINKS; ++i) {
         if (!app->embeds[i].used) {
@@ -570,7 +566,6 @@ void tab_toggle_embed(AppState *app, BrowserTab *tab, i32 tab_idx, u64 instance_
         app_close_embed(app, tab, &app->embeds[0]);
         slot = 0;
     }
-
     EmbeddedLink *el = &app->embeds[slot];
     mem_zero(el, sizeof(*el));
     el->used = 1;
@@ -600,16 +595,22 @@ void tab_toggle_embed(AppState *app, BrowserTab *tab, i32 tab_idx, u64 instance_
         el->thumb_hash = hash64_str(str_from_cstr(el->meta.thumb_url));
         el->meta.media_w = EMBED_YT_DEF_W;
         el->meta.media_h = EMBED_YT_DEF_H;
-        char api_url[EMBED_YT_API_URL_CAP];
-        cstr_fmt(api_url, (isize)sizeof(api_url),
-                 "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=%s&format=json", el->item_id);
-        el->meta_state = EMBED_META_LOADING;
-        el->meta_req_id = chan_http_fetch_async(CHAN_HTTP_EMBED_YOUTUBE, api_url, 0, "", 0, tab_idx);
+        const YtMetaCacheSlot *slot_yt = chan_yt_meta_ensure(app, el->item_id);
+        if (slot_yt) {
+            el->meta_req_id = slot_yt->req_id;
+            el->meta_state = slot_yt->state;
+            cstr_copy_cstr(el->meta.title, (isize)sizeof(el->meta.title), slot_yt->title);
+            cstr_copy_cstr(el->meta.author, (isize)sizeof(el->meta.author), slot_yt->author);
+        }
     } else if (kind == EMBED_X) {
         char api_url[EMBED_X_API_URL_CAP];
         cstr_fmt(api_url, (isize)sizeof(api_url), "https://api.fxtwitter.com/status/%s", el->item_id);
         el->meta_state = EMBED_META_LOADING;
         el->meta_req_id = chan_http_fetch_async(CHAN_HTTP_EMBED_X, api_url, 0, "", 0, tab_idx);
+    }
+    if ((kind == EMBED_X || kind == EMBED_YOUTUBE) && !el->meta_req_id && el->meta_state != EMBED_META_READY) {
+        el->meta_state = EMBED_META_FAILED;
+        cstr_copy(el->meta_err, (isize)sizeof(el->meta_err), STR("Request queue busy"));
     }
     tab->pending_scroll_media_inst = instance_id;
     tab->pending_scroll_embed_tok = tok_idx;
@@ -900,6 +901,10 @@ i32 render_or_measure_embeds(PostRenderCtx *ctx, i32 x0, i32 y0, i32 max_w, b32 
                             draw_image_scaled(c, iv.pixels, iv.w, iv.h, mr);
                         } else {
                             draw_rect_fill(c, mr, th->input_bg);
+                            Str ph = iv.failed ? STR("Image unavailable") : STR("Loading\xe2\x80\xa6");
+                            canvas_push_clip(c, mr);
+                            draw_text(c, OS_FONT_REGULAR, f12, mr.x + (mr.w - os_text_width(OS_FONT_REGULAR, f12, ph)) / 2, mr.y + (mr.h - fm12.line_height) / 2, ph, th->muted_text);
+                            canvas_pop_clip(c);
                         }
                         draw_rect_outline(c, mr, th->bar_border, 1);
 

@@ -79,6 +79,12 @@ static f64 chan_next_timer_deadline(const AppState *app) {
         f64 p_at = app->last_api_req_t + app->tw.api_min_interval_sec;
         if (next_t <= 0.0 || p_at < next_t) next_t = p_at;
     }
+    ChanNetStats stats = chan_net_stats();
+    f64 now = app->last_time_sec;
+    if (stats.active || stats.api_until > now || stats.cdn_until > now || stats.other_until > now ||
+        app->cdn_rate_limit_until > now) {
+        if (next_t <= 0.0 || now + 1.0 < next_t) next_t = now + 1.0;
+    }
     f64 ram_at = app_ram_treemap_next_refresh_sec(app);
     if (ram_at > 0.0 && (next_t <= 0.0 || ram_at < next_t)) {
         next_t = ram_at;
@@ -254,8 +260,15 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_benc
             }
             if ((!app->prune_done && app->prune_at_sec > 0.0 && now >= app->prune_at_sec) ||
                 (app->mem_trim_at_sec > 0.0 && now >= app->mem_trim_at_sec) ||
-                app->page_cat_pending_board[0]) {
+                app->page_cat_pending_board[0] ||
+                app->boards_refresh_pending ||
+                app->hover_pref_state == HOVER_PREF_ARMED) {
                 app_tick_background_tasks(app, now);
+            }
+            ChanNetStats stats = chan_net_stats();
+            if (stats.active || stats.api_until > now || stats.cdn_until > now || stats.other_until > now ||
+                app->cdn_rate_limit_until > now) {
+                loop.dirty = 1;
             }
         } else if (prewarm_pending && !loop.animating && !loop.dirty &&
                    (now - last_activity_t) >= kPrewarmIdleDelaySec) {

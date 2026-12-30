@@ -9,13 +9,16 @@
 #include "base_os.h"
 
 enum {
-    IMG_CACHE_CAP       = 64,
-    IMG_CACHE_MAX_BYTES = 16u * 1024u * 1024u,
-    IMG_CACHE_MIN_PX    = 1024,
-    IMG_CACHE_MAX_PX    = 1280 * 1024,
-    IMG_CACHE_SIG_NUM2  = 2,
-    IMG_CACHE_SIG_DEN   = 3,
-    IMG_CACHE_SIG_SHIFT = 32,
+    IMG_CACHE_CAP        = 64,
+    IMG_CACHE_MAX_BYTES  = 16u * 1024u * 1024u,
+    IMG_CACHE_MIN_PX     = 1024,
+    IMG_CACHE_MAX_PX     = 1280 * 1024,
+    IMG_CACHE_SIG_HALF   = 2,
+    IMG_CACHE_SIG_THIRD  = 3,
+    IMG_CACHE_SIG_QTR    = 4,
+    IMG_CACHE_SIG_TWO    = 2,
+    IMG_CACHE_SIG_THREE  = 3,
+    IMG_CACHE_SIG_SHIFT  = 32,
 };
 
 #define IMG_CACHE_FNV_OFFSET 14695981039346656037ULL
@@ -47,13 +50,17 @@ static inline u64 img_scale_cache_mix(u64 h, u32 v) {
 }
 
 static inline u64 img_scale_cache_sig(const u32 *src, i32 sw, i32 sh) {
-    usize n = (usize)sw * (usize)sh;
-    u64 h = IMG_CACHE_FNV_OFFSET;
-    h = img_scale_cache_mix(h, src[0]);
-    h = img_scale_cache_mix(h, src[n / (usize)IMG_CACHE_SIG_DEN]);
-    h = img_scale_cache_mix(h, src[((usize)IMG_CACHE_SIG_NUM2 * n) / (usize)IMG_CACHE_SIG_DEN]);
-    h = img_scale_cache_mix(h, src[n - 1u]);
-    return h ^ (h >> IMG_CACHE_SIG_SHIFT);
+    usize w = (usize)sw;
+    usize h = (usize)sh;
+    u64 hval = IMG_CACHE_FNV_OFFSET;
+    hval = img_scale_cache_mix(hval, src[0]);
+    hval = img_scale_cache_mix(hval, src[(h / IMG_CACHE_SIG_THIRD) * w + (w / IMG_CACHE_SIG_THIRD)]);
+    hval = img_scale_cache_mix(hval, src[(h / IMG_CACHE_SIG_QTR) * w + (w / IMG_CACHE_SIG_HALF)]);
+    hval = img_scale_cache_mix(hval, src[(h / IMG_CACHE_SIG_HALF) * w + (w / IMG_CACHE_SIG_HALF)]);
+    hval = img_scale_cache_mix(hval, src[((h * IMG_CACHE_SIG_THREE) / IMG_CACHE_SIG_QTR) * w + (w / IMG_CACHE_SIG_QTR)]);
+    hval = img_scale_cache_mix(hval, src[((h * IMG_CACHE_SIG_TWO) / IMG_CACHE_SIG_THIRD) * w + ((w * IMG_CACHE_SIG_TWO) / IMG_CACHE_SIG_THIRD)]);
+    hval = img_scale_cache_mix(hval, src[w * h - 1u]);
+    return hval ^ (hval >> IMG_CACHE_SIG_SHIFT);
 }
 
 static inline b32 img_scale_cache_eligible(i32 sw, i32 sh, i32 dw, i32 dh) {

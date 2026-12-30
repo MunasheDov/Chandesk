@@ -16,6 +16,51 @@ OS_VideoHandle hover_media_take_video(AppState *app, u64 media_hash) {
     return out;
 }
 
+void hover_media_trigger(AppState *app, const Post *p, const OS_Input *inp) {
+    if (!app || !p || !post_has_media(p)) return;
+    app->hover_yt.active = 0;
+    HoverMediaState *hm = &app->hover_media;
+    if (!hm->active || hm->media_hash != p->media_hash) {
+        hover_media_stop(app);
+        hm->active = 1;
+        hm->media_hash = p->media_hash;
+        cstr_copy(hm->url, (isize)sizeof(hm->url), p->media_url);
+        hm->nat_w = i32_max(1, p->w);
+        hm->nat_h = i32_max(1, p->h);
+        hm->is_video = post_is_video(p);
+        hm->is_gif = post_is_gif(p);
+        hm->place_right = (inp->mouse_x < inp->win_w / 2);
+        f64 now_s = (app->last_time_sec > 0.0) ? app->last_time_sec : os_now_sec();
+        hm->started_at = now_s;
+        hm->vid_open_pending = 0;
+        hm->failed = 0;
+        hm->fail_http_status = 0;
+        hm->fail_retry_after = 0;
+        hm->vid_ready = 0;
+        hm->vid_w = 0;
+        hm->vid_h = 0;
+        hm->vid_pos = 0.0;
+        if (hm->is_video && hm->url[0]) {
+            f64 cdn_until = app_cdn_rate_limit_until(app);
+            if (os_video_is_cached(hm->url)) {
+                PROF_BEGIN("os_video_open");
+                hm->video = os_video_open(hm->url, app->volume, 1);
+                PROF_END();
+            } else if (cdn_until > now_s) {
+                hm->failed = 1;
+                hm->fail_http_status = HTTP_TOO_MANY_REQUESTS;
+                hm->fail_retry_after = (i32)(cdn_until - now_s);
+            } else if (app_vid_in_fail_cooldown(app, hm->media_hash, now_s)) {
+                hm->failed = 1;
+            } else {
+                hm->vid_open_pending = 1;
+            }
+        }
+    }
+    hm->anchor_x = inp->mouse_x;
+    hm->anchor_y = inp->mouse_y;
+}
+
 static void app_schedule_page_catalog(AppState *app, const char *board) {
     if (!app || !board || !board[0]) return;
     CatalogData *cat = app_find_catalog(app, board);
@@ -50,8 +95,9 @@ static void app_tick_page_catalog(AppState *app, f64 now_sec) {
     char url[URL_CAP];
     cstr_fmt(url, (isize)sizeof(url), "https://a.4cdn.org/%s/catalog.json", b);
     const char *ims = (cat && cat->last_modified[0]) ? cat->last_modified : 0;
-    (void)chan_http_fetch_async(CHAN_HTTP_PREFETCH_CATALOG, url, ims, b, 0, IDX_NONE);
-    app->last_api_req_t = now_sec;
+    if (chan_http_fetch_async(CHAN_HTTP_PREFETCH_CATALOG, url, ims, b, 0, IDX_NONE)) {
+        app->last_api_req_t = now_sec;
+    }
 }
 
 Str format_time_delta(Arena *a, i64 now_unix, i64 post_unix) {
@@ -78,33 +124,24 @@ void app_clear_hover_prefetch(AppState *app) {
     app->hover_pref_thread = 0;
 }
 
-static b32 app_has_cached_pref_thread(const AppState *app, const char *board, i64 thread_no, f64 now_sec) {
-    if (!app || !board || !board[0] || thread_no <= 0) return 0;
+static i32 app_pref_thread_index(const AppState *app, const char *board, i64 thread_no) {
     Str b = str_from_cstr(board);
     for (i32 i = 0; i < MAX_PREF_THREADS; ++i) {
         const PrefThreadSlot *s = &app->pref_threads[i];
-        if (s->state == PREF_SLOT_EMPTY || s->thread_no != thread_no) continue;
-        if (!str_eq_nocase(str_from_cstr(s->board), b)) continue;
-        if (s->state == PREF_SLOT_READY && (now_sec - s->fetched_at) < app->tw.pref_thread_ttl_sec) return 1;
-        if (s->state == PREF_SLOT_FAILED &&
-            (s->status_code == HTTP_NOT_FOUND || (now_sec - s->fetched_at) < app->tw.pref_thread_ttl_sec)) {
-            return 1;
-        }
+        if (s->state != PREF_SLOT_EMPTY && s->thread_no == thread_no &&
+            str_eq_nocase(str_from_cstr(s->board), b)) return i;
     }
-    return 0;
+    return IDX_NONE;
 }
 
 static void app_store_pref_thread_result(AppState *app, ChanHttpResult *res, f64 now_sec) {
     if (!app || !res || !res->board[0] || res->thread_no <= 0) return;
-    Str b = str_from_cstr(res->board);
-    i32 slot_i = IDX_NONE;
-    for (i32 i = 0; i < MAX_PREF_THREADS; ++i) {
-        if (app->pref_threads[i].state != PREF_SLOT_EMPTY &&
-            app->pref_threads[i].thread_no == res->thread_no &&
-            str_eq_nocase(str_from_cstr(app->pref_threads[i].board), b)) {
-            slot_i = i;
-            break;
+    i32 slot_i = app_pref_thread_index(app, res->board, res->thread_no);
+    if (res->not_modified) {
+        if (slot_i >= 0 && app->pref_threads[slot_i].state == PREF_SLOT_READY) {
+            app->pref_threads[slot_i].fetched_at = now_sec;
         }
+        return;
     }
     if (slot_i < 0) {
         slot_i = app->pref_thread_next % MAX_PREF_THREADS;
@@ -120,6 +157,7 @@ static void app_store_pref_thread_result(AppState *app, ChanHttpResult *res, f64
     if (res->status_code == HTTP_OK && res->parsed_ok) {
         s->state = PREF_SLOT_READY;
         s->thread = res->thread;
+        cstr_copy_cstr(s->thread.last_modified, (isize)sizeof(s->thread.last_modified), res->last_modified);
         mem_zero(&res->thread, sizeof(res->thread));
     } else {
         s->state = PREF_SLOT_FAILED;
@@ -427,6 +465,7 @@ void app_tick_auto_refresh(AppState *app, f64 now_sec) {
     if (app->last_api_req_t > 0.0 && (now_sec - app->last_api_req_t) < app->tw.api_min_interval_sec) {
         return;
     }
+    if (chan_net_stats().api_until > now_sec) return;
     i32 due_idx = IDX_NONE;
     b32 due_is_hydrate = 0;
     f64 best_due = 0.0;
@@ -572,4 +611,37 @@ void app_handle_jump_submit(AppState *app) {
         app_apply_catalog_search(app, str_from_cstr(search_c));
     }
     app_sync_address_bar(app);
+}
+
+static void app_tick_hover_prefetch(AppState *app, f64 now_sec) {
+    if (app->hover_pref_state == HOVER_PREF_ARMED &&
+        (now_sec - app->hover_pref_since) >= app->tw.hover_prefetch_sec &&
+        (now_sec - app->last_api_req_t) >= app->tw.api_min_interval_sec) {
+        app->hover_pref_state = HOVER_PREF_FIRED;
+        char url[URL_CAP];
+        if (app->hover_pref_thread > 0) {
+            i32 idx = app_pref_thread_index(app, app->hover_pref_board, app->hover_pref_thread);
+            const PrefThreadSlot *ps = idx >= 0 ? &app->pref_threads[idx] : 0;
+            if (ps && (ps->status_code == HTTP_NOT_FOUND || now_sec - ps->fetched_at < app->tw.pref_thread_ttl_sec)) return;
+            const char *ims = (ps && ps->state == PREF_SLOT_READY && ps->thread.last_modified[0])
+                                  ? ps->thread.last_modified : 0;
+            cstr_fmt(url, (isize)sizeof(url), "https://a.4cdn.org/%s/thread/%lld.json",
+                     app->hover_pref_board, app->hover_pref_thread);
+            if (chan_http_fetch_async(CHAN_HTTP_PREFETCH_THREAD, url, ims,
+                                      app->hover_pref_board, app->hover_pref_thread, IDX_NONE)) {
+                app->last_api_req_t = now_sec;
+            }
+        } else {
+            CatalogData *cached = app_find_catalog(app, app->hover_pref_board);
+            b32 fresh = (cached && cached->thread_count > 0 && cached->fetched_at > 0.0 &&
+                         (now_sec - cached->fetched_at) < app->tw.catalog_ttl_sec);
+            if (!fresh) {
+                cstr_fmt(url, (isize)sizeof(url), "https://a.4cdn.org/%s/catalog.json", app->hover_pref_board);
+                const char *ims = (cached && cached->thread_count && cached->last_modified[0]) ? cached->last_modified : 0;
+                if (chan_http_fetch_async(CHAN_HTTP_PREFETCH_CATALOG, url, ims, app->hover_pref_board, 0, IDX_NONE)) {
+                    app->last_api_req_t = now_sec;
+                }
+            }
+        }
+    }
 }

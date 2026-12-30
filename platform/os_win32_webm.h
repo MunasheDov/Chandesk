@@ -330,7 +330,7 @@ static b32 webm_player_open_source(WebmPlayer *p, const wchar_t *cpath,
         p->fio.stream_pos = 0;
         p->fio.size = -1;
     } else {
-        p->fio.hf = CreateFileW(cpath, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+        p->fio.hf = CreateFileW(cpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
         if (p->fio.hf == INVALID_HANDLE_VALUE) return 0;
 
         LARGE_INTEGER fsz = {0};

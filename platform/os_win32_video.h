@@ -27,7 +27,10 @@ typedef struct {
     HRESULT (WINAPI *mf_shutdown)(void);
     HRESULT (WINAPI *mf_create_attributes)(IMFAttributes **, UINT32);
     HRESULT (WINAPI *mf_create_media_type)(IMFMediaType **);
+    HRESULT (WINAPI *mf_create_async_result)(IUnknown *, IMFAsyncCallback *, IUnknown *, IMFAsyncResult **);
+    HRESULT (WINAPI *mf_invoke_callback)(IMFAsyncResult *);
     HRESULT (WINAPI *mf_create_reader_from_url)(LPCWSTR, IMFAttributes *, IMFSourceReader **);
+    HRESULT (WINAPI *mf_create_reader_from_stream)(IMFByteStream *, IMFAttributes *, IMFSourceReader **);
 } WinMfState;
 
 static WinMfState g_mf = {0};
@@ -46,9 +49,12 @@ static b32 mf_load_syms(void) {
                 (HRESULT (WINAPI *)(IMFAttributes **, UINT32))(void *)GetProcAddress(g_mf.mfplat, "MFCreateAttributes");
             g_mf.mf_create_media_type =
                 (HRESULT (WINAPI *)(IMFMediaType **))(void *)GetProcAddress(g_mf.mfplat, "MFCreateMediaType");
+            g_mf.mf_create_async_result = (HRESULT (WINAPI *)(IUnknown *, IMFAsyncCallback *, IUnknown *, IMFAsyncResult **))(void *)GetProcAddress(g_mf.mfplat, "MFCreateAsyncResult");
+            g_mf.mf_invoke_callback = (HRESULT (WINAPI *)(IMFAsyncResult *))(void *)GetProcAddress(g_mf.mfplat, "MFInvokeCallback");
             g_mf.mf_create_reader_from_url =
                 (HRESULT (WINAPI *)(LPCWSTR, IMFAttributes *, IMFSourceReader **))(void *)
                 GetProcAddress(g_mf.mfrw, "MFCreateSourceReaderFromURL");
+            g_mf.mf_create_reader_from_stream = (HRESULT (WINAPI *)(IMFByteStream *, IMFAttributes *, IMFSourceReader **))(void *)GetProcAddress(g_mf.mfrw, "MFCreateSourceReaderFromByteStream");
             if (g_mf.mf_startup && g_mf.mf_create_media_type && g_mf.mf_create_reader_from_url) {
                 if (SUCCEEDED(g_mf.mf_startup(MF_VERSION, MFSTARTUP_FULL)) ||
                     SUCCEEDED(g_mf.mf_startup(MF_VERSION, MFSTARTUP_LITE))) {
@@ -95,6 +101,7 @@ typedef struct {
 static WinVideoSlot g_videos[WIN_VIDEO_SLOTS] = {0};
 static char         g_vid_cache_dir[PATH_CAP] = {0};
 static SRWLOCK      g_vid_mu = SRWLOCK_INIT;
+static volatile LONG g_win_vid_threads = 0;
 
 void os_video_prewarm(void) {
     (void)mf_load_syms();
@@ -109,6 +116,13 @@ void os_video_set_cache_dir(const char *dir) {
         g_vid_cache_dir[0] = 0;
     }
     ReleaseSRWLockExclusive(&g_vid_mu);
+}
+
+b32 os_video_is_cached(const char *url) {
+    AcquireSRWLockShared(&g_vid_mu);
+    b32 ok = win32_url_is_cached_in_dir(g_vid_cache_dir, url);
+    ReleaseSRWLockShared(&g_vid_mu);
+    return ok;
 }
 
 static void win_vid_state_release(WinVidState *st) {
@@ -220,7 +234,7 @@ static b32 win32_bytes_are_ebml(const u8 *hdr, i32 len) {
 }
 
 static b32 win32_file_is_ebml(const wchar_t *cpath) {
-    HANDLE hf = CreateFileW(cpath, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    HANDLE hf = CreateFileW(cpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     if (hf == INVALID_HANDLE_VALUE) return 0;
     u8 hdr[WIN_MAGIC_FOURCC_LEN] = {0};
     DWORD got = 0;
@@ -228,24 +242,6 @@ static b32 win32_file_is_ebml(const wchar_t *cpath) {
              win32_bytes_are_ebml(hdr, (i32)got);
     CloseHandle(hf);
     return ok ? 1 : 0;
-}
-
-static b32 win32_url_is_mf_streamable(const char *url) {
-    const char *end = url + cstr_len(url);
-    const char *q = cstr_find_char(url, '?');
-    const char *h = cstr_find_char(url, '#');
-    if (q && q < end) end = q;
-    if (h && h < end) end = h;
-    const char *dot = 0;
-    const char *sl = 0;
-    for (const char *p = url; p < end; ++p) {
-        if (*p == '/') sl = p;
-        else if (*p == '.') dot = p;
-    }
-    if (!dot || (sl && dot <= sl)) return 0;
-    Str ext = str_make(dot, (isize)(end - dot));
-    return str_eq_nocase(ext, STR(".mp4")) || str_eq_nocase(ext, STR(".m4v")) ||
-           str_eq_nocase(ext, STR(".mov"));
 }
 
 static b32 win32_vstream_write_temp(const WinVidStream *st, wchar_t *out_path, i32 out_cap) {
@@ -414,8 +410,9 @@ static b32 win32_mf_try_set_vfmt(IMFSourceReader *reader, DWORD vid_idx, WinVidF
     return ok;
 }
 
-static IMFSourceReader *win32_mf_open_reader(const wchar_t *cpath, DWORD *out_vid_idx,
-                                             DWORD *out_aud_idx, WinMfVidFmt *out_vfmt) {
+#include "platform/os_win32_mfstream.h"
+static IMFSourceReader *win32_mf_open_reader(const wchar_t *cpath, IMFByteStream *bstream,
+                                             DWORD *out_vid_idx, DWORD *out_aud_idx, WinMfVidFmt *out_vfmt) {
     static const WinVidFmt kSoftOrder[] = {
         WIN_VFMT_RGB32, WIN_VFMT_NV12, WIN_VFMT_IYUV, WIN_VFMT_YV12, WIN_VFMT_YUY2
     };
@@ -436,7 +433,8 @@ static IMFSourceReader *win32_mf_open_reader(const wchar_t *cpath, DWORD *out_vi
         }
 
         IMFSourceReader *reader = 0;
-        HRESULT hr = g_mf.mf_create_reader_from_url(cpath, attrs, &reader);
+        HRESULT hr = bstream ? g_mf.mf_create_reader_from_stream(bstream, attrs, &reader)
+                             : g_mf.mf_create_reader_from_url(cpath, attrs, &reader);
         if (attrs) IMFAttributes_Release(attrs);
         if (FAILED(hr) || !reader) continue;
 
@@ -584,80 +582,57 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
         }
 
         if (!from_disk_cache) {
-            if (win32_url_is_mf_streamable(url) && mf_load_syms()) {
-                wchar_t *wurl = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
-                win32_utf8_to_wide(url, cstr_len(url), wurl, WIN32_PATH_CAP);
-                reader = win32_mf_open_reader(wurl, &video_stream_idx, &audio_stream_idx, &vfmt);
-            }
-            if (!reader) {
-                vstream = win_vstream_create(url, cache_u8);
-                if (!vstream) goto fail_open;
-                win32_video_set_stream(s, vstream);
-                if (!win_vstream_start_download(vstream)) goto fail_open;
+            vstream = win_vstream_create(url, cache_u8);
+            if (!vstream) goto fail_open;
+            win32_video_set_stream(s, vstream);
+            if (!win_vstream_start_download(vstream)) goto fail_open;
 
-                u8 hdr[WIN_VSTREAM_HDR_BYTES] = {0};
-                i32 got_hdr = 0;
-                if (!win_vstream_wait_header(vstream, WIN_VSTREAM_HDR_BYTES, hdr, &got_hdr)) {
-                    goto fail_open;
+            u8 hdr[WIN_VSTREAM_HDR_BYTES] = {0};
+            i32 got_hdr = 0;
+            if (!win_vstream_wait_header(vstream, WIN_VSTREAM_HDR_BYTES, hdr, &got_hdr)) {
+                goto fail_open;
+            }
+            if (win32_bytes_are_ebml(hdr, got_hdr) && win32_webm_play_source(s, 0, vstream, wp)) {
+                goto done_vid;
+            }
+            if (mf_load_syms() && g_mf.mf_create_reader_from_stream &&
+                g_mf.mf_create_async_result && g_mf.mf_invoke_callback) {
+                IMFByteStream *bstream = win_mf_byte_stream_create(vstream);
+                if (bstream) {
+                    reader = win32_mf_open_reader(0, bstream, &video_stream_idx, &audio_stream_idx, &vfmt);
+                    IMFByteStream_Release(bstream);
+                    if (reader) goto got_reader;
                 }
-                if (win32_bytes_are_ebml(hdr, got_hdr)) {
-                    if (win32_webm_play_source(s, 0, vstream, wp)) {
-                        win_vstream_cancel(vstream);
-                        win_vstream_unref(vstream);
-                        scratch_end(scratch);
-                        os_scratch_release();
-                        if (com_ok) CoUninitialize();
-                        win_vid_state_release(s);
-                        return 0;
-                    }
-                }
-                if (!win_vstream_wait_eof(vstream)) goto fail_open;
-                if (cache_u8[0] && os_fs_write_file_atomic(cache_u8, vstream->data, vstream->len)) {
-                    win32_utf8_to_wide(cache_u8, cstr_len(cache_u8), cpath, WIN32_PATH_CAP);
-                } else if (win32_vstream_write_temp(vstream, cpath, WIN32_PATH_CAP)) {
-                    is_temp = 1;
-                } else {
-                    goto fail_open;
-                }
+            }
+            if (!win_vstream_wait_eof(vstream)) goto fail_open;
+            if (cache_u8[0] && win_vstream_saved_cache(vstream)) {
+                win32_utf8_to_wide(cache_u8, cstr_len(cache_u8), cpath, WIN32_PATH_CAP);
+            } else if (cache_u8[0] && os_fs_write_file_atomic(cache_u8, vstream->data, vstream->len)) {
+                win32_utf8_to_wide(cache_u8, cstr_len(cache_u8), cpath, WIN32_PATH_CAP);
+            } else if (win32_vstream_write_temp(vstream, cpath, WIN32_PATH_CAP)) {
+                is_temp = 1;
+            } else {
+                goto fail_open;
             }
         }
     } else {
         win32_utf8_to_wide(url, cstr_len(url), cpath, WIN32_PATH_CAP);
     }
 
-    if (!reader) {
-        if (!cpath[0]) goto fail_open;
-        if (win32_file_is_ebml(cpath)) {
-            if (win32_webm_play_source(s, cpath, 0, wp)) {
-                if (is_temp) DeleteFileW(cpath);
-                if (vstream) win_vstream_unref(vstream);
-                scratch_end(scratch);
-                os_scratch_release();
-                if (com_ok) CoUninitialize();
-                win_vid_state_release(s);
-                return 0;
-            }
-        }
+    if (!cpath[0]) goto fail_open;
+    if (win32_file_is_ebml(cpath) && win32_webm_play_source(s, cpath, 0, wp)) goto done_vid;
 
-        if (!mf_load_syms()) {
-            goto fail_open;
-        }
-
-        reader = win32_mf_open_reader(cpath, &video_stream_idx, &audio_stream_idx, &vfmt);
-        if (!reader) {
-            if (win32_webm_play_source(s, cpath, 0, wp)) {
-                if (is_temp) DeleteFileW(cpath);
-                if (vstream) win_vstream_unref(vstream);
-                scratch_end(scratch);
-                os_scratch_release();
-                if (com_ok) CoUninitialize();
-                win_vid_state_release(s);
-                return 0;
-            }
-            if (from_disk_cache && cpath[0]) DeleteFileW(cpath);
-            goto fail_open;
-        }
+    if (!mf_load_syms()) {
+        goto fail_open;
     }
+
+    reader = win32_mf_open_reader(cpath, 0, &video_stream_idx, &audio_stream_idx, &vfmt);
+    if (!reader) {
+        if (win32_webm_play_source(s, cpath, 0, wp)) goto done_vid;
+        if (from_disk_cache && cpath[0]) DeleteFileW(cpath);
+        goto fail_open;
+    }
+got_reader:;
 
     f64 dur_sec = 0.0;
     PROPVARIANT pv = {0};
@@ -754,7 +729,8 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
 
     wave_player_close(wp);
     IMFSourceReader_Release(reader);
-    if (is_temp) DeleteFileW(cpath);
+done_vid:
+    if (is_temp && cpath[0]) DeleteFileW(cpath);
     if (vstream) {
         win_vstream_cancel(vstream);
         win_vstream_unref(vstream);
@@ -763,6 +739,7 @@ static DWORD WINAPI win32_video_thread(LPVOID arg) {
     os_scratch_release();
     if (com_ok) CoUninitialize();
     win_vid_state_release(s);
+    InterlockedDecrement(&g_win_vid_threads);
     return 0;
 
 fail_open:
@@ -779,6 +756,7 @@ fail_open:
     os_scratch_release();
     if (com_ok) CoUninitialize();
     win_vid_state_release(s);
+    InterlockedDecrement(&g_win_vid_threads);
     return 0;
 }
 
@@ -813,8 +791,10 @@ OS_VideoHandle os_video_open(const char *url, f32 volume, b32 loop) {
     st->volume = f32_clamp(0.0f, volume, 1.0f);
     st->muted = (volume <= WIN_MUTE_EPS) ? 1 : 0;
 
+    InterlockedIncrement(&g_win_vid_threads);
     HANDLE th = CreateThread(0, 0, win32_video_thread, st, 0, 0);
     if (!th) {
+        InterlockedDecrement(&g_win_vid_threads);
         os_mem_free(st);
         ReleaseSRWLockExclusive(&g_vid_mu);
         return h;
@@ -865,6 +845,7 @@ OS_VideoFrame os_video_poll(OS_VideoHandle h, b32 *out_new_frame) {
     out.playing = (s->phase == WINVID_PLAYING);
     out.ready = (s->front_pixels != 0) ? 1 : 0;
     out.failed = (s->phase == WINVID_FAILED);
+    if (s->stream) win_vstream_get_status(s->stream, &out.http_status, &out.retry_after_sec);
     ReleaseSRWLockExclusive(&s->lock);
     ReleaseSRWLockExclusive(&g_vid_mu);
     return out;
@@ -954,6 +935,11 @@ void win32_video_close_all(void) {
             OS_VideoHandle h = { ((u32)(i + 1)) | (g_videos[i].gen << WIN_VID_GEN_SHIFT) };
             os_video_close(h);
         }
+    }
+    enum { WIN_MF_SHUTDOWN_POLL_MS = 10, WIN_MF_SHUTDOWN_WAIT_ITERS = 200 };
+    for (i32 i = 0; i < WIN_MF_SHUTDOWN_WAIT_ITERS; ++i) {
+        if (InterlockedCompareExchange(&g_win_vid_threads, 0, 0) <= 0) break;
+        Sleep(WIN_MF_SHUTDOWN_POLL_MS);
     }
     if (g_mf.ok && g_mf.mf_shutdown) {
         g_mf.mf_shutdown();

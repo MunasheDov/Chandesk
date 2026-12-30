@@ -957,6 +957,23 @@ void draw_status_bar(ChanUi *ui, ChromeAnchors *ca) {
     }
 
     (void)rect_cut_right(&row, btn_gap);
+    ChanNetStats net = chan_net_stats();
+    f64 now = ui->now_sec;
+    Str label = str_fmt(&app->frame, "Net: %d active · %llu starts · %llu throttled", net.active, net.starts, net.throttles);
+    if (net.api_until > now || net.cdn_until > now || net.other_until > now) {
+        label = str_fmt(&app->frame, "Wait:%s%s%s",
+                        net.api_until > now ? str_fmt(&app->frame, " API %.0fs", net.api_until - now + 0.5).data : (const u8 *)"",
+                        net.cdn_until > now ? str_fmt(&app->frame, " CDN %.0fs", net.cdn_until - now + 0.5).data : (const u8 *)"",
+                        net.other_until > now ? str_fmt(&app->frame, " other %.0fs", net.other_until - now + 0.5).data : (const u8 *)"");
+    }
+    i32 net_w = os_text_width(OS_FONT_REGULAR, f11, label);
+    if (row.w > net_w + ui_sc(z, VW_ST_VER_MIN_W, VW_ST_VER_MIN_W) + btn_gap) {
+        OS_FontMetrics fm11 = os_font_metrics(OS_FONT_REGULAR, f11);
+        i32 st_ty11 = bar.y + (bar.h - fm11.line_height) / 2;
+        Rect nr = rect_cut_right(&row, net_w);
+        draw_text(c, OS_FONT_REGULAR, f11, nr.x, st_ty11, label, th->muted_text);
+        (void)rect_cut_right(&row, btn_gap);
+    }
     if (row.w > 0) {
         canvas_push_clip(c, row);
         Str st_left = str_from_cstr(app->status_msg[0] ? app->status_msg : "Ready");

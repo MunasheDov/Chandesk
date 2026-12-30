@@ -261,7 +261,7 @@ static inline void draw_rect_outline(SwCanvas *c, Rect r, Color col, i32 thickne
     draw_rect_fill(c, rect_make(r.x + r.w - thickness, r.y + thickness, thickness, r.h - thickness * 2), col);
 }
 
-static inline BASE_DRAW_HOT void draw_image_scaled(SwCanvas *c, const u32 *src, i32 sw, i32 sh, Rect dst) {
+static inline BASE_DRAW_HOT void draw_image_scaled_impl(SwCanvas *c, const u32 *src, i32 sw, i32 sh, Rect dst, b32 use_cache) {
     if (!c->pixels || !src || sw <= 0 || sh <= 0 || dst.w <= 0 || dst.h <= 0) return;
     Rect cr = rect_intersect(dst, c->clip);
     if (cr.w <= 0 || cr.h <= 0) return;
@@ -271,7 +271,7 @@ static inline BASE_DRAW_HOT void draw_image_scaled(SwCanvas *c, const u32 *src, 
     i32 cw = cr.w;
     i32 ox = cr.x - dst.x;
 
-    if (c->img_cache && img_scale_cache_eligible(sw, sh, dst.w, dst.h)) {
+    if (use_cache && c->img_cache && img_scale_cache_eligible(sw, sh, dst.w, dst.h)) {
         u64 sig = 0;
         const u32 *cached = img_scale_cache_lookup(c->img_cache, src, sw, sh, dst.w, dst.h, &sig);
         if (!cached) {
@@ -279,7 +279,7 @@ static inline BASE_DRAW_HOT void draw_image_scaled(SwCanvas *c, const u32 *src, 
             if (buf) {
                 SwCanvas tmp;
                 canvas_init(&tmp, buf, dst.w, dst.h);
-                draw_image_scaled(&tmp, src, sw, sh, rect_make(0, 0, dst.w, dst.h));
+                draw_image_scaled_impl(&tmp, src, sw, sh, rect_make(0, 0, dst.w, dst.h), 0);
                 cached = buf;
             }
         }
@@ -489,6 +489,14 @@ static inline BASE_DRAW_HOT void draw_image_scaled(SwCanvas *c, const u32 *src, 
         }
     }
     scratch_end(scratch);
+}
+
+static inline BASE_DRAW_HOT void draw_image_scaled(SwCanvas *c, const u32 *src, i32 sw, i32 sh, Rect dst) {
+    draw_image_scaled_impl(c, src, sw, sh, dst, 1);
+}
+
+static inline BASE_DRAW_HOT void draw_image_scaled_uncached(SwCanvas *c, const u32 *src, i32 sw, i32 sh, Rect dst) {
+    draw_image_scaled_impl(c, src, sw, sh, dst, 0);
 }
 
 typedef u32 TextDeco;

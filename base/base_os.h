@@ -232,6 +232,8 @@ typedef struct {
     b32        playing;
     b32        ready;
     b32        failed;
+    i32        http_status;
+    i32        retry_after_sec;
 } OS_VideoFrame;
 
 /* ---- Filesystem & App Directories ---- */
@@ -557,6 +559,18 @@ typedef void (*OS_HttpBatchDoneFn)(u64 user_id, b32 ok, i32 status_code,
                                    u8 *body, isize len, void *ctx);
 typedef b32  (*OS_HttpStreamChunkFn)(const u8 *chunk, isize len, isize content_length, void *ctx);
 
+enum { OS_HTTP_DEFERRED = -2, OS_HTTP_DENIED = -3, OS_HTTP_CANCELED = -4 };
+typedef struct { void *token; } OS_HttpPermit;
+typedef struct {
+    i32  (*begin)(OS_HttpPermit *permit, const char *url, b32 urgent);
+    void (*headers)(OS_HttpPermit *permit, i32 status, i32 retry_sec);
+    void (*finish)(OS_HttpPermit *permit, i32 status, b32 ok);
+    b32  (*direct)(const char *url);
+} OS_HttpGate;
+/* Install once before starting network workers. */
+void os_http_set_gate(OS_HttpGate gate);
+void os_delay_ms(i32 ms);
+
 b32  os_http_get_sync(const char *url, const char *if_modified_since, isize max_bytes,
                       u8 **out_body, isize *out_len, i32 *out_status,
                       char out_lm[LM_CAP], char out_err[ERR_CAP]);
@@ -573,6 +587,7 @@ b32  os_encode_png(const u32 *pixels, i32 w, i32 h, u8 **out_data, isize *out_le
 
 void           os_video_prewarm(void);
 void           os_video_set_cache_dir(const char *dir);
+b32            os_video_is_cached(const char *url);
 OS_VideoHandle os_video_open(const char *url, f32 volume, b32 loop);
 OS_VideoFrame  os_video_poll(OS_VideoHandle h, b32 *out_new_frame);
 void           os_video_set_playing(OS_VideoHandle h, b32 playing);

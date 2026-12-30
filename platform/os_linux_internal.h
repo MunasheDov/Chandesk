@@ -10,6 +10,8 @@
 /* POSIX full-buffer I/O helpers (implemented in platform/os_linux_sys.c) */
 b32   linux_write_all(int fd, const u8 *buf, isize len);
 isize linux_read_all(int fd, u8 *buf, isize cap);
+b32   linux_http_get_range(const char *url, i64 range_start, i64 range_end, isize max_bytes,
+                           u8 **out_body, isize *out_len, i32 *out_status);
 
 /* Shared Linux media constants (keeps os_linux_media.c under 1000 lines) */
 enum {

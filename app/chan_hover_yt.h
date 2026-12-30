@@ -17,7 +17,6 @@ enum {
     HYT_OFF_Y_MIN       = 8,
     HYT_FLIP_MIN        = 120,
     HYT_BG_HEX          = 0x111111,
-    HYT_API_URL_CAP     = 320,
 };
 
 static const f32 HYT_CARD_W_DP    = 320.0f;
@@ -68,9 +67,9 @@ void chan_yt_meta_cache_store(AppState *app, const char *video_id, const char *t
     if (author) cstr_copy_cstr(slot->author, (isize)sizeof(slot->author), author);
 }
 
-static YtMetaCacheSlot *chan_yt_meta_ensure(AppState *app, const char *video_id) {
+YtMetaCacheSlot *chan_yt_meta_ensure(AppState *app, const char *video_id) {
     YtMetaCacheSlot *slot = chan_yt_meta_find(app, video_id);
-    if (slot) return slot;
+    if (slot && slot->state != EMBED_META_FAILED) return slot;
 
     for (i32 ei = 0; ei < MAX_EMBEDDED_LINKS; ++ei) {
         const EmbeddedLink *el = &app->embeds[ei];
@@ -81,13 +80,15 @@ static YtMetaCacheSlot *chan_yt_meta_ensure(AppState *app, const char *video_id)
         }
     }
 
-    slot = chan_yt_meta_alloc(app, video_id);
-    slot->state = EMBED_META_LOADING;
-    char api_url[HYT_API_URL_CAP];
+    char api_url[EMBED_YT_API_URL_CAP];
     cstr_fmt(api_url, (isize)sizeof(api_url),
              "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=%s&format=json",
              video_id);
-    slot->req_id = chan_http_fetch_async(CHAN_HTTP_EMBED_YOUTUBE, api_url, 0, "", 0, IDX_NONE);
+    u64 req_id = chan_http_fetch_async(CHAN_HTTP_EMBED_YOUTUBE, api_url, 0, "", 0, IDX_NONE);
+    if (!req_id) return 0;
+    slot = chan_yt_meta_alloc(app, video_id);
+    slot->state = EMBED_META_LOADING;
+    slot->req_id = req_id;
     return slot;
 }
 
@@ -122,7 +123,8 @@ void chan_hover_yt_maybe_set(AppState *app, Str url, const OS_Input *inp, b32 *o
         cstr_fmt(hy->thumb_url, (isize)sizeof(hy->thumb_url),
                  "https://i.ytimg.com/vi/%s/mqdefault.jpg", vid);
         hy->thumb_hash = hash64_str(str_from_cstr(hy->thumb_url));
-        (void)chan_yt_meta_ensure(app, vid);
+        hy->started_at = app->last_time_sec;
+        hy->meta_rejected = 0;
     }
     hy->anchor_x = inp->mouse_x;
     hy->anchor_y = inp->mouse_y;
@@ -148,9 +150,19 @@ void draw_hover_yt_overlay(AppState *app, SwCanvas *c, Rect viewport, f64 now_se
     i32 thumb_h = (inner_w * HYT_THUMB_RATIO_NUM) / HYT_THUMB_RATIO_DEN;
 
     const YtMetaCacheSlot *slot = chan_yt_meta_find(app, hy->video_id);
+    b32 probing = now_sec - hy->started_at < HOVER_COLD_DEBOUNCE_SEC;
+    ChanImageView iv = chan_image_request(hy->thumb_hash, probing ? 0 : hy->thumb_url,
+                                          inner_w, thumb_h, 0, now_sec, out_needs_redraw);
+    if (probing) {
+        if ((!slot || !iv.ready) && out_needs_redraw) *out_needs_redraw = 1;
+        if (!iv.ready && (!slot || slot->state != EMBED_META_READY)) return;
+    } else if (!slot && !hy->meta_rejected) {
+        slot = chan_yt_meta_ensure(app, hy->video_id);
+        hy->meta_rejected = !slot;
+    }
     b32 has_title = (slot && slot->title[0] != 0);
     Str ttl = has_title ? str_from_cstr(slot->title)
-            : ((slot && slot->state == EMBED_META_FAILED) ? STR("YouTube video") : STR("Loading title…"));
+            : ((hy->meta_rejected || (slot && slot->state == EMBED_META_FAILED)) ? STR("YouTube video") : STR("Loading title…"));
     Str auth = (slot && slot->author[0])
             ? str_fmt(&app->frame, "YouTube · %s", slot->author)
             : STR("YouTube");
@@ -183,8 +195,6 @@ void draw_hover_yt_overlay(AppState *app, SwCanvas *c, Rect viewport, f64 now_se
 
     Rect inner = rect_pad(box, 1);
     Rect thumb_r = rect_cut_top(&inner, thumb_h);
-    ChanImageView iv = chan_image_request(hy->thumb_hash, hy->thumb_url, thumb_r.w, thumb_r.h, 0,
-                                          now_sec, out_needs_redraw);
     if (iv.ready && iv.pixels) {
         draw_image_scaled(c, iv.pixels, iv.w, iv.h, thumb_r);
     } else {

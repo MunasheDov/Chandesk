@@ -88,6 +88,10 @@ void os_video_prewarm(void) {}
 void os_video_set_cache_dir(const char *dir) {
     (void)dir;
 }
+b32 os_video_is_cached(const char *url) {
+    (void)url;
+    return 1;
+}
 OS_VideoHandle os_video_open(const char *url, f32 vol, b32 loop) {
     (void)url;
     (void)vol;
@@ -123,6 +127,8 @@ void os_video_seek(OS_VideoHandle h, f64 s, b32 a) {
 }
 void os_video_close(OS_VideoHandle h) { (void)h; }
 
+ChanNetStats chan_net_stats(void) { return (ChanNetStats){.starts = 120, .active = 2, .cdn_until = 120}; }
+void chan_net_allow_retry(const char *url) { (void)url; }
 void chan_jobs_init(void) {}
 void chan_jobs_shutdown(void) {}
 void chan_schedule_cache_prune(void) {}

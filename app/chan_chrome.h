@@ -66,7 +66,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
 
     if (ui_icon_button(&top_f, rect_cut_left(&row, nav_w), DRAW_ICON_REFRESH,
                        cur_entry != 0 && tab->fetch_state != TAB_FETCH_LOADING, 0, 0, 0).clicked) {
-        tab_fetch_current(app, app->active_tab, (cur_entry && cur_entry->kind == VIEW_CATALOG) ? 1 : 0);
+        tab_fetch_current(app, app->active_tab, 1);
     }
     (void)rect_cut_left(&row, gap_s);
 

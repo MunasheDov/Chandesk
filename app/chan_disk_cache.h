@@ -279,7 +279,7 @@ static void chan_media_write_disk_cache(const char *url, b32 is_thumb, const u8 
 }
 
 static b32 chan_media_download_to_cache(const char *url, b32 is_thumb, char *out_path, isize out_cap,
-                                        u8 **out_bytes, isize *out_len) {
+                                        u8 **out_bytes, isize *out_len, b32 *deferred, i32 *throttle_retries) {
     enum { kThumbMaxMb = 4, kMediaMaxMb = 256 };
     chan_media_cache_path(url, is_thumb, out_path, out_cap);
     if (chan_media_read_disk_cache(url, is_thumb, out_bytes, out_len)) {
@@ -296,6 +296,18 @@ static b32 chan_media_download_to_cache(const char *url, b32 is_thumb, char *out
     b32 net_ok = os_http_get_sync(url, 0, max_sz, &body, &len, &status, lm, err);
     PROF_END();
     if (!net_ok || status != HTTP_OK || !body || len <= 0) {
+        if (status == OS_HTTP_DEFERRED) {
+            *deferred = 1;
+        } else if (status == HTTP_TOO_MANY_REQUESTS || status == HTTP_SERVICE_UNAVAILABLE) {
+            if (!throttle_retries || *throttle_retries < CHAN_THROTTLE_RETRY_MAX) {
+                if (throttle_retries) (*throttle_retries)++;
+                *deferred = 1;
+            } else {
+                *deferred = 0;
+            }
+        } else {
+            *deferred = 0;
+        }
         os_mem_free(body);
         return 0;
     }
@@ -377,8 +389,7 @@ static const char *chan_path_basename(const char *path) {
     return (sep && sep[1]) ? (sep + 1) : path;
 }
 
-static void chan_save_media_with_dialog(const char *url, const char *save_name, OS_Mutex dir_mu,
-                                        char *out_status, isize status_cap) {
+static b32 chan_choose_save_path(const char *save_name, OS_Mutex dir_mu, char *dst, isize cap) {
     char safe_name[CHAN_SAVE_NAME_CAP];
     chan_sanitize_filename(save_name, safe_name, (isize)sizeof(safe_name));
 
@@ -389,43 +400,42 @@ static void chan_save_media_with_dialog(const char *url, const char *save_name, 
     if (!init_dir[0]) cstr_copy_cstr(init_dir, (isize)sizeof(init_dir), g_downloads_dir);
     if (init_dir[0]) os_fs_mkdir_p(init_dir);
 
-    char dst[CHAN_DOWNLOAD_PATH_CAP];
-    if (!os_dialog_save_file("Save Media", init_dir, safe_name, dst, (isize)sizeof(dst))) {
-        if (out_status && status_cap > 0) cstr_copy_cstr(out_status, status_cap, "Save cancelled");
-        return;
-    }
-
+    if (!os_dialog_save_file("Save Media", init_dir, safe_name, dst, cap)) return 0;
     os_mutex_lock(dir_mu);
     chan_remember_save_dir(dst);
     os_mutex_unlock(dir_mu);
+    return 1;
+}
 
+static void chan_save_media(const char *url, const char *dst, char *out_status, isize status_cap,
+                            b32 *deferred, i32 *throttle_retries) {
     char cpath[CHAN_CACHE_PATH_CAP];
     u8 *bytes = 0;
     isize blen = 0;
     b32 ok = 0;
-    if (chan_media_download_to_cache(url, 0, cpath, (isize)sizeof(cpath), &bytes, &blen) &&
+    if (chan_media_download_to_cache(url, 0, cpath, (isize)sizeof(cpath), &bytes, &blen, deferred, throttle_retries) &&
         bytes && blen > 0) {
         ok = os_fs_write_file_atomic(dst, bytes, blen);
     }
     os_mem_free(bytes);
 
-    if (out_status && status_cap > 0) {
+    if (!*deferred && out_status && status_cap > 0) {
         const char *bn = chan_path_basename(dst);
         cstr_fmt(out_status, status_cap, ok ? "Saved %s" : "Failed to save %s", bn);
     }
 }
 
-static const char *chan_copy_media_to_clipboard(const char *url) {
+static const char *chan_copy_media_to_clipboard(const char *url, b32 *deferred, i32 *throttle_retries) {
     static const u8 kPngMagic0 = 0x89u;
     static const u8 kJpegMagic0 = 0xFFu;
     static const u8 kJpegMagic1 = 0xD8u;
     char cpath[CHAN_CACHE_PATH_CAP];
     u8 *raw = 0;
     isize rlen = 0;
-    if (!chan_media_download_to_cache(url, 0, cpath, (isize)sizeof(cpath), &raw, &rlen) ||
+    if (!chan_media_download_to_cache(url, 0, cpath, (isize)sizeof(cpath), &raw, &rlen, deferred, throttle_retries) ||
         !raw || rlen < CHAN_CLIP_MIN_BYTES) {
         os_mem_free(raw);
-        return "Failed to download image for clipboard";
+        return *deferred ? 0 : "Failed to download image for clipboard";
     }
     u8 *png_b = 0;
     isize png_l = 0;

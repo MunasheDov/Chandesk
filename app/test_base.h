@@ -271,6 +271,23 @@ static void test_draw_simd_accuracy(void) {
     draw_image_scaled(&c, img_a, 4, 4, rect_make(1, 1, 9, 5));
     u32 r_ch = (fb[2 * TW + 3] >> 16) & 0xFFu;
     CHECK(r_ch >= 126u && r_ch <= 130u);
+
+    /* Uncached blit for live video buffers ignores ImgScaleCache even on same pointer + static edges */
+    ImgScaleCache scache = {0};
+    u32 *vbuf = (u32 *)os_mem_calloc(64u * 64u, sizeof(u32));
+    u32 *vfb = (u32 *)os_mem_calloc(40u * 40u, sizeof(u32));
+    for (i32 i = 0; i < 64 * 64; ++i) vbuf[i] = 0xFF102030u;
+    SwCanvas vc = {0};
+    canvas_init(&vc, vfb, 40, 40);
+    vc.img_cache = &scache;
+    draw_image_scaled_uncached(&vc, vbuf, 64, 64, rect_make(0, 0, 40, 40));
+    CHECK(vfb[20 * 40 + 20] == 0xFF102030u && scache.used_bytes == 0);
+    for (i32 y = 16; y < 48; ++y) for (i32 x = 16; x < 48; ++x) vbuf[y * 64 + x] = 0xFFAA4422u;
+    draw_image_scaled_uncached(&vc, vbuf, 64, 64, rect_make(0, 0, 40, 40));
+    CHECK(vfb[20 * 40 + 20] == 0xFFAA4422u && scache.used_bytes == 0);
+    img_scale_cache_shutdown(&scache);
+    os_mem_free(vbuf);
+    os_mem_free(vfb);
 }
 
 static void test_address_bar_and_link_copying(void) {

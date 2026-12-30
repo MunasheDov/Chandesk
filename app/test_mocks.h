@@ -218,6 +218,8 @@ static isize g_mock_boards_count = 0;
 static ChanHttpResult g_mock_poll_res = {0};
 static b32 g_mock_has_poll_res = 0;
 
+ChanNetStats chan_net_stats(void) { return (ChanNetStats){0}; }
+void chan_net_allow_retry(const char *url) { (void)url; }
 void chan_jobs_init(void) {}
 void chan_jobs_shutdown(void) {}
 void chan_schedule_cache_prune(void) { g_mock_prune_calls++; }
@@ -390,9 +392,14 @@ b32 os_font_prewarm_step(OS_FontStyle st, i32 px, i32 max_glyphs) {
     (void)max_glyphs;
     return 0;
 }
+static b32 g_mock_vid_is_cached = 1;
 void os_video_prewarm(void) {}
 void os_video_set_cache_dir(const char *dir) {
     (void)dir;
+}
+b32 os_video_is_cached(const char *url) {
+    (void)url;
+    return g_mock_vid_is_cached;
 }
 OS_VideoHandle os_video_open(const char *url, f32 vol, b32 loop) {
     (void)url;

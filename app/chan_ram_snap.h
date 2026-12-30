@@ -145,6 +145,7 @@ typedef struct {
 
 typedef struct {
     u64   id;
+    b32   is_dir;
     f32   x, y, w, h;
     Color color;
     char  label[RAM_TM_LABEL_CAP];

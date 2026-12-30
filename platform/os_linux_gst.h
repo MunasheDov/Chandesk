@@ -1,5 +1,8 @@
 #pragma once
 
+#include "base/base_http_retry.h"
+#include "base/base_mp4.h"
+
 /*
  * Video Playback via dlopen GStreamer 1.0 (playbin + BGRA appsink + progressive appsrc) (Pure C11).
  * Included directly from platform/os_linux_media.c.
@@ -33,6 +36,8 @@ enum {
     VID_STREAM_CHUNK_DEF      = 32768,
     VID_STREAM_CHUNK_MAX      = 65536,
     VID_APPSRC_MAX_BYTES      = 512 * 1024,
+    VID_TAIL_FETCH_MAX        = 4 * 1024 * 1024,
+    VID_TAIL_FETCH_MAX_REQS   = 3,
     VID_GST_RESERVED_SLOTS    = 4,
 };
 
@@ -74,6 +79,7 @@ static struct {
     i32   (*element_query_duration)(void *, i32, i64 *);
     i32   (*element_query_position)(void *, i32, i64 *);
     void *(*bus_pop_filtered)(void *, u32);
+    i32   (*message_has_name)(void *, const char *);
     void  (*mini_object_unref)(void *);
     void  (*object_unref)(void *);
     void *(*caps_from_string)(const char *);
@@ -122,6 +128,7 @@ static b32 gst_load_syms(void) {
                 DL_REQ_ENTRY(g_gst.element_query_duration, "gst_element_query_duration"),
                 DL_REQ_ENTRY(g_gst.element_query_position, "gst_element_query_position"),
                 DL_REQ_ENTRY(g_gst.bus_pop_filtered,       "gst_bus_pop_filtered"),
+                DL_REQ_ENTRY(g_gst.message_has_name,       "gst_message_has_name"),
                 DL_REQ_ENTRY(g_gst.mini_object_unref,      "gst_mini_object_unref"),
                 DL_REQ_ENTRY(g_gst.object_unref,           "gst_object_unref"),
                 DL_REQ_ENTRY(g_gst.caps_from_string,       "gst_caps_from_string"),
@@ -181,6 +188,12 @@ typedef struct {
     u8             *data;
     isize           len;
     isize           cap;
+    u8             *tail_data;
+    i64             tail_off;
+    isize           tail_len;
+    i64             tail_req_off;
+    b32             tail_inflight;
+    i32             tail_fetches;
     i64             content_len;
     i64             read_pos;
     b32             size_reported;
@@ -188,6 +201,8 @@ typedef struct {
     b32             failed;
     b32             cancelled;
     b32             woke_first;
+    i32             http_status;
+    i32             retry_after_sec;
     char            url[URL_CAP];
     char            cache_path[MEDIA_VID_LOCAL_CAP];
 } LinuxVidStream;
@@ -218,6 +233,7 @@ static void gst_stream_unref(LinuxVidStream *st) {
     pthread_mutex_unlock(&st->mu);
     if (rem <= 0) {
         os_mem_free(st->data);
+        os_mem_free(st->tail_data);
         pthread_cond_destroy(&st->cv);
         pthread_mutex_destroy(&st->mu);
         os_mem_free(st);
@@ -241,6 +257,62 @@ static void gst_stream_cancel(LinuxVidStream *st) {
     pthread_mutex_unlock(&st->mu);
 }
 
+static void *video_stream_tail_thread(void *argp) {
+    LinuxVidStream *st = (LinuxVidStream *)argp;
+    prof_name_thread("VidStream-Tail");
+    pthread_mutex_lock(&st->mu);
+    i64 off = st->tail_req_off;
+    i64 end = st->content_len - 1;
+    b32 dead = st->cancelled || st->failed || st->eof;
+    pthread_mutex_unlock(&st->mu);
+    u8 *tbuf = 0;
+    isize tlen = 0;
+    if (!dead && off > 0 && end >= off && (end - off + 1) <= VID_TAIL_FETCH_MAX) {
+        i32 status = 0;
+        if (!linux_http_get_range(st->url, off, end, VID_TAIL_FETCH_MAX, &tbuf, &tlen, &status)) {
+            os_mem_free(tbuf);
+            tbuf = 0;
+            tlen = 0;
+        }
+    }
+    u8 *old_tail = 0;
+    pthread_mutex_lock(&st->mu);
+    st->tail_inflight = 0;
+    if (!st->cancelled && tbuf && tlen > 0) {
+        old_tail = st->tail_data;
+        st->tail_data = tbuf;
+        st->tail_off = off;
+        st->tail_len = tlen;
+        tbuf = 0;
+    }
+    pthread_cond_broadcast(&st->cv);
+    pthread_mutex_unlock(&st->mu);
+    os_mem_free(old_tail);
+    os_mem_free(tbuf);
+    os_wake_event_loop();
+    gst_stream_unref(st);
+    return 0;
+}
+
+static void gst_stream_maybe_fetch_tail_locked(LinuxVidStream *st, i64 off) {
+    if (st->tail_inflight || st->tail_fetches >= VID_TAIL_FETCH_MAX_REQS ||
+        st->cancelled || st->failed || st->eof || st->content_len <= 0) return;
+    if (st->tail_data && off >= st->tail_off && off < st->tail_off + (i64)st->tail_len) return;
+    i64 tail_sz = st->content_len - off;
+    if (off <= st->len || tail_sz <= 0 || tail_sz > VID_TAIL_FETCH_MAX) return;
+    st->tail_inflight = 1;
+    st->tail_fetches++;
+    st->tail_req_off = off;
+    st->ref_count++;
+    pthread_t tid;
+    if (pthread_create(&tid, 0, video_stream_tail_thread, st) == 0) {
+        pthread_detach(tid);
+    } else {
+        st->tail_inflight = 0;
+        st->ref_count--;
+    }
+}
+
 static void gst_appsrc_need_data(void *appsrc, u32 length, void *ud) {
     LinuxVidStream *st = (LinuxVidStream *)ud;
     if (!st) {
@@ -250,10 +322,18 @@ static void gst_appsrc_need_data(void *appsrc, u32 length, void *ud) {
 
     PROF_BEGIN("gst_appsrc_need_data");
     pthread_mutex_lock(&st->mu);
-    while (!st->cancelled && !st->failed && !st->eof && st->read_pos >= st->len) {
+    for (;;) {
+        if (st->cancelled || st->failed) break;
+        if (st->content_len > 0 && st->read_pos >= st->content_len) break;
+        if (st->read_pos < st->len) break;
+        if (st->tail_data && st->read_pos >= st->tail_off && st->read_pos < st->tail_off + (i64)st->tail_len) break;
+        if (st->eof) break;
         pthread_cond_wait(&st->cv, &st->mu);
     }
-    if (st->cancelled || st->failed || (st->eof && st->read_pos >= st->len)) {
+    b32 at_end = (st->content_len > 0 && st->read_pos >= st->content_len) ? 1 : 0;
+    b32 in_tail = (!at_end && st->tail_data && st->read_pos >= st->tail_off &&
+                   st->read_pos < st->tail_off + (i64)st->tail_len);
+    if (st->cancelled || st->failed || at_end || (!in_tail && st->read_pos >= st->len)) {
         pthread_mutex_unlock(&st->mu);
         g_gst.app_src_end_of_stream(appsrc);
         PROF_END();
@@ -271,14 +351,17 @@ static void gst_appsrc_need_data(void *appsrc, u32 length, void *ud) {
         }
     }
 
-    isize avail = st->len - (isize)st->read_pos;
+    const u8 *src_ptr = in_tail ? (st->tail_data + (isize)(st->read_pos - st->tail_off))
+                                : (st->data + (isize)st->read_pos);
+    isize avail = in_tail ? (st->tail_len - (isize)(st->read_pos - st->tail_off))
+                          : (st->len - (isize)st->read_pos);
     isize want = (length > 0) ? (isize)length : VID_STREAM_CHUNK_DEF;
     want = isize_clamp(VID_STREAM_CHUNK_MIN, want, VID_STREAM_CHUNK_MAX);
     isize chunk = isize_min(avail, want);
 
     void *buf = g_gst.buffer_new_allocate(0, (usize)chunk, 0);
     if (buf) {
-        g_gst.buffer_fill(buf, 0, st->data + st->read_pos, (usize)chunk);
+        g_gst.buffer_fill(buf, 0, src_ptr, (usize)chunk);
         st->read_pos += (i64)chunk;
     }
     pthread_mutex_unlock(&st->mu);
@@ -305,6 +388,7 @@ static i32 gst_appsrc_seek_data(void *appsrc, u64 offset, void *ud) {
         if ((!st->eof || (i64)offset <= st->len) &&
             (st->content_len <= 0 || (i64)offset <= st->content_len)) {
             st->read_pos = (i64)offset;
+            gst_stream_maybe_fetch_tail_locked(st, (i64)offset);
             pthread_cond_broadcast(&st->cv);
             ok = 1;
         }
@@ -383,6 +467,12 @@ static b32 gst_stream_on_chunk(const u8 *chunk, isize len, isize content_length,
         }
         mem_copy(st->data + st->len, chunk, (usize)len);
         st->len += len;
+        if (st->tail_fetches == 0 && st->content_len > 0) {
+            i64 moov_off = 0;
+            if (base_mp4_tail_moov_offset(st->data, st->len, st->content_len, VID_TAIL_FETCH_MAX, &moov_off)) {
+                gst_stream_maybe_fetch_tail_locked(st, moov_off);
+            }
+        }
         if (!st->woke_first) {
             st->woke_first = 1;
             wake = 1;
@@ -405,6 +495,8 @@ static void *video_stream_dl_thread(void *argp) {
 
     b32 save_cache = 0;
     pthread_mutex_lock(&st->mu);
+    st->http_status = status;
+    st->retry_after_sec = os_http_parse_retry_after_err(err);
     if (ok && status == HTTP_OK && !st->cancelled && !st->failed && st->len > 0) {
         st->eof = 1;
         if (st->content_len <= 0) st->content_len = (i64)st->len;
@@ -481,6 +573,18 @@ void os_video_set_cache_dir(const char *dir) {
         g_vid_cache_dir[0] = 0;
     }
     pthread_mutex_unlock(&g_vid_mu);
+}
+
+b32 os_video_is_cached(const char *url) {
+    if (!url || !url[0]) return 0;
+    char cdir[PATH_CAP] = {0};
+    pthread_mutex_lock(&g_vid_mu);
+    cstr_copy_cstr(cdir, (isize)sizeof(cdir), g_vid_cache_dir);
+    pthread_mutex_unlock(&g_vid_mu);
+    if (!cdir[0]) return 0;
+    char cpath[MEDIA_VID_LOCAL_CAP] = {0};
+    if (!base_url_cache_path(cdir, url, cpath, (isize)sizeof(cpath))) return 0;
+    return video_file_exists_nonempty(cpath);
 }
 
 static VideoSlot *video_resolve_locked(OS_VideoHandle h) {
@@ -654,33 +758,28 @@ OS_VideoFrame os_video_poll(OS_VideoHandle h, b32 *out_new_frame) {
 
     if (s->playbin && s->appsink && g_gst.ok) {
         if (s->bus) {
-            void *err = g_gst.bus_pop_filtered(s->bus, OS_GST_MSG_ERROR);
-            if (err) {
-                if (s->from_disk_cache && !s->frame_pixels && s->local_path[0]) {
-                    os_fs_remove(s->local_path);
-                }
-                if (s->stream) gst_stream_cancel(s->stream);
-                s->state = GST_SLOT_FAILED;
-                g_gst.element_set_state(s->playbin, OS_GST_STATE_NULL);
-                g_gst.mini_object_unref(err);
-            }
-            void *eos = g_gst.bus_pop_filtered(s->bus, OS_GST_MSG_EOS);
-            if (eos) {
-                if (!s->frame_pixels) {
-                    if (s->from_disk_cache && s->local_path[0]) os_fs_remove(s->local_path);
+            void *msg = 0;
+            while ((msg = g_gst.bus_pop_filtered(s->bus, OS_GST_MSG_ERROR | OS_GST_MSG_EOS)) != 0) {
+                if (g_gst.message_has_name(msg, "GstMessageError")) {
+                    if (s->from_disk_cache && !s->frame_pixels && s->local_path[0]) {
+                        os_fs_remove(s->local_path);
+                    }
+                    if (s->stream) gst_stream_cancel(s->stream);
                     s->state = GST_SLOT_FAILED;
-                } else if (s->loop) {
-                    g_gst.element_seek_simple(s->playbin, OS_GST_FORMAT_TIME,
-                                              OS_GST_SEEK_FLUSH | OS_GST_SEEK_KEY_UNIT, 0);
-                } else {
-                    g_gst.element_set_state(s->playbin, OS_GST_STATE_PAUSED);
-                    s->state = GST_SLOT_PAUSED;
+                    g_gst.element_set_state(s->playbin, OS_GST_STATE_NULL);
+                } else if (s->state != GST_SLOT_FAILED) {
+                    if (!s->frame_pixels) {
+                        if (s->from_disk_cache && s->local_path[0]) os_fs_remove(s->local_path);
+                        s->state = GST_SLOT_FAILED;
+                    } else if (s->loop) {
+                        g_gst.element_seek_simple(s->playbin, OS_GST_FORMAT_TIME,
+                                                  OS_GST_SEEK_FLUSH | OS_GST_SEEK_KEY_UNIT, 0);
+                    } else {
+                        g_gst.element_set_state(s->playbin, OS_GST_STATE_PAUSED);
+                        s->state = GST_SLOT_PAUSED;
+                    }
                 }
-                g_gst.mini_object_unref(eos);
-            }
-            void *other = 0;
-            while ((other = g_gst.bus_pop_filtered(s->bus, ~(u32)(OS_GST_MSG_ERROR | OS_GST_MSG_EOS))) != 0) {
-                g_gst.mini_object_unref(other);
+                g_gst.mini_object_unref(msg);
             }
         }
         void *sample = g_gst.app_sink_try_pull_sample(s->appsink, 0);
@@ -735,11 +834,18 @@ OS_VideoFrame os_video_poll(OS_VideoHandle h, b32 *out_new_frame) {
         }
     }
 
-    if (s->stream && !s->frame_pixels && s->state != GST_SLOT_FAILED) {
+    i32 http_status = 0;
+    i32 retry_after = 0;
+    if (s->stream) {
         pthread_mutex_lock(&s->stream->mu);
-        b32 fail_empty = (s->stream->failed && s->stream->len == 0) ? 1 : 0;
+        b32 st_failed = s->stream->failed;
+        isize st_len = s->stream->len;
+        http_status = s->stream->http_status;
+        retry_after = s->stream->retry_after_sec;
         pthread_mutex_unlock(&s->stream->mu);
-        if (fail_empty) s->state = GST_SLOT_FAILED;
+        if (st_failed && !s->frame_pixels && (st_len == 0 || http_status >= HTTP_BAD_REQUEST)) {
+            s->state = GST_SLOT_FAILED;
+        }
     }
 
     out.pixels = s->frame_pixels;
@@ -751,6 +857,8 @@ OS_VideoFrame os_video_poll(OS_VideoHandle h, b32 *out_new_frame) {
     out.playing = (s->state == GST_SLOT_PLAYING);
     out.ready = (s->frame_pixels != 0) ? 1 : 0;
     out.failed = (s->state == GST_SLOT_FAILED);
+    out.http_status = http_status;
+    out.retry_after_sec = retry_after;
     pthread_mutex_unlock(&g_vid_mu);
     PROF_END();
     return out;
