@@ -134,6 +134,7 @@ static i32 chan_run_app(const char *bench_dir, b32 startup_only, b32 scroll_benc
     i32 init_h = app->saved_win.h > 0 ? app->saved_win.h : app->tw.default_win_h;
     os_window_set_initial_placement(&app->saved_win);
     os_window_set_custom_chrome(1);
+    app_sync_frame_theme(app, app_theme(app));
     PROF_BEGIN("os_window_init");
     b32 win_ok = os_window_init(init_w, init_h, "ChanDesk");
     PROF_END();

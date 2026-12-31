@@ -784,6 +784,7 @@ static void test_media_context_menu_and_embeds(void) {
     canvas_init(&canvas, fb, W, H);
     app_update_and_render(app, &inp, &canvas, 1.55);
     CHECK(app->popover == POP_SETTINGS && app->theme_id == THEME_TOMORROW);
+    CHECK(g_mock_frame_is_dark == 1 && g_mock_bg_rgb == 0x1D1F21u && g_mock_frame_border_rgb == 0x373B41u);
 
     i32 sp_x = i32_clamp(6, gear_x + 26 - 270, i32_max(6, W - 270 - 6));
     i32 pop_y = nav_bot + 2;
@@ -804,6 +805,7 @@ static void test_media_context_menu_and_embeds(void) {
     canvas_init(&canvas, fb, W, H);
     b32 nr_prev = app_update_and_render(app, &inp, &canvas, 1.6);
     CHECK(app->theme_id == THEME_YOTSUBA_B && nr_prev == 1);
+    CHECK(g_mock_frame_is_dark == 0 && g_mock_bg_rgb == 0xEEF2FFu && g_mock_frame_border_rgb == 0xB7C5D9u);
 
     /* Press Escape -> reverts live preview back to THEME_TOMORROW! */
     OS_KeyEvent esc_ev = { OS_KEY_ESCAPE, 0 };
@@ -813,6 +815,7 @@ static void test_media_context_menu_and_embeds(void) {
     app_update_and_render(app, &inp, &canvas, 1.65);
     inp.key_count = 0;
     CHECK(app->settings_sub_open == SETTINGS_SUB_NONE && app->theme_id == THEME_TOMORROW);
+    CHECK(g_mock_frame_is_dark == 1 && g_mock_bg_rgb == 0x1D1F21u);
     app->popover = POP_NONE;
 
     /* 9. Ctrl+G opens Boards dropdown & Enter picks topmost matching board */

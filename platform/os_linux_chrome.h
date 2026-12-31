@@ -140,6 +140,38 @@ void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {
     g_win.cap_h = i32_max(0, h);
 }
 
+static const u32 X11_XRGB_ALPHA_MASK = 0xFF000000u;
+static const u32 X11_XRGB_RGB_MASK   = 0x00FFFFFFu;
+static u32       g_x11_bg_fill_xrgb  = 0;
+
+void os_window_set_frame_theme(b32 is_dark, u32 border_rgb) {
+    (void)is_dark;
+    (void)border_rgb;
+}
+
+void os_window_set_bg_color(u32 bg_rgb) {
+    g_x11_bg_fill_xrgb = X11_XRGB_ALPHA_MASK | (bg_rgb & X11_XRGB_RGB_MASK);
+    if (g_win.dpy && g_win.win && g_x11.change_window_attributes) {
+        XSetWindowAttributes swa = {0};
+        swa.background_pixel = (unsigned long)(g_x11_bg_fill_xrgb & X11_XRGB_RGB_MASK);
+        g_x11.change_window_attributes(g_win.dpy, g_win.win, CWBackPixel, &swa);
+    }
+}
+
+static unsigned long x11_window_bg_pixel(void) {
+    if (g_x11_bg_fill_xrgb) return (unsigned long)(g_x11_bg_fill_xrgb & X11_XRGB_RGB_MASK);
+    return (unsigned long)X11_WIN_BG_COLOR;
+}
+
+static void x11_apply_window_bg(void) {
+    if (g_win.dpy && g_win.win && g_x11.change_window_attributes) {
+        XSetWindowAttributes swa = {0};
+        swa.background_pixel = x11_window_bg_pixel();
+        swa.bit_gravity = NorthWestGravity;
+        g_x11.change_window_attributes(g_win.dpy, g_win.win, CWBackPixel | CWBitGravity, &swa);
+    }
+}
+
 void os_window_minimize(void) {
     if (!g_win.dpy || !g_win.win || !g_x11.iconify_window) return;
     g_x11.iconify_window(g_win.dpy, g_win.win, g_win.screen);

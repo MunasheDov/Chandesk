@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.1.15 (2026-12-31)
+- Fixed Windows custom window chrome displaying white borders along the left, bottom, and right edges (ported NoteDesk's full-client `WM_NCCALCSIZE`, `WM_NCACTIVATE` suppression, DPI-aware 4-edge/corner `WM_NCHITTEST`, DWM dark/border/caption theme syncing, resize background fill preservation, Per-Monitor V2 DPI awareness, and maximize/minimize/restore frame re-sync).
+
 ## v0.1.14 (2026-12-30)
 - Added 4chan X-style Gallery Mode for threads (`G` shortcut, top-bar icon button, and media context menu), including a collapsible thumbnail strip, fit modes (`F`), keyboard navigation (`Left`/`Right`/`J`/`K`, `Space` play/pause, `M` mute, `H` strip toggle, `S` save, `Esc` close), and inline video playback.
 - Added a Quick Reply composer panel (`Q` shortcut, top-bar button, and clicking `No.` post IDs to quote) with NoteDesk-ported multiline text editing and file attachment support; displays a warning overlay noting native posting/CAPTCHA is unavailable at this time (Cloudflare blocks `sys.4chan.org`) with a one-click Open in Browser fallback.

@@ -143,6 +143,9 @@ static i32                g_mock_minimize_calls = 0;
 static i32                g_mock_maximize_calls = 0;
 static i32                g_mock_quit_calls = 0;
 static Rect               g_mock_caption_rect = {0};
+static b32                g_mock_frame_is_dark = 0;
+static u32                g_mock_frame_border_rgb = 0;
+static u32                g_mock_bg_rgb = 0;
 
 void os_window_set_initial_placement(const OS_WindowPlacement *p) {
     if (p) {
@@ -163,6 +166,11 @@ b32  os_window_has_custom_chrome(void) { return g_mock_custom_chrome; }
 void os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h) {
     g_mock_caption_rect = rect_make(x, y, i32_max(0, w), i32_max(0, h));
 }
+void os_window_set_frame_theme(b32 is_dark, u32 border_rgb) {
+    g_mock_frame_is_dark = is_dark ? 1 : 0;
+    g_mock_frame_border_rgb = border_rgb;
+}
+void os_window_set_bg_color(u32 bg_rgb) { g_mock_bg_rgb = bg_rgb; }
 void os_window_minimize(void) { g_mock_minimize_calls++; }
 void os_window_toggle_maximize(void) {
     g_mock_maximize_calls++;

@@ -336,6 +336,8 @@ b32   os_window_get_placement(OS_WindowPlacement *out);
 void  os_window_set_custom_chrome(b32 enabled);
 b32   os_window_has_custom_chrome(void);
 void  os_window_set_caption_rect(i32 x, i32 y, i32 w, i32 h);
+void  os_window_set_frame_theme(b32 is_dark, u32 border_rgb);
+void  os_window_set_bg_color(u32 bg_rgb);
 void  os_window_minimize(void);
 void  os_window_toggle_maximize(void);
 b32   os_window_is_maximized(void);

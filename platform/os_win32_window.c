@@ -237,27 +237,6 @@ i64 os_unix_time_sec(void) {
     return (i64)(ticks / WIN32_FILETIME_TICKS_S) - WIN32_FILETIME_EPOCH_S;
 }
 
-f32 os_detect_dpi_scale(void) {
-    UINT dpi = 0;
-    HMODULE u32 = GetModuleHandleA("user32.dll");
-    if (u32) {
-        typedef UINT (WINAPI *GetDpiForSystemFn)(void);
-        GetDpiForSystemFn fn = (GetDpiForSystemFn)(void *)GetProcAddress(u32, "GetDpiForSystem");
-        if (fn) dpi = fn();
-    }
-    if (dpi == 0) {
-        HDC dc = GetDC(0);
-        if (dc) {
-            int lpx = GetDeviceCaps(dc, LOGPIXELSX);
-            if (lpx > 0) dpi = (UINT)lpx;
-            ReleaseDC(0, dc);
-        }
-    }
-    if (dpi == 0) return 1.0f;
-    f32 s = f32_clamp(WIN32_DPI_SCALE_MIN, (f32)dpi / WIN32_DPI_BASE, WIN32_DPI_SCALE_MAX);
-    return f32_floor(s * WIN32_DPI_STEP + WIN32_DPI_ROUND_HALF) / WIN32_DPI_STEP;
-}
-
 f32 os_detect_scroll_multiplier(void) {
     UINT lines = WIN32_SCROLL_LINES_DEF;
     if (SystemParametersInfoA(SPI_GETWHEELSCROLLLINES, 0, &lines, 0) &&
@@ -305,8 +284,11 @@ typedef struct {
     HMODULE    dwm_dll;
     HRESULT    (WINAPI *dwm_flush)(void);
     void      *dwm_extend_frame_raw;
+    void      *dwm_set_attr_raw;
     b32        custom_chrome;
     i32        cap_x, cap_y, cap_w, cap_h;
+    u32        bg_fill_xrgb;
+    b32        in_frame_sync, was_maximized;
     b32        mouse_in_window;
     b32        tracking_leave;
     OS_Cursor  cur_cursor;
@@ -359,8 +341,6 @@ void os_set_cursor(OS_Cursor cursor) {
 #include "platform/os_win32_clip.h"
 #include "platform/os_win32_chrome.h"
 
-static void win32_do_toggle_fullscreen(void);
-
 static void win32_fb_ensure(i32 w, i32 h) {
     w = i32_max(WIN32_FB_MIN_DIM, w);
     h = i32_max(WIN32_FB_MIN_DIM, h);
@@ -379,6 +359,7 @@ static void win32_fb_ensure(i32 w, i32 h) {
     void *bits = 0;
     HBITMAP new_dib = CreateDIBSection(g_win.mem_dc, &bmi, DIB_RGB_COLORS, &bits, 0, 0);
     if (new_dib && bits) {
+        win32_fb_fill_and_preserve((u32 *)bits, w, h, g_win.pixels, g_win.fb_w, g_win.fb_h);
         HBITMAP old_dib = g_win.dib;
         SelectObject(g_win.mem_dc, new_dib);
         if (old_dib) DeleteObject(old_dib);
@@ -474,13 +455,21 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (win32_handle_nccalcsize(hwnd, wp, lp, &nc_res)) return nc_res;
             break;
         }
+        case WM_NCACTIVATE:
+            if (g_win.custom_chrome && !g_win.fullscreen) {
+                if (IsIconic(hwnd)) break;
+                return DefWindowProcW(hwnd, msg, wp, (LPARAM)-1);
+            }
+            break;
         case WM_NCHITTEST: {
             LRESULT ht_res = 0;
             if (win32_handle_nchittest(hwnd, wp, lp, &ht_res)) return ht_res;
             break;
         }
         case WM_DWMCOMPOSITIONCHANGED:
-            if (g_win.custom_chrome && !g_win.fullscreen) win32_apply_custom_frame(hwnd);
+        case WM_THEMECHANGED:
+        case WM_SYSCOLORCHANGE:
+            if (g_win.custom_chrome && !g_win.fullscreen) win32_sync_custom_frame(hwnd);
             return 0;
         case WM_GETMINMAXINFO: {
             MINMAXINFO *mmi = (MINMAXINFO *)lp;
@@ -529,13 +518,26 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 g_win.minimized = 1;
                 return 0;
             }
+            b32 was_min = g_win.minimized;
+            b32 is_max = (wp == SIZE_MAXIMIZED || IsZoomed(hwnd)) ? 1 : 0;
+            b32 max_chg = (is_max != g_win.was_maximized) ? 1 : 0;
             g_win.minimized = 0;
+            g_win.was_maximized = is_max;
+            if (g_win.custom_chrome && !g_win.fullscreen && !g_win.in_frame_sync && (was_min || max_chg)) {
+                win32_sync_custom_frame(hwnd);
+            }
             g_win.exposed = 1;
             i32 nw = (i32)(short)LOWORD(lp);
             i32 nh = (i32)(short)HIWORD(lp);
+            RECT cr = {0};
+            if (GetClientRect(hwnd, &cr) && cr.right > cr.left && cr.bottom > cr.top) {
+                nw = (i32)(cr.right - cr.left);
+                nh = (i32)(cr.bottom - cr.top);
+            }
             if (nw > 0 && nh > 0) {
                 win32_fb_ensure(nw, nh);
             }
+            if (was_min) InvalidateRect(hwnd, 0, FALSE);
             return 0;
         }
         case WM_DISPLAYCHANGE:
@@ -674,81 +676,20 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_DROPFILES:
             win32_handle_dropfiles((HDROP)wp);
             return 0;
+        case WM_DPICHANGED: {
+            const RECT *sug = (const RECT *)lp;
+            if (sug) {
+                SetWindowPos(hwnd, 0, sug->left, sug->top,
+                             sug->right - sug->left, sug->bottom - sug->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            g_win.exposed = 1;
+            return 0;
+        }
         default:
             break;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-void os_window_set_initial_placement(const OS_WindowPlacement *placement) {
-    if (placement) {
-        g_init_placement = *placement;
-        g_has_init_placement = 1;
-    } else {
-        mem_zero(&g_init_placement, sizeof(g_init_placement));
-        g_has_init_placement = 0;
-    }
-}
-
-b32 os_window_get_placement(OS_WindowPlacement *out) {
-    if (!out || !g_win.hwnd) return 0;
-    WINDOWPLACEMENT wp = {0};
-    wp.length = sizeof(wp);
-    if (g_win.fullscreen) {
-        wp = g_win.fs_prev_placement;
-    } else if (!GetWindowPlacement(g_win.hwnd, &wp)) {
-        return 0;
-    }
-    i32 frame_w = 0;
-    i32 frame_h = 0;
-    win32_calc_frame_size(&frame_w, &frame_h);
-    out->x = (i32)wp.rcNormalPosition.left;
-    out->y = (i32)wp.rcNormalPosition.top;
-    out->w = i32_max(WIN32_FB_MIN_DIM, (i32)(wp.rcNormalPosition.right - wp.rcNormalPosition.left) - frame_w);
-    out->h = i32_max(WIN32_FB_MIN_DIM, (i32)(wp.rcNormalPosition.bottom - wp.rcNormalPosition.top) - frame_h);
-    out->has_pos = 1;
-    out->maximized = (wp.showCmd == SW_SHOWMAXIMIZED ||
-                      (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED))) ? 1 : 0;
-    return 1;
-}
-
-/* Raymond Chen's borderless fullscreen toggle (preserves normal/maximized placement & current monitor). */
-static void win32_do_toggle_fullscreen(void) {
-    if (!g_win.hwnd) return;
-    DWORD style = (DWORD)GetWindowLongW(g_win.hwnd, GWL_STYLE);
-    if (!g_win.fullscreen && (style & WS_OVERLAPPEDWINDOW)) {
-        MONITORINFO mi = {0};
-        mi.cbSize = sizeof(mi);
-        g_win.fs_prev_placement.length = sizeof(g_win.fs_prev_placement);
-        if (GetWindowPlacement(g_win.hwnd, &g_win.fs_prev_placement) &&
-            GetMonitorInfoW(MonitorFromWindow(g_win.hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
-            g_win.fullscreen = 1;
-            SetWindowLongW(g_win.hwnd, GWL_STYLE, (LONG)(style & ~(DWORD)WS_OVERLAPPEDWINDOW));
-            SetWindowPos(g_win.hwnd, HWND_TOP,
-                         mi.rcMonitor.left, mi.rcMonitor.top,
-                         mi.rcMonitor.right - mi.rcMonitor.left,
-                         mi.rcMonitor.bottom - mi.rcMonitor.top,
-                         SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-        }
-    } else if (g_win.fullscreen) {
-        g_win.fullscreen = 0;
-        SetWindowLongW(g_win.hwnd, GWL_STYLE, (LONG)(style | (DWORD)WS_OVERLAPPEDWINDOW));
-        SetWindowPlacement(g_win.hwnd, &g_win.fs_prev_placement);
-        SetWindowPos(g_win.hwnd, 0, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-        if (g_win.custom_chrome) win32_apply_custom_frame(g_win.hwnd);
-    }
-    g_win.exposed = 1;
-}
-
-void os_window_toggle_fullscreen(void) {
-    if (!g_win.hwnd) return;
-    PostMessageW(g_win.hwnd, WIN32_WM_TOGGLE_FS, 0, 0);
-}
-
-b32 os_window_is_fullscreen(void) {
-    return g_win.fullscreen ? 1 : 0;
 }
 
 b32 os_window_init(i32 w, i32 h, const char *title) {
@@ -763,14 +704,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
     if (SUCCEEDED(CoInitializeEx(0, COINIT_APARTMENTTHREADED))) {
         g_win.com_init = 1;
     }
-
-    // Enable crisp 1:1 DPI awareness on Windows 7/10/11
-    HMODULE u32_mod = GetModuleHandleA("user32.dll");
-    if (u32_mod) {
-        typedef BOOL (WINAPI *SetDpiFn)(void);
-        SetDpiFn fn = (SetDpiFn)(void *)GetProcAddress(u32_mod, "SetProcessDPIAware");
-        if (fn) fn();
-    }
+    win32_enable_dpi_awareness();
 
     g_win.wake_ev = CreateEventW(0, FALSE, FALSE, 0);
     g_win.fmt_png = RegisterClipboardFormatW(L"PNG");
@@ -811,7 +745,11 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
         0, 0, hinst, 0);
     if (!g_win.hwnd) return 0;
     win32_drop_init(g_win.hwnd);
-    if (g_win.custom_chrome) win32_apply_custom_frame(g_win.hwnd);
+    if (g_win.custom_chrome) {
+        win32_apply_custom_frame(g_win.hwnd);
+    } else {
+        win32_apply_frame_theme(g_win.hwnd);
+    }
 
     STARTUPINFOW si = {0};
     si.cb = sizeof(si);

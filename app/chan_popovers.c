@@ -983,6 +983,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     }
     if (!view_ui.has_dirty_strip) chan_image_end_frame();
     if (c->dirty_min_y < ca.content_y) scroll_blit_invalidate_chrome_buf(app, c);
+    app_sync_frame_theme(app, app_theme(app));
     os_set_cursor(cursor);
     if (app->config_save_state == CFG_SAVE_IMMEDIATE ||
         (app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0 && now_sec >= app->config_save_at)) {

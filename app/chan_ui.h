@@ -489,6 +489,8 @@ typedef struct {
     Arena         frame;
 
     ThemeId           theme_id;
+    b32               frame_theme_synced;
+    ThemeId           last_frame_theme_id;
     char              font_family[OS_FONT_NAME_CAP];
     i32               font_size;
     OS_FontRenderMode font_render_mode;
@@ -652,6 +654,33 @@ static inline void app_record_vid_failure(AppState *app, u64 media_hash, i32 htt
 
 static inline const ThemePalette *app_theme(const AppState *app) {
     return &kThemes[i32_clamp(0, (i32)app->theme_id, THEME_COUNT - 1)];
+}
+
+static inline void app_sync_frame_theme(AppState *app, const ThemePalette *th) {
+    enum {
+        CHAN_FRAME_LUMA_R   = 299,
+        CHAN_FRAME_LUMA_G   = 587,
+        CHAN_FRAME_LUMA_B   = 114,
+        CHAN_FRAME_DARK_CUT = 128000,
+        CHAN_FRAME_R_SHIFT  = 16,
+        CHAN_FRAME_G_SHIFT  = 8,
+    };
+    if (!app || !th) return;
+    if (app->frame_theme_synced && app->last_frame_theme_id == app->theme_id) return;
+    app->frame_theme_synced = 1;
+    app->last_frame_theme_id = app->theme_id;
+    i32 luma = (i32)th->bar_bg.r * CHAN_FRAME_LUMA_R +
+               (i32)th->bar_bg.g * CHAN_FRAME_LUMA_G +
+               (i32)th->bar_bg.b * CHAN_FRAME_LUMA_B;
+    b32 is_dark = (luma < CHAN_FRAME_DARK_CUT) ? 1 : 0;
+    u32 border_rgb = ((u32)th->bar_border.r << CHAN_FRAME_R_SHIFT) |
+                     ((u32)th->bar_border.g << CHAN_FRAME_G_SHIFT) |
+                     (u32)th->bar_border.b;
+    u32 bg_rgb = ((u32)th->page_bg.r << CHAN_FRAME_R_SHIFT) |
+                 ((u32)th->page_bg.g << CHAN_FRAME_G_SHIFT) |
+                 (u32)th->page_bg.b;
+    os_window_set_frame_theme(is_dark, border_rgb);
+    os_window_set_bg_color(bg_rgb);
 }
 
 static inline f32 app_font_scale(const AppState *app) {

@@ -529,13 +529,8 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
 
     PROF_BEGIN("x11_create_atoms");
     g_win.win = g_x11.create_simple_window(g_win.dpy, root, (int)req_x, (int)req_y,
-                                           (unsigned int)req_w, (unsigned int)req_h, 0, 0, X11_WIN_BG_COLOR);
-    if (g_x11.change_window_attributes) {
-        XSetWindowAttributes swa = {0};
-        swa.background_pixmap = None;
-        swa.bit_gravity = NorthWestGravity;
-        g_x11.change_window_attributes(g_win.dpy, g_win.win, CWBackPixmap | CWBitGravity, &swa);
-    }
+                                           (unsigned int)req_w, (unsigned int)req_h, 0, 0, x11_window_bg_pixel());
+    x11_apply_window_bg();
     long mask = ExposureMask | StructureNotifyMask | VisibilityChangeMask | PropertyChangeMask |
                 KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
                 PointerMotionMask | EnterWindowMask | LeaveWindowMask | FocusChangeMask;
