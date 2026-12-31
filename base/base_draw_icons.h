@@ -17,6 +17,8 @@ typedef enum {
     DRAW_ICON_EXPAND,
     DRAW_ICON_BOLT,
     DRAW_ICON_HOME,
+    DRAW_ICON_GALLERY,
+    DRAW_ICON_REPLY,
 } DrawIconId;
 
 static inline Str draw_icon_label(DrawIconId icon) {
@@ -31,6 +33,8 @@ static inline Str draw_icon_label(DrawIconId icon) {
         case DRAW_ICON_EXPAND:      return STR("expand");
         case DRAW_ICON_BOLT:        return STR("bolt");
         case DRAW_ICON_HOME:        return STR("home");
+        case DRAW_ICON_GALLERY:     return STR("gallery");
+        case DRAW_ICON_REPLY:       return STR("reply");
         default:                    return STR("icon");
     }
 }
@@ -80,6 +84,15 @@ static const f32 DRAW_HOME_WALL_BOT =  0.62f;
 static const f32 DRAW_HOME_DOOR_W   =  0.16f;
 static const f32 DRAW_HOME_DOOR_TOP =  0.22f;
 static const f32 DRAW_HOME_DOOR_BOT =  0.66f;
+static const f32 DRAW_GAL_CELL_OFF  =  0.34f;
+static const f32 DRAW_GAL_CELL_HALF =  0.22f;
+static const f32 DRAW_GAL_CELL_RAD  =  0.04f;
+static const f32 DRAW_REP_BOX_W     =  0.64f;
+static const f32 DRAW_REP_BOX_TOP   = -0.56f;
+static const f32 DRAW_REP_BOX_BOT   =  0.24f;
+static const f32 DRAW_REP_TAIL_X0   = -0.34f;
+static const f32 DRAW_REP_TAIL_X1   = -0.02f;
+static const f32 DRAW_REP_TAIL_Y    =  0.64f;
 
 static inline f32 draw_sdf_seg(f32 px, f32 py, f32 ax, f32 ay, f32 bx, f32 by) {
     f32 pax = px - ax;
@@ -188,6 +201,22 @@ static inline f32 draw_sdf_icon(f32 u, f32 v, DrawIconId icon, f32 sw) {
             f32 dy = f32_max(DRAW_HOME_DOOR_TOP - v, v - DRAW_HOME_DOOR_BOT);
             f32 door = f32_max(dx, dy);
             return f32_max(f32_min(roof, walls), -door);
+        }
+        case DRAW_ICON_GALLERY: {
+            f32 qx = f32_abs(f32_abs(u) - DRAW_GAL_CELL_OFF) - (DRAW_GAL_CELL_HALF - DRAW_GAL_CELL_RAD);
+            f32 qy = f32_abs(f32_abs(v) - DRAW_GAL_CELL_OFF) - (DRAW_GAL_CELL_HALF - DRAW_GAL_CELL_RAD);
+            f32 ox = f32_max(qx, 0.0f);
+            f32 oy = f32_max(qy, 0.0f);
+            return draw_f32_sqrt(ox * ox + oy * oy) + f32_min(f32_max(qx, qy), 0.0f) - DRAW_GAL_CELL_RAD;
+        }
+        case DRAW_ICON_REPLY: {
+            f32 bx = f32_abs(u) - DRAW_REP_BOX_W;
+            f32 by = f32_max(DRAW_REP_BOX_TOP - v, v - DRAW_REP_BOX_BOT);
+            f32 box = f32_max(bx, by);
+            f32 tail = draw_sdf_tri(u, v, DRAW_REP_TAIL_X0, DRAW_REP_BOX_BOT,
+                                    DRAW_REP_TAIL_X1, DRAW_REP_BOX_BOT,
+                                    DRAW_REP_TAIL_X0, DRAW_REP_TAIL_Y);
+            return f32_min(box, tail);
         }
         default: return 1.0f;
     }

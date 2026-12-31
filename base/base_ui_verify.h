@@ -366,6 +366,7 @@ static inline const char *ui_verify_type_name(const UiVerify *v, UiWidgetType ty
 
 static inline void ui_verify_register_kit_defaults(UiVerify *v) {
     ui_verify_register_origin(v, "base/base_ui.h");
+    ui_verify_register_origin(v, "base/base_ui_textarea.h");
     ui_verify_register_origin(v, "base/base_ui_verify.h");
     ui_verify_register_type(v, UI_WT_SURFACE,       "surface",    UI_WK_SURFACE);
     ui_verify_register_type(v, UI_WT_BUTTON,        "btn",        UI_WK_INTERACTIVE);

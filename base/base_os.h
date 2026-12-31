@@ -17,6 +17,7 @@ enum {
     OS_KEY_RETURN,
     OS_KEY_ESCAPE,
     OS_KEY_TAB,
+    OS_KEY_SPACE,
     OS_KEY_LEFT,
     OS_KEY_RIGHT,
     OS_KEY_UP,
@@ -34,12 +35,21 @@ enum {
     OS_KEY_C,
     OS_KEY_F,
     OS_KEY_G,
+    OS_KEY_H,
+    OS_KEY_J,
+    OS_KEY_K,
     OS_KEY_L,
+    OS_KEY_M,
+    OS_KEY_P,
+    OS_KEY_Q,
     OS_KEY_R,
+    OS_KEY_S,
     OS_KEY_T,
     OS_KEY_V,
     OS_KEY_W,
     OS_KEY_X,
+    OS_KEY_Y,
+    OS_KEY_Z,
     OS_KEY_BACK_NAV,
     OS_KEY_FWD_NAV,
 };
@@ -294,6 +304,10 @@ f32   os_detect_dpi_scale(void);
 void  os_open_url(const char *url);
 b32   os_dialog_save_file(const char *title, const char *initial_dir, const char *default_name,
                           char *out_path, isize out_cap);
+b32   os_dialog_open_file(const char *title, const char *initial_dir,
+                          char *out_path, isize out_cap);
+b32   os_window_take_drop(char *out_path, isize out_cap, i32 *out_x, i32 *out_y);
+b32   os_window_is_drop_hovering(i32 *out_x, i32 *out_y);
 void  os_get_app_dir(OS_DirKind kind, const char *app_name, char *out, isize cap);
 b32   os_get_exe_path(char *out, isize cap);
 b32   os_self_replace_and_restart(const char *staged_path);
@@ -574,6 +588,13 @@ void os_delay_ms(i32 ms);
 b32  os_http_get_sync(const char *url, const char *if_modified_since, isize max_bytes,
                       u8 **out_body, isize *out_len, i32 *out_status,
                       char out_lm[LM_CAP], char out_err[ERR_CAP]);
+b32  os_http_get_sync_hdr(const char *url, const char *extra_headers, isize max_bytes,
+                          u8 **out_body, isize *out_len, i32 *out_status,
+                          char out_err[ERR_CAP]);
+b32  os_http_post_sync(const char *url, const char *content_type, const char *extra_headers,
+                       const u8 *body, isize body_len, isize max_resp_bytes,
+                       u8 **out_body, isize *out_len, i32 *out_status,
+                       char out_err[ERR_CAP]);
 b32  os_http_get_stream(const char *url, isize max_bytes,
                         OS_HttpStreamChunkFn on_chunk, void *ctx,
                         i32 *out_status, char out_err[ERR_CAP]);

@@ -23,6 +23,8 @@
 #include "app/chan_internal.h"
 #include "app/chan_api.h"
 #include "app/chan_ram_treemap.h"
+#include "app/chan_gallery.h"
+#include "app/chan_qr.h"
 #include "app/verify_ui_mocks.h"
 
 #include <stdlib.h>
@@ -239,6 +241,76 @@ static i32 vui_run_scenario(VuiSession *s, const char *name, i32 w, i32 h, f32 z
         viols += vui_step_frame(s, name);
         tab_toggle_inline(app, app_cur_tab(app), 2, 103, 0);
         viols += vui_step_frame(s, name);
+    } else if (cstr_eq(name, "gallery")) {
+        app_switch_tab(app, 1);
+        viols += vui_step_frame(s, name);
+        gallery_open(app, app_cur_tab(app), 0, s->now_sec);
+        viols += vui_step_frame(s, name);
+        s->inp.keys[0].key = OS_KEY_RIGHT;
+        s->inp.keys[0].mods = 0;
+        s->inp.key_count = 1;
+        viols += vui_step_frame(s, name);
+    } else if (cstr_eq(name, "quick-reply") || cstr_eq(name, "quick-reply-new")) {
+        b32 is_new = cstr_eq(name, "quick-reply-new");
+        app_switch_tab(app, is_new ? 0 : 1);
+        viols += vui_step_frame(s, name);
+        if (is_new) {
+            s->inp.keys[0].key = OS_KEY_Q;
+            s->inp.key_count = 1;
+            viols += vui_step_frame(s, name);
+        } else {
+            qr_quote_post(app, app_cur_tab(app), 100, s->now_sec);
+            qr_quote_post(app, app_cur_tab(app), 101, s->now_sec);
+            viols += vui_step_frame(s, name);
+            qr_dismiss_warning(app);
+            viols += vui_step_frame(s, name);
+            mem_zero(&g_vui_qr_ev, sizeof(g_vui_qr_ev));
+            g_vui_qr_ev.kind = CHAN_QR_EV_FILE;
+            g_vui_qr_ev.ok = 1;
+            g_vui_qr_ev.file_size = 512 * 1024;
+            cstr_copy_cstr(g_vui_qr_ev.file_path, (isize)sizeof(g_vui_qr_ev.file_path), "/tmp/sample.png");
+            cstr_copy_cstr(g_vui_qr_ev.file_name, (isize)sizeof(g_vui_qr_ev.file_name), "sample_upload.png");
+            g_vui_qr_ev.preview.w = 64;
+            g_vui_qr_ev.preview.h = 48;
+            g_vui_qr_ev.preview.pixels = (u32 *)os_mem_alloc(64u * 48u * sizeof(u32));
+            if (g_vui_qr_ev.preview.pixels) {
+                for (i32 py = 0; py < 48; ++py) {
+                    for (i32 px = 0; px < 64; ++px) {
+                        u32 r = (u32)(px * 4) & 0xFFu;
+                        u32 g = (u32)(py * 5) & 0xFFu;
+                        g_vui_qr_ev.preview.pixels[py * 64 + px] = 0xFF000000u | (r << 16) | (g << 8) | 0x90u;
+                    }
+                }
+            }
+            g_vui_qr_has_ev = 1;
+            viols += vui_step_frame(s, name);
+
+            mem_zero(&g_vui_qr_ev, sizeof(g_vui_qr_ev));
+            g_vui_qr_ev.kind = CHAN_QR_EV_CAPTCHA;
+            g_vui_qr_ev.ok = 1;
+            g_vui_qr_ev.ttl_sec = 118;
+            cstr_copy_cstr(g_vui_qr_ev.challenge, (isize)sizeof(g_vui_qr_ev.challenge), "vui_chal");
+            g_vui_qr_ev.cap_img.w = 200;
+            g_vui_qr_ev.cap_img.h = 64;
+            g_vui_qr_ev.cap_img.pixels = (u32 *)os_mem_calloc(200u * 64u, sizeof(u32));
+            g_vui_qr_ev.cap_bg.w = 260;
+            g_vui_qr_ev.cap_bg.h = 64;
+            g_vui_qr_ev.cap_bg.pixels = (u32 *)os_mem_calloc(260u * 64u, sizeof(u32));
+            if (g_vui_qr_ev.cap_bg.pixels && g_vui_qr_ev.cap_img.pixels) {
+                for (i32 py = 0; py < 64; ++py) {
+                    for (i32 px = 0; px < 260; ++px) {
+                        u32 stripe = (((px + py) / 10) & 1) ? 0xFFD8DEE9u : 0xFFECEFF4u;
+                        g_vui_qr_ev.cap_bg.pixels[py * 260 + px] = stripe;
+                    }
+                    for (i32 px = 0; px < 200; ++px) {
+                        b32 bar = (py >= 16 && py < 48 && ((px / 18) & 1));
+                        g_vui_qr_ev.cap_img.pixels[py * 200 + px] = bar ? 0xFF1E222Au : 0x00000000u;
+                    }
+                }
+            }
+            g_vui_qr_has_ev = 1;
+            viols += vui_step_frame(s, name);
+        }
     } else if (cstr_eq(name, "find")) {
         app_switch_tab(app, 1);
         app->find_open = 1;
@@ -503,6 +575,14 @@ static i32 vui_exec_cmds(VuiSession *s, Str cmds_str) {
             if (str_eq(tok[1], STR("esc"))) k = OS_KEY_ESCAPE;
             else if (str_eq(tok[1], STR("enter"))) k = OS_KEY_RETURN;
             else if (str_eq(tok[1], STR("tab"))) k = OS_KEY_TAB;
+            else if (str_eq(tok[1], STR("g"))) k = OS_KEY_G;
+            else if (str_eq(tok[1], STR("q"))) k = OS_KEY_Q;
+            else if (str_eq(tok[1], STR("left"))) k = OS_KEY_LEFT;
+            else if (str_eq(tok[1], STR("right"))) k = OS_KEY_RIGHT;
+            else if (str_eq(tok[1], STR("s"))) k = OS_KEY_S;
+            else if (str_eq(tok[1], STR("h"))) k = OS_KEY_H;
+            else if (str_eq(tok[1], STR("f"))) k = OS_KEY_F;
+            else if (str_eq(tok[1], STR("space"))) k = OS_KEY_SPACE;
             else if (str_eq(tok[1], STR("ctrl+f"))) {
                 k = OS_KEY_F;
                 mods = OS_MOD_CTRL;
@@ -578,7 +658,7 @@ const char *__lsan_default_suppressions(void) {
 
 int main(int argc, char **argv) {
     static const char *const kAllScenarios[] = {
-        "catalog", "classic", "thread", "find",
+        "catalog", "classic", "thread", "gallery", "quick-reply", "quick-reply-new", "find",
         "settings", "settings-font", "boards", "sort",
         "context", "updater", "treemap", "hovercard", "hover-yt", "many-tabs",
     };
@@ -703,10 +783,14 @@ int main(int argc, char **argv) {
         }
         rc_viols += vui_run_scenario(&sess, "catalog",   800,  600,  1.0f);
         rc_viols += vui_run_scenario(&sess, "thread",    800,  600,  1.0f);
-        rc_viols += vui_run_scenario(&sess, "settings",  800,  600,  1.0f);
-        rc_viols += vui_run_scenario(&sess, "many-tabs", 800,  600,  1.0f);
-        rc_viols += vui_run_scenario(&sess, "catalog",   1920, 1080, 1.5f);
-        rc_viols += vui_run_scenario(&sess, "thread",   1920, 1080, 1.5f);
+        rc_viols += vui_run_scenario(&sess, "gallery",     800,  600,  1.0f);
+        rc_viols += vui_run_scenario(&sess, "quick-reply", 800,  600,  1.0f);
+        rc_viols += vui_run_scenario(&sess, "settings",    800,  600,  1.0f);
+        rc_viols += vui_run_scenario(&sess, "many-tabs",   800,  600,  1.0f);
+        rc_viols += vui_run_scenario(&sess, "catalog",     1920, 1080, 1.5f);
+        rc_viols += vui_run_scenario(&sess, "thread",      1920, 1080, 1.5f);
+        rc_viols += vui_run_scenario(&sess, "gallery",     1920, 1080, 1.5f);
+        rc_viols += vui_run_scenario(&sess, "quick-reply", 1920, 1080, 1.5f);
         rc_viols += vui_run_scenario(&sess, "settings", 1920, 1080, 1.5f);
 
         i32 fsteps = (fuzz_steps >= 0) ? fuzz_steps : 60;

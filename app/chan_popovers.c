@@ -6,6 +6,8 @@
 #include "base/base_prof.h"
 #include "app/chan_find.h"
 #include "app/chan_ram_treemap.h"
+#include "app/chan_gallery.h"
+#include "app/chan_qr.h"
 #include "app/chan_scroll_blit.h"
 
 enum {
@@ -111,11 +113,7 @@ static const f32 POP_FIND_EPS       = 0.005f;
 static const f32 POP_FIND_W_DP      = 320.0f;
 static const f32 POP_FIND_H_DP      = 28.0f;
 static const f32 POP_FIND_PAD_DP    = 8.0f;
-enum {
-    POP_FIND_MIN_W      = 200,
-    POP_FIND_MIN_H      = 22,
-    POP_FIND_MIN_PAD    = 4,
-};
+enum { POP_FIND_MIN_W = 200, POP_FIND_MIN_H = 22, POP_FIND_MIN_PAD = 4 };
 
 typedef i32 CtxAct;
 enum {
@@ -130,6 +128,7 @@ enum {
     CTX_ADDR_PASTE_GO,
     CTX_SEL_COPY,
     CTX_SEL_SEARCH,
+    CTX_OPEN_GALLERY,
 };
 
 static i32 board_filter_tier(const AppState *app, const Board *b, Str q) {
@@ -212,6 +211,7 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
             ctx_items = 2;
         } else {
             ctx_items = app->ctx_menu.can_copy_image ? POP_CTX_ITEMS_FULL : POP_CTX_ITEMS_BASE;
+            if (!app->gallery.open && app->ctx_menu.post_no > 0 && tab && tab->has_thread) ctx_items++;
         }
         i32 pw = i32_min(ui_sc(z, POP_CTX_W_DP, POP_CTX_MIN_W), i32_max(POP_CTX_MIN_W, c->w - POP_EDGE_PAD));
         i32 ph = ctx_items * sort_row_h + pop_pad_s * 2;
@@ -403,6 +403,10 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
             acts[ni] = CTX_SEL_SEARCH;
             labels[ni++] = "Search in browser";
         } else {
+            if (!app->gallery.open && app->ctx_menu.post_no > 0 && tab && tab->has_thread) {
+                acts[ni] = CTX_OPEN_GALLERY;
+                labels[ni++] = "Open in gallery";
+            }
             if (app->ctx_menu.can_copy_image) {
                 acts[ni] = CTX_COPY_IMG;
                 labels[ni++] = app->ctx_menu.is_gif ? "Copy GIF" : "Copy image";
@@ -464,6 +468,8 @@ void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca) {
             } else if (act == CTX_SEL_COPY || act == CTX_SEL_SEARCH) {
                 chan_exec_selection_ctx(app, tab, act == CTX_SEL_SEARCH);
                 ca->selection_touched = 1;
+            } else if (act == CTX_OPEN_GALLERY && tab) {
+                gallery_open(app, tab, app->ctx_menu.post_no, ui->now_sec);
             }
             app->popover = POP_NONE;
             *ui->f.needs_redraw = 1;
@@ -549,15 +555,12 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         app_set_status(app, "%s", clip_msg);
         needs_redraw = 1;
     }
-    if (chan_updater_poll(&app->updater)) {
-        needs_redraw = 1;
-    }
+    if (chan_updater_poll(&app->updater)) needs_redraw = 1;
     if (now_sec - app->last_rss_check_t >= app->tw.rss_poll_sec) {
         app->last_rss_check_t = now_sec;
         app->rss_mb = os_rss_mb();
     }
     app_tick_auto_refresh(app, now_sec);
-
     if (!inp->focused || !inp->mouse_in_window) {
         hover_media_stop(app);
         app_clear_hover_prefetch(app);
@@ -565,20 +568,23 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         app->hover_yt.active = 0;
         app->hover_tooltip.active = 0;
     }
-
     BrowserTab *tab = app_cur_tab(app);
     const HistoryEntry *cur_entry = tab_cur_entry_c(tab);
+    if (qr_poll_events(app, tab, cur_entry, now_sec)) needs_redraw = 1;
     b32 autoscroll_swallow = chan_tick_autoscroll(app, tab, inp, &needs_redraw);
-
-    /* 2. Global Back/Forward buttons, Ctrl+Wheel Zoom & Hover-Media Volume Scroll */
-    b32 over_ram_tm = 0;
-    if (app->ram_treemap_open && app->popover == POP_NONE && c) {
+    b32 over_float = 0;
+    if (app->popover == POP_NONE && c) {
         i32 st_h = ui_sc(app->zoom, app->tw.status_bar_h, POP_STATUS_MIN_H);
-        Rect rtr = ram_treemap_panel_rect(app, c->w, c->h, st_h);
-        over_ram_tm = ui_region_contains(rtr, inp->mouse_x, inp->mouse_y);
+        if (app->ram_treemap_open) {
+            over_float |= ui_region_contains(ram_treemap_panel_rect(app, c->w, c->h, st_h), inp->mouse_x, inp->mouse_y);
+        }
+        if (app->qr_open) {
+            i32 top_y = ui_sc(app->zoom, app->tw.tab_bar_h, POP_TAB_MIN_H) + ui_sc(app->zoom, app->tw.top_bar_h, POP_TOP_MIN_H);
+            over_float |= ui_region_contains(qr_panel_rect(app, c->w, c->h, top_y, st_h), inp->mouse_x, inp->mouse_y);
+        }
     }
-    if (!autoscroll_swallow && !over_ram_tm && inp->btn_pressed[OS_MBTN_BACK]) app_go_back(app);
-    if (!autoscroll_swallow && !over_ram_tm && inp->btn_pressed[OS_MBTN_FWD])  app_go_forward(app);
+    if (!autoscroll_swallow && !over_float && inp->btn_pressed[OS_MBTN_BACK]) app_go_back(app);
+    if (!autoscroll_swallow && !over_float && inp->btn_pressed[OS_MBTN_FWD])  app_go_forward(app);
 
     b32 scroll_consumed = 0;
     if (f32_abs(inp->scroll_y) > POP_EPS_TINY) {
@@ -599,6 +605,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         (app->focus == FOCUS_UPDATER_URL && app->popover != POP_UPDATER) ||
         (app->focus == FOCUS_QUICK_BOARDS && app->popover != POP_SETTINGS) ||
         (app->focus == FOCUS_FONT_SEARCH && (app->popover != POP_SETTINGS || app->settings_sub_open != SETTINGS_SUB_FONT)) ||
+        (focus_is_qr(app->focus) && (!app->qr_open || app->popover != POP_NONE)) ||
         ((app->focus == FOCUS_JUMP || app->focus == FOCUS_FILTER) && app->popover != POP_NONE)) {
         b32 was_jump = (app->focus == FOCUS_JUMP);
         app->focus = FOCUS_NONE;
@@ -649,11 +656,16 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
             }
         } else if (app->focus == FOCUS_FONT_SEARCH) {
             settings_handle_font_search_input(app, inp, &needs_redraw);
+        } else if (focus_is_qr(app->focus)) {
+            qr_handle_input(app, tab, inp, now_sec, &needs_redraw);
         }
     }
 
     i32 key_scroll_dir = 0;
-    for (isize i = 0; i < inp->key_count; ++i) {
+    b32 gal_keys_used = (app->gallery.open && !in_text_box && app->popover == POP_NONE)
+                            ? gallery_handle_keys(app, tab, inp, now_sec, &needs_redraw)
+                            : 0;
+    for (isize i = 0; !gal_keys_used && i < inp->key_count; ++i) {
         OS_Key k = inp->keys[i].key;
         u32 m = inp->keys[i].mods;
         b32 ctrl = (m & OS_MOD_CTRL) != 0;
@@ -665,6 +677,12 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
                 settings_revert_preview(app, tab, 0);
                 app->settings_sub_open = SETTINGS_SUB_NONE;
                 if (app->focus == FOCUS_FONT_SEARCH) app->focus = FOCUS_NONE;
+                needs_redraw = 1;
+                continue;
+            }
+            if (app->popover == POP_NONE && !app->find_open && app->qr_open &&
+                (app->focus == FOCUS_NONE || focus_is_qr(app->focus))) {
+                qr_close(app);
                 needs_redraw = 1;
                 continue;
             }
@@ -761,7 +779,15 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
                 }
             }
         } else if (!ctrl && !alt) {
-            if (k == OS_KEY_PAGE_DOWN) key_scroll_dir = 1;
+            if (!shift && !in_text_box && app->popover == POP_NONE && k == OS_KEY_G &&
+                tab && cur_entry && cur_entry->kind == VIEW_THREAD && tab->has_thread) {
+                gallery_toggle(app, tab, now_sec);
+                needs_redraw = 1;
+            } else if (!shift && !in_text_box && app->popover == POP_NONE && k == OS_KEY_Q &&
+                       cur_entry && cur_entry->board[0]) {
+                qr_toggle(app, tab, cur_entry);
+                needs_redraw = 1;
+            } else if (k == OS_KEY_PAGE_DOWN) key_scroll_dir = 1;
             else if (k == OS_KEY_PAGE_UP) key_scroll_dir = -1;
             else if (!in_text_box && k == OS_KEY_HOME) key_scroll_dir = -2;
             else if (!in_text_box && k == OS_KEY_END)  key_scroll_dir = 2;
@@ -839,7 +865,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         sbar_rect.x = viewport.w;
     }
 
-    if (app->find_anim > POP_FIND_EPS || app->find_open) {
+    if (!app->gallery.open && (app->find_anim > POP_FIND_EPS || app->find_open)) {
         i32 fw = i32_min(ui_sc(ui.f.scale, POP_FIND_W_DP, POP_FIND_MIN_W),
                          i32_max(POP_FIND_MIN_W, viewport.w - POP_EDGE_PAD));
         i32 fh = ui_sc(ui.f.scale, POP_FIND_H_DP, POP_FIND_MIN_H);
@@ -855,24 +881,35 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         ca.hit_ram_treemap = ui_region_contains(ca.ram_tm_rect, inp->mouse_x, inp->mouse_y);
         if (ca.hit_ram_treemap) ca.scroll_consumed = 1;
     }
-
+    if (app->qr_open) {
+        ca.qr_rect = qr_panel_rect(app, c->w, c->h, ca.content_y, ca.status_h);
+        ca.hit_qr = ui_region_contains(ca.qr_rect, inp->mouse_x, inp->mouse_y);
+        if (ca.hit_qr) ca.scroll_consumed = 1;
+    }
+    if (app->gallery.open && (!tab || !cur_entry || cur_entry->kind != VIEW_THREAD ||
+                              !tab->has_thread || app->gallery.owner_tab_id != tab->tab_id)) {
+        gallery_close(app);
+    }
     UI_VERIFY_LAYER(c, UI_LAYER_BG);
-    b32 view_self_clears = (tab && cur_entry &&
+    b32 view_self_clears = app->gallery.open || (tab && cur_entry &&
                             ((cur_entry->kind == VIEW_THREAD && tab->has_thread && tab->thread.post_count > 0) ||
                              (cur_entry->kind == VIEW_CATALOG && app_find_catalog(app, cur_entry->board) != 0)));
     if (!view_self_clears) {
         PROF_BEGIN("canvas_clear");
         draw_rect_fill(c, rect_make(0, ca.content_y, c->w, ca.content_h), ui.th->page_bg);
         PROF_END();
-    } else if (sbar_rect.w > 0 && sbar_rect.h > 0) {
+    } else if (!app->gallery.open && sbar_rect.w > 0 && sbar_rect.h > 0) {
         draw_rect_fill(c, sbar_rect, ui.th->page_bg);
     }
-
     UI_VERIFY_LAYER(c, UI_LAYER_CONTENT);
     ChanUi view_ui = ui;
-    if (ca.hit_find_overlay || ca.hit_ram_treemap) view_ui.f.allow_input = 0;
+    if (ca.hit_find_overlay || ca.hit_ram_treemap || ca.hit_qr) view_ui.f.allow_input = 0;
 
-    if (tab && cur_entry && cur_entry->kind == VIEW_CATALOG) {
+    if (app->gallery.open && tab && cur_entry && cur_entry->kind == VIEW_THREAD) {
+        PROF_BEGIN("draw_gallery_view");
+        draw_gallery_view(&view_ui, tab, cur_entry, &ca, rect_make(0, ca.content_y, c->w, ca.content_h));
+        PROF_END();
+    } else if (tab && cur_entry && cur_entry->kind == VIEW_CATALOG) {
         PROF_BEGIN("draw_catalog_view");
         draw_catalog_view(&view_ui, tab, cur_entry, &ca, viewport, sbar_rect);
         PROF_END();
@@ -882,8 +919,10 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         PROF_END();
     }
     UI_VERIFY_LAYER(c, UI_LAYER_OVERLAY);
-    draw_autoscroll_anchor(&ui, viewport);
-    draw_find_overlay(&ui, tab, cur_entry, &ca, viewport);
+    if (!app->gallery.open) {
+        draw_autoscroll_anchor(&ui, viewport);
+        draw_find_overlay(&ui, tab, cur_entry, &ca, viewport);
+    }
 
     if (app->selection.state == SEL_DRAGGING && !inp->btn_down[OS_MBTN_LEFT]) {
         app->selection.state = (app->selection.start_idx != app->selection.end_idx) ? SEL_ACTIVE : SEL_IDLE;
@@ -907,6 +946,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     draw_status_bar(&ui, &ca);
     UI_VERIFY_LAYER(c, UI_LAYER_OVERLAY);
     draw_ram_treemap_panel(&ui, &ca);
+    draw_qr_panel(&ui, tab, cur_entry, &ca);
     UI_VERIFY_LAYER(c, UI_LAYER_POPOVER);
     draw_popovers(&ui, tab, &ca);
     PROF_END();
@@ -934,7 +974,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
     }
 
     /* 6. Floating hover overlays */
-    if (app->popover == POP_NONE && !ca.hit_ram_treemap) {
+    if (app->popover == POP_NONE && !ca.hit_ram_treemap && !ca.hit_qr) {
         UI_VERIFY_LAYER(c, UI_LAYER_TOOLTIP);
         if (app->hover_quote.active) draw_quote_hovercard(app, tab, c, viewport, inp, now_sec, &needs_redraw);
         if (app->hover_media.active) draw_hover_media_overlay(app, c, now_sec, &needs_redraw);
@@ -942,10 +982,7 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         draw_hover_tooltip(&ui);
     }
     if (!view_ui.has_dirty_strip) chan_image_end_frame();
-    if (c->dirty_min_y < ca.content_y) {
-        scroll_blit_invalidate_chrome_buf(app, c);
-    }
-
+    if (c->dirty_min_y < ca.content_y) scroll_blit_invalidate_chrome_buf(app, c);
     os_set_cursor(cursor);
     if (app->config_save_state == CFG_SAVE_IMMEDIATE ||
         (app->config_save_state == CFG_SAVE_DEBOUNCED && app->config_save_at > 0.0 && now_sec >= app->config_save_at)) {
@@ -953,7 +990,6 @@ b32 app_update_and_render(AppState *app, const OS_Input *inp, SwCanvas *c, f64 n
         app->config_save_state = CFG_SAVE_CLEAN;
         app->config_save_at = 0.0;
     }
-
     app->prev_frame_animating = needs_redraw ? 1 : 0;
     app->last_frame_ms = (os_now_sec() - t_start) * POP_MS_PER_SEC;
     return needs_redraw;

@@ -578,15 +578,17 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
     if (vf.failed && vf.http_status == HTTP_TOO_MANY_REQUESTS) {
         app_record_vid_failure(app, 0, vf.http_status, vf.retry_after_sec, ui->now_sec);
     }
-    if (vf.ready && !vf.playing && !vp->loop) vp->playing = 0;
+    if (vf.ready && !vf.playing && !vp->loop) {
+        if (vp->playing) vp->gallery_eos = 1;
+        vp->playing = 0;
+    }
     if (vp->scrub_state == VSCRUB_GRACE && ui->now_sec >= vp->seek_grace_until) vp->scrub_state = VSCRUB_IDLE;
     if (new_vf && ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     if (vp->playing && !vf.failed && ui->f.needs_redraw) *ui->f.needs_redraw = 1;
     if (out_vid_w) *out_vid_w = vf.w;
     if (out_vid_h) *out_vid_h = vf.h;
 
-    UI_VERIFY_SCOPE_BEGIN(c, CHAN_WT_VIDEO_PLAYER, UI_WK_INTERACTIVE, STR("video"), vid_r,
-                          UI_WF_ENABLED | UI_WF_ALLOW_OVERFLOW, __FILE__, __FILE__, __LINE__);
+    b32 vid_hot = chan_video_player_begin(c, inp, ui->f.allow_input, vid_r);
     if (vf.ready && vf.pixels && vf.w > 0 && vf.h > 0) {
         draw_image_scaled_uncached(c, vf.pixels, vf.w, vf.h, vid_r);
     } else {
@@ -614,12 +616,15 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
     }
     draw_rect_outline(c, vid_r, th->preview_border, 1);
 
-    if (ui->f.allow_input && rect_contains(vid_r, inp->mouse_x, inp->mouse_y)) {
+    if (vid_hot) {
         if (ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
         if (inp->btn_pressed[OS_MBTN_RIGHT]) {
             app_open_media_context_menu(app, inp->mouse_x, inp->mouse_y, STR_EMPTY, link_url, link_url, filename, 0, 0);
             if (out_opened_ctx) *out_opened_ctx = 1;
-        } else if (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE]) {
+        } else if (vp->gallery_mode && inp->btn_pressed[OS_MBTN_LEFT]) {
+            vp->playing = !vp->playing;
+            os_video_set_playing(vp->video, vp->playing);
+        } else if (!vp->gallery_mode && (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE])) {
             close_clicked = 1;
         } else if (inp->scroll_y != 0.0f && vf.has_audio) {
             app_set_volume(app, app->volume - inp->scroll_y * app->tw.vol_step);
@@ -628,7 +633,7 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
             if (out_scroll_consumed) *out_scroll_consumed = 1;
         }
     }
-    UI_VERIFY_SCOPE_END(c);
+    chan_video_player_end(c);
 
     /* Classic video control bar + scrubber directly below */
     Rect cbar = rect_make(vid_r.x, vid_r.y + vid_r.h, vid_r.w, ctrl_h);
@@ -652,10 +657,10 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
     }
 
     i32 xbtn_w = ui_sc(z, WID_BTN_X_W_DP, WID_BTN_X_MIN_W);
-    Rect close_r = rect_cut_right(&row, xbtn_w);
-    rect_cut_right(&row, cgap);
-    if (ui_button(&ui->f, close_r, STR("x"), vf12, 1, 0, 0, 0).clicked) {
-        close_clicked = 1;
+    if (!vp->gallery_mode) {
+        Rect close_r = rect_cut_right(&row, xbtn_w);
+        rect_cut_right(&row, cgap);
+        if (ui_button(&ui->f, close_r, STR("x"), vf12, 1, 0, 0, 0).clicked) close_clicked = 1;
     }
 
     Rect loop_r = rect_cut_right(&row, xbtn_w);
@@ -667,11 +672,8 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
 
     char vlbl[WID_VOL_LBL_CAP];
     i32 vpct = (i32)(app->volume * WID_PCT_SCALE + 0.5f);
-    if (vp->muted || vpct == 0) {
-        cstr_copy(vlbl, (isize)sizeof(vlbl), STR("Mute"));
-    } else {
-        cstr_fmt(vlbl, (isize)sizeof(vlbl), "%d%%", vpct);
-    }
+    if (vp->muted || vpct == 0) cstr_copy(vlbl, (isize)sizeof(vlbl), STR("Mute"));
+    else cstr_fmt(vlbl, (isize)sizeof(vlbl), "%d%%", vpct);
     i32 vol_w = ui_sc(z, WID_BTN_VOL_W_DP, WID_BTN_VOL_MIN_W);
     Rect vol_r = rect_cut_right(&row, vol_w);
     if (ui_button(&ui->f, vol_r, str_from_cstr(vlbl), vf11, 1, vp->muted, 0, 0).clicked) {
@@ -694,9 +696,7 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
 
     i32 scr_w = i32_max(ui_sc(z, WID_SCR_MIN_W_DP, WID_SCR_MIN_W), row.w - ui_sc(z, WID_SCR_GAP_DP, WID_SCR_GAP_MIN));
     Rect scr = rect_make(row.x + 2, row.y, scr_w, row.h);
-    UI_VERIFY_SCOPE_BEGIN(c, CHAN_WT_VIDEO_SCRUBBER, UI_WK_INTERACTIVE, STR("scrubber"), scr,
-                          UI_WF_ENABLED | UI_WF_ALLOW_OVERFLOW, __FILE__, __FILE__, __LINE__);
-    b32 scr_hot = ui->f.allow_input && rect_contains(scr, inp->mouse_x, inp->mouse_y);
+    b32 scr_hot = chan_video_scrubber_begin(c, inp, ui->f.allow_input, scr);
     if (scr_hot && ui->f.cursor) *ui->f.cursor = OS_CURSOR_HAND;
     if (scr_hot && inp->btn_pressed[OS_MBTN_LEFT] && vf.dur_sec > 0.0) {
         vp->scrub_state = VSCRUB_DRAGGING;
@@ -736,7 +736,7 @@ b32 chan_inline_video(ChanUi *ui, Rect vid_r, i32 ctrl_h, VideoPlayerState *vp,
     i32 knob_h = i32_min(scr.h, ui_sc(z, WID_KNOB_H_DP, WID_KNOB_H_MIN));
     i32 knob_x = i32_clamp(scr.x, scr.x + fill_w - knob_w / 2, scr.x + scr.w - knob_w);
     draw_rect_fill(c, rect_center_y(rect_make(knob_x, scr.y, knob_w, scr.h), knob_h), th->text);
-    UI_VERIFY_SCOPE_END(c);
+    chan_video_scrubber_end(c);
     return close_clicked;
 }
 

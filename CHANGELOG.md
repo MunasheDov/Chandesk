@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.14 (2026-12-30)
+- Added 4chan X-style Gallery Mode for threads (`G` shortcut, top-bar icon button, and media context menu), including a collapsible thumbnail strip, fit modes (`F`), keyboard navigation (`Left`/`Right`/`J`/`K`, `Space` play/pause, `M` mute, `H` strip toggle, `S` save, `Esc` close), and inline video playback.
+- Added a Quick Reply composer panel (`Q` shortcut, top-bar button, and clicking `No.` post IDs to quote) with NoteDesk-ported multiline text editing and file attachment support; displays a warning overlay noting native posting/CAPTCHA is unavailable at this time (Cloudflare blocks `sys.4chan.org`) with a one-click Open in Browser fallback.
+
 ## v0.1.13 (2026-12-29)
 - Fixed image hover previews flickering under RAM cache pressure by tracking active-frame media and protecting currently displayed hover previews and thumbnails from background thumbnail/prefetch eviction and idle trimming.
 - Refreshed image LRU timestamps upon decode completion and avoided waking the UI loop for offscreen background prefetch completions.

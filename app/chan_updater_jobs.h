@@ -173,6 +173,19 @@ void chan_prefetch_thread_images(const ThreadData *td, i32 max_w, i32 max_h, i32
     os_mutex_unlock(g_pool_mu);
 }
 
+void chan_image_prefetch_media(u64 key_hash, const char *url, i32 max_w, i32 max_h) {
+    if (key_hash == 0 || !url || !url[0]) return;
+    if (g_pool_state == POOL_STOPPED) chan_jobs_init();
+    f64 now_sec = os_now_sec();
+    if (chan_net_stats().cdn_until > now_sec) return;
+    os_mutex_lock(g_pool_mu);
+    if (chan_img_ht_find_locked(key_hash) < 0 &&
+        chan_img_enqueue_locked(key_hash, url, max_w, max_h, 0, CHAN_THUMB_URG_NEAR, now_sec)) {
+        os_cond_signal(g_pool_cv);
+    }
+    os_mutex_unlock(g_pool_mu);
+}
+
 /* ---- CDN HTTP/2 Batch Callbacks & Save/Copy Helpers ---- */
 
 static b32 chan_cdn_pull_cb(OS_HttpBatchReq *out_req, void *ctx) {

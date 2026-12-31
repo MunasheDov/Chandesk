@@ -139,7 +139,8 @@ static i32 g_tests_failed = 0;
 #include "app/test_ram_treemap.h"
 #include "app/test_updater.h"
 #include "app/test_codeblock.h"
-
+#include "app/test_gallery.h"
+#include "app/test_qr.h"
 static void test_comment_html_parser(void) {
     Arena a = arena_create(KB(128));
     Str html = STR(
@@ -937,7 +938,6 @@ static void test_multiclick_selection(void) {
     app_shutdown(app);
     os_mem_free(app);
 }
-
 static i32 run_all_tests(void) {
     test_arena_and_str();
     test_scratch_arena_pair();
@@ -983,17 +983,14 @@ static i32 run_all_tests(void) {
     test_syntax_lang_detection_and_tokens();
     test_syntax_power_of_ten_adversarial();
     test_codeblock_parse_render_select_copy();
+    test_gallery_mode();
+    test_quick_reply();
     os_scratch_release();
     test_log(0, "Core tests: %d assertions, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }
-
 #ifdef _WIN32
-void mainCRTStartup(void) {
-    ExitProcess((UINT)run_all_tests());
-}
+void mainCRTStartup(void) { ExitProcess((UINT)run_all_tests()); }
 #else
-int main(void) {
-    return run_all_tests();
-}
+int main(void) { return run_all_tests(); }
 #endif

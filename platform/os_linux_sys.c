@@ -805,6 +805,66 @@ b32 os_dialog_save_file(const char *title, const char *initial_dir, const char *
     return 0;
 }
 
+b32 os_dialog_open_file(const char *title, const char *initial_dir,
+                        char *out_path, isize out_cap) {
+    if (!out_path || out_cap <= 1) return 0;
+    out_path[0] = 0;
+
+    const char *t = (title && title[0]) ? title : "Attach Media";
+    char title_arg[LINUX_DIALOG_TITLE_CAP];
+    char dir_arg[LINUX_DIALOG_ARG_CAP];
+    cstr_fmt(title_arg, (isize)sizeof(title_arg), "--title=%s", t);
+    const char *dir = (initial_dir && initial_dir[0]) ? initial_dir : "";
+    if (dir[0]) {
+        isize dl = cstr_len(dir);
+        if (dir[dl - 1] == '/') cstr_fmt(dir_arg, (isize)sizeof(dir_arg), "--filename=%s", dir);
+        else cstr_fmt(dir_arg, (isize)sizeof(dir_arg), "--filename=%s/", dir);
+    } else {
+        dir_arg[0] = 0;
+    }
+
+    const char *flt_zen = "--file-filter=Media | *.png *.jpg *.jpeg *.gif *.webp *.webm *.mp4";
+    const char *flt_all = "--file-filter=All files | *";
+    const char *zen_argv[] = {
+        "zenity", "--file-selection", title_arg, flt_zen, flt_all, dir_arg[0] ? dir_arg : 0, 0
+    };
+    i32 rc = linux_run_dialog_cmd(zen_argv, out_path, out_cap);
+    if (rc == 0) return out_path[0] != 0;
+    if (rc != LINUX_EXIT_EXEC_FAIL) {
+        out_path[0] = 0;
+        return 0;
+    }
+
+    const char *kd_argv[] = {
+        "kdialog", "--getopenfilename", dir[0] ? dir : ".",
+        "*.png *.jpg *.jpeg *.gif *.webp *.webm *.mp4|Media Files", "--title", t, 0
+    };
+    rc = linux_run_dialog_cmd(kd_argv, out_path, out_cap);
+    if (rc == 0) return out_path[0] != 0;
+    if (rc != LINUX_EXIT_EXEC_FAIL) {
+        out_path[0] = 0;
+        return 0;
+    }
+
+    const char *qa_argv[] = {
+        "qarma", "--file-selection", title_arg, flt_zen, flt_all, dir_arg[0] ? dir_arg : 0, 0
+    };
+    rc = linux_run_dialog_cmd(qa_argv, out_path, out_cap);
+    if (rc == 0) return out_path[0] != 0;
+    if (rc != LINUX_EXIT_EXEC_FAIL) {
+        out_path[0] = 0;
+        return 0;
+    }
+
+    const char *yad_argv[] = {
+        "yad", "--file", title_arg, dir_arg[0] ? dir_arg : 0, 0
+    };
+    rc = linux_run_dialog_cmd(yad_argv, out_path, out_cap);
+    if (rc == 0) return out_path[0] != 0;
+    out_path[0] = 0;
+    return 0;
+}
+
 b32 os_get_exe_path(char *out, isize cap) {
     if (!out || cap <= 1) return 0;
     isize n = (isize)readlink("/proc/self/exe", out, (usize)(cap - 1));

@@ -215,7 +215,7 @@ static inline u32 scroll_blit_can_use_reason(const AppState *app, const BrowserT
         return SBLIT_MISS_HOVER;
     }
     if (app->autoscroll.mode != AUTOSCROLL_IDLE || app->selection.state != SEL_IDLE) return SBLIT_MISS_MODE;
-    if (app->ram_treemap_open) return SBLIT_MISS_TREEMAP;
+    if (app->ram_treemap_open || app->qr_open) return SBLIT_MISS_TREEMAP;
     if ((ce->kind == VIEW_THREAD && tab->layout_gen != 0) || tab->pending_scroll_post != 0 ||
         tab->pending_scroll_media_inst != 0) {
         return SBLIT_MISS_LAYOUT;
@@ -422,6 +422,8 @@ static inline u64 scroll_blit_chrome_sig(const AppState *app, const BrowserTab *
     h = scroll_blit_fnv_u64(h, (u64)app->popover);
     h = scroll_blit_fnv_u64(h, (u64)app->focus);
     h = scroll_blit_fnv_u64(h, (u64)app->board_view_mode);
+    h = scroll_blit_fnv_u64(h, (u64)app->gallery.open);
+    h = scroll_blit_fnv_u64(h, (u64)app->qr_open);
     h = scroll_blit_fnv_u64(h, (u64)app->tab_drag_state);
     h = scroll_blit_fnv_u64(h, (u64)(inp ? inp->focused : 0));
     h = scroll_blit_fnv_u64(h, (u64)os_window_is_maximized());

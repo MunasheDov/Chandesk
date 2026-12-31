@@ -386,6 +386,7 @@ void app_switch_tab(AppState *app, i32 idx) {
         if (pe && tab_can_save_scroll(prev)) pe->scroll_y = prev->scroll.cur_y;
     }
     app->active_tab = idx;
+    gallery_close(app);
     hover_media_stop(app);
     app->hover_quote.active = 0;
     chan_image_bump_view_gen();
@@ -431,6 +432,7 @@ static void app_push_closed_tab(AppState *app, i32 idx) {
 
 void app_close_tab(AppState *app, i32 idx) {
     if (idx < 0 || idx >= app->tab_count) return;
+    gallery_close(app);
     hover_media_stop(app);
     app->hover_quote.active = 0;
     if (app->tab_count <= 1) {
@@ -547,6 +549,7 @@ b32 app_reopen_closed_tab(AppState *app) {
     tab->has_pending_restore_scroll = 1;
 
     app->active_tab = insert_idx;
+    gallery_close(app);
     hover_media_stop(app);
     app->hover_quote.active = 0;
     chan_image_bump_view_gen();

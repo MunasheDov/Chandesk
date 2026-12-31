@@ -241,13 +241,14 @@ static void draw_post_header_row(PostRenderCtx *ctx, const ThemePalette *th, con
                 if (no_hot) {
                     if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
                     if (!chan_post_link_ctx_if_rclick(app, tab, inp, p->no, 0, ctx->out_opened_ctx, ctx->out_needs_redraw) &&
-                        ctx->is_inline && inp->btn_pressed[OS_MBTN_LEFT]) {
-                        ctx->jump_to_post = p->no;
+                        inp->btn_pressed[OS_MBTN_LEFT]) {
+                        if (ctx->is_inline && (inp->mods & OS_MOD_SHIFT)) ctx->jump_to_post = p->no;
+                        else qr_quote_post(app, tab, p->no, ctx->now_sec);
+                        if (ctx->out_needs_redraw) *ctx->out_needs_redraw = 1;
                     }
                 }
                 draw_text_find_hl(c, th, hs->style, hs->px, sx, sy, sy, fm_txt.line_height, hs->text,
-                                  (no_hot && ctx->is_inline) ? th->quotelink : th->text,
-                                  no_hot ? DECO_UNDERLINE : DECO_NONE, sq, pfx, find_cursor, active_local);
+                                  no_hot ? th->quotelink : th->text, no_hot ? DECO_UNDERLINE : DECO_NONE, sq, pfx, find_cursor, active_local);
                 chan_span_end(c);
                 break;
             }
@@ -657,9 +658,9 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                 if (ctx->out_hit_media) *ctx->out_hit_media = 1;
                 hover_media_trigger(app, p, inp);
 
-                if (chan_ctx_menu_if_rclick(app, inp, p->media_url, p->media_url, p->media_url,
-                                            p->display_fname, !post_is_video(p), post_is_gif(p),
-                                            ctx->out_opened_ctx, ctx->out_needs_redraw)) {
+                if (chan_ctx_menu_if_rclick(app, inp, p->media_url, p->media_url, p->media_url, p->display_fname,
+                                            !post_is_video(p), post_is_gif(p), ctx->out_opened_ctx, ctx->out_needs_redraw)) {
+                    app->ctx_menu.post_no = p->no;
                 } else if (inp->btn_pressed[OS_MBTN_LEFT]) {
                     tab_expand_instance_media(app, tab, ctx->instance_id, p);
                     tab->pending_scroll_media_inst = ctx->instance_id;
@@ -697,9 +698,9 @@ PostGeom render_or_measure_post(PostRenderCtx *ctx, const Post *p, i32 origin_x,
                 }
                 if (exp_hot) {
                     if (ctx->out_cursor) *ctx->out_cursor = OS_CURSOR_HAND;
-                    if (chan_ctx_menu_if_rclick(app, inp, p->media_url, p->media_url, p->media_url,
-                                                p->display_fname, 1, post_is_gif(p),
-                                                ctx->out_opened_ctx, ctx->out_needs_redraw)) {
+                    if (chan_ctx_menu_if_rclick(app, inp, p->media_url, p->media_url, p->media_url, p->display_fname,
+                                                1, post_is_gif(p), ctx->out_opened_ctx, ctx->out_needs_redraw)) {
+                        app->ctx_menu.post_no = p->no;
                     } else if (inp->btn_pressed[OS_MBTN_LEFT] || inp->btn_pressed[OS_MBTN_MIDDLE]) {
                         tab_collapse_instance_media(tab, ctx->instance_id);
                     }
@@ -978,14 +979,11 @@ void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, Rect view
     else if (py + draw_h >= vbot) py = vbot - draw_h;
 
     canvas_push_clip(c, vp);
-
     if (target) {
         canvas_push_clip(c, rect_make(px, py, g.w, draw_h));
         render_or_measure_post(&pctx, target, px, py, measure_max_w, 1);
         canvas_pop_clip(c);
-        if (draw_h < g.h) {
-            draw_rect_outline(c, rect_make(px, py, g.w, draw_h), rgba(0, 0, 0, RGBA_MAX), 1);
-        }
+        if (draw_h < g.h) draw_rect_outline(c, rect_make(px, py, g.w, draw_h), rgba(0, 0, 0, RGBA_MAX), 1);
     } else {
         OS_FontMetrics fm_nf = os_font_metrics(OS_FONT_REGULAR, nf_px);
         chan_surface_begin(c, CHAN_WT_HOVERCARD, STR("hover_fallback"), rect_make(px, py, g.w, draw_h), UI_WF_NONE);

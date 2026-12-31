@@ -75,7 +75,17 @@ enum {
     FOCUS_UPDATER_URL,
     FOCUS_QUICK_BOARDS,
     FOCUS_FONT_SEARCH,
+    FOCUS_QR_NAME,
+    FOCUS_QR_OPTIONS,
+    FOCUS_QR_SUBJECT,
+    FOCUS_QR_COMMENT,
+    FOCUS_QR_FILENAME,
+    FOCUS_QR_CAPTCHA,
 };
+
+static inline b32 focus_is_qr(FocusedInput f) {
+    return f >= FOCUS_QR_NAME && f <= FOCUS_QR_CAPTCHA;
+}
 
 typedef u8 SettingsSubMenu;
 enum {
@@ -184,11 +194,58 @@ typedef struct {
     b32             playing;
     b32             loop;
     b32             muted;
+    b32             gallery_mode;
+    b32             gallery_eos;
     VideoScrubState scrub_state;
     f64             scrub_val_sec;
     f64             seek_grace_until;
     f64             last_seek_t;
 } VideoPlayerState;
+
+typedef u8 GalleryFitMode;
+enum {
+    GAL_FIT_BOTH     = 0,
+    GAL_FIT_WIDTH    = 1,
+    GAL_FIT_ORIGINAL = 2,
+    GAL_FIT_COUNT    = 3,
+};
+
+static const char *const kGalleryFitKeys[GAL_FIT_COUNT] = {
+    "fit",
+    "width",
+    "original",
+};
+
+static const char *const kGalleryFitLabels[GAL_FIT_COUNT] = {
+    "Fit",
+    "Fit W",
+    "1:1",
+};
+
+typedef struct {
+    b32              open;
+    u64              owner_tab_id;
+    i64              cur_post_no;
+    i32              last_dir;
+    b32              slideshow;
+    f64              slide_started_t;
+    b32              vid_opened;
+    b32              vid_blocked_429;
+    i64              vid_post_no;
+    VideoPlayerState vp;
+    ScrollState      thumb_scroll;
+    b32              need_center_thumb;
+    f32              pan_x;
+    f32              pan_y;
+    b32              panning;
+    b32              pan_dragged;
+    i32              pan_start_x;
+    i32              pan_start_y;
+    f32              pan_origin_x;
+    f32              pan_origin_y;
+    f64              vol_hud_until;
+    u64              preloaded_hash;
+} GalleryState;
 
 typedef struct {
     b32              used;
@@ -426,6 +483,7 @@ typedef struct {
 } TextSelection;
 
 typedef struct RamTreemapState RamTreemapState;
+typedef struct QuickReplyState QuickReplyState;
 
 typedef struct {
     Arena         frame;
@@ -443,6 +501,8 @@ typedef struct {
     f32           os_scroll_mult;
     b32           show_video_type;
     BoardDisplayMode board_view_mode;
+    GalleryFitMode   gallery_fit_mode;
+    b32              gallery_hide_thumbs;
     char          initial_board[BOARD_CODE_CAP];
     char          quick_boards[QUICK_BOARDS_CAP];
     OS_WindowPlacement saved_win;
@@ -502,6 +562,9 @@ typedef struct {
     f64           last_frame_ms;
     b32           ram_treemap_open;
     RamTreemapState *ram_treemap;
+    b32           qr_open;
+    QuickReplyState *qr;
+    char          pass_cookie[CHAN_POST_PASS_CAP];
 
     HoverQuoteState   hover_quote;
     HoverMediaState   hover_media;
@@ -515,6 +578,7 @@ typedef struct {
     f64               copied_code_until;
     MediaContextMenu  ctx_menu;
     AutoScrollState   autoscroll;
+    GalleryState      gallery;
     ImgScaleCache     img_scale_cache;
     ScrollBlitCache   scroll_blit;
 
@@ -700,3 +764,5 @@ void tab_toggle_inline(AppState *app, BrowserTab *tab, u64 parent_id, i64 target
 void draw_quote_hovercard(AppState *app, BrowserTab *tab, SwCanvas *c, Rect viewport, const OS_Input *inp, f64 now_sec, b32 *out_needs_redraw);
 Str  format_time_delta(Arena *a, i64 now_unix, i64 post_unix);
 f64  app_ram_treemap_next_refresh_sec(const AppState *app);
+f64  app_gallery_next_timer_sec(const AppState *app);
+f64  app_qr_next_timer_sec(const AppState *app);

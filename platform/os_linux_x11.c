@@ -134,6 +134,8 @@ static struct {
     .resize_cursor_dir = IDX_NONE,
 };
 
+#include "platform/os_linux_xdnd.h"
+
 static OS_WindowPlacement g_init_placement = {0};
 static b32                g_has_init_placement = 0;
 static b32                g_want_custom_chrome = 0;
@@ -615,6 +617,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
                               PropModeReplace, (const unsigned char *)init_states, 2);
     }
     g_x11.map_window(g_win.dpy, g_win.win);
+    x11_xdnd_init();
     if (use_pos && !want_max && g_x11.move_resize_window) {
         g_x11.move_resize_window(g_win.dpy, g_win.win, (int)req_x, (int)req_y,
                                  (unsigned int)req_w, (unsigned int)req_h);
@@ -831,6 +834,7 @@ void os_window_poll(OS_Input *inp) {
         switch (ev.type) {
             case ClientMessage:
                 if ((Atom)ev.xclient.data.l[0] == g_win.wm_delete) g_win.running = 0;
+                else (void)x11_xdnd_handle_client_msg(&ev.xclient);
                 break;
             case Expose:
                 if (ev.xexpose.count == 0) g_win.exposed = 1;
@@ -961,6 +965,9 @@ void os_window_poll(OS_Input *inp) {
                 break;
             case SelectionRequest:
                 x11_handle_selection_request(&ev.xselectionrequest);
+                break;
+            case SelectionNotify:
+                x11_xdnd_handle_selection_notify(&ev.xselection);
                 break;
             case PropertyNotify:
                 if (ev.xproperty.window == g_win.win && ev.xproperty.atom == g_win.atom_net_wm_state) {

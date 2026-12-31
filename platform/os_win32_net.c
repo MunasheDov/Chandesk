@@ -957,12 +957,10 @@ b32 os_dialog_save_file(const char *title, const char *initial_dir, const char *
         FreeLibrary(dll);
         return 0;
     }
-
     ArenaTemp scratch = scratch_begin(0, 0);
     wchar_t *wfile  = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
     wchar_t *wdir   = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
     wchar_t *wtitle = arena_push(scratch.arena, wchar_t, WIN32_PATH_CAP);
-
     if (default_name && default_name[0]) {
         win32_utf8_to_wide(default_name, cstr_len(default_name), wfile, WIN32_PATH_CAP);
     }
@@ -984,10 +982,8 @@ b32 os_dialog_save_file(const char *title, const char *initial_dir, const char *
     ofn.lpstrInitialDir = wdir[0] ? wdir : 0;
     ofn.lpstrTitle      = wtitle;
     ofn.Flags           = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_EXPLORER;
-
     wchar_t *dot = wstr_find_last_char(wfile, L'.');
     if (dot && dot[1]) ofn.lpstrDefExt = dot + 1;
-
     b32 ok = 0;
     if (get_save(&ofn) && wfile[0]) {
         win32_wide_to_utf8(wfile, -1, out_path, (int)out_cap);
@@ -997,3 +993,4 @@ b32 os_dialog_save_file(const char *title, const char *initial_dir, const char *
     FreeLibrary(dll);
     return ok;
 }
+#include "platform/os_win32_post.h"

@@ -6,7 +6,9 @@
  */
 
 #include "base/base_updater.h"
+#include "base/base_ui_textarea.h"
 #include "gen/containers.h"
+#include "app/chan_post_api.h"
 
 enum {
     CHAN_RETIRED_BATCH_CAP   = 32,
@@ -168,6 +170,7 @@ void          chan_image_bump_view_gen(void);
 void          chan_prefetch_catalog_thumbs(const CatalogData *cat, i32 thumb_max, i32 max_count);
 void          chan_prefetch_thread_thumbs(const ThreadData *td, i32 op_thumb_max, i32 reply_thumb_max, i32 max_count);
 void          chan_prefetch_thread_images(const ThreadData *td, i32 max_w, i32 max_h, i32 max_count);
+void          chan_image_prefetch_media(u64 key_hash, const char *url, i32 max_w, i32 max_h);
 void          chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_idle_sec);
 typedef struct {
     u64  key_hash;
@@ -196,3 +199,48 @@ b32           chan_load_cached_catalog(const char *board, CatalogData *out_cat, 
 Str           chan_read_config_file(Arena *scratch);
 void          chan_write_config_file(Str contents);
 i64           chan_config_mtime_sec(void);
+
+typedef u8 ChanQrEventKind;
+enum {
+    CHAN_QR_EV_NONE      = 0,
+    CHAN_QR_EV_FILE      = 1,
+    CHAN_QR_EV_CAPTCHA   = 2,
+    CHAN_QR_EV_POST_DONE = 3,
+};
+
+typedef struct {
+    ChanQrEventKind  kind;
+    b32              ok;
+    u64              req_id;
+    char             error[CHAN_POST_ERR_CAP];
+
+    /* CHAN_QR_EV_FILE */
+    char             file_path[PATH_CAP];
+    char             file_name[CHAN_POST_FNAME_CAP];
+    i64              file_size;
+    b32              is_video;
+    OS_DecodedImage  preview;
+
+    /* CHAN_QR_EV_CAPTCHA */
+    char             challenge[CHAN_CAPTCHA_CHAL_CAP];
+    i32              ttl_sec;
+    i32              cd_sec;
+    i32              img_w;
+    i32              img_h;
+    i32              bg_w;
+    b32              noop;
+    OS_DecodedImage  cap_img;
+    OS_DecodedImage  cap_bg;
+
+    /* CHAN_QR_EV_POST_DONE */
+    char             board[CHAN_BOARD_CAP];
+    i64              thread_no;
+    i64              post_no;
+} ChanQrEvent;
+
+u64  chan_qr_pick_file_async(void);
+u64  chan_qr_load_file_async(const char *path);
+u64  chan_qr_fetch_captcha_async(const char *board, i64 thread_no, const char *pass_cookie);
+u64  chan_qr_submit_post_async(const ChanPostForm *form);
+b32  chan_qr_poll_event(ChanQrEvent *out);
+void chan_qr_event_free(ChanQrEvent *ev);

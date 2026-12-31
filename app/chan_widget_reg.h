@@ -29,6 +29,12 @@ enum {
     CHAN_WT_VIDEO_SCRUBBER = UI_WT_APP_BASE + 13,
     CHAN_WT_CODEBLOCK      = UI_WT_APP_BASE + 14,
     CHAN_WT_TREEMAP_CANVAS = UI_WT_APP_BASE + 15,
+    CHAN_WT_GALLERY_STAGE  = UI_WT_APP_BASE + 16,
+    CHAN_WT_GALLERY_THUMB  = UI_WT_APP_BASE + 17,
+    CHAN_WT_QR_PANEL       = UI_WT_APP_BASE + 18,
+    CHAN_WT_QR_DRAG        = UI_WT_APP_BASE + 19,
+    CHAN_WT_QR_DROPZONE    = UI_WT_APP_BASE + 20,
+    CHAN_WT_QR_CAPTCHA     = UI_WT_APP_BASE + 21,
 };
 
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
@@ -53,6 +59,12 @@ static inline void chan_ui_verify_register_app(UiVerify *v) {
     ui_verify_register_type(v, CHAN_WT_VIDEO_SCRUBBER, "vid_scrubber", UI_WK_INTERACTIVE);
     ui_verify_register_type(v, CHAN_WT_CODEBLOCK,      "codeblock",    UI_WK_SURFACE);
     ui_verify_register_type(v, CHAN_WT_TREEMAP_CANVAS, "treemap",      UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, CHAN_WT_GALLERY_STAGE,  "gal_stage",    UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, CHAN_WT_GALLERY_THUMB,  "gal_thumb",    UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, CHAN_WT_QR_PANEL,       "qr_panel",     UI_WK_SURFACE);
+    ui_verify_register_type(v, CHAN_WT_QR_DRAG,        "qr_drag",      UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, CHAN_WT_QR_DROPZONE,    "qr_drop",      UI_WK_INTERACTIVE);
+    ui_verify_register_type(v, CHAN_WT_QR_CAPTCHA,     "qr_captcha",   UI_WK_INTERACTIVE);
 }
 
 #define CHAN_REG_BEGIN(c, wt, kind, lbl, r, fl, cf, cl) \
@@ -200,6 +212,98 @@ static inline void chan_treemap_canvas_end(SwCanvas *c) {
     CHAN_REG_END(c);
 }
 
+static inline b32 chan_gallery_stage_begin_impl(SwCanvas *c, const OS_Input *inp, b32 allow,
+                                                Rect sr UI_SRC_PARAMS) {
+    CHAN_REG_BEGIN(c, CHAN_WT_GALLERY_STAGE, UI_WK_INTERACTIVE, STR("gallery_stage"), sr,
+                   UI_WF_ENABLED | UI_WF_ALLOW_TEXT_CLIP, ui_f_, ui_l_);
+    (void)c;
+    return allow && rect_contains_raw(sr, inp->mouse_x, inp->mouse_y);
+}
+
+static inline void chan_gallery_stage_end(SwCanvas *c) {
+    (void)c;
+    CHAN_REG_END(c);
+}
+
+static inline b32 chan_gallery_thumb_begin_impl(SwCanvas *c, const OS_Input *inp, b32 allow,
+                                                Str label, Rect tr UI_SRC_PARAMS) {
+    CHAN_REG_BEGIN(c, CHAN_WT_GALLERY_THUMB, UI_WK_INTERACTIVE, label, tr,
+                   UI_WF_ENABLED | UI_WF_ALLOW_OVERFLOW | UI_WF_ALLOW_TEXT_CLIP, ui_f_, ui_l_);
+    (void)c;
+    (void)label;
+    return allow && rect_contains_raw(tr, inp->mouse_x, inp->mouse_y);
+}
+
+static inline void chan_gallery_thumb_end(SwCanvas *c) {
+    (void)c;
+    CHAN_REG_END(c);
+}
+
+static inline b32 chan_video_player_begin_impl(SwCanvas *c, const OS_Input *inp, b32 allow,
+                                               Rect vr UI_SRC_PARAMS) {
+    CHAN_REG_BEGIN(c, CHAN_WT_VIDEO_PLAYER, UI_WK_INTERACTIVE, STR("video"), vr,
+                   UI_WF_ENABLED | UI_WF_ALLOW_OVERFLOW | UI_WF_ALLOW_TEXT_CLIP, ui_f_, ui_l_);
+    (void)c;
+    return allow && rect_contains_raw(vr, inp->mouse_x, inp->mouse_y);
+}
+
+static inline void chan_video_player_end(SwCanvas *c) {
+    (void)c;
+    CHAN_REG_END(c);
+}
+
+static inline b32 chan_video_scrubber_begin_impl(SwCanvas *c, const OS_Input *inp, b32 allow,
+                                                 Rect scr UI_SRC_PARAMS) {
+    CHAN_REG_BEGIN(c, CHAN_WT_VIDEO_SCRUBBER, UI_WK_INTERACTIVE, STR("scrubber"), scr,
+                   UI_WF_ENABLED | UI_WF_ALLOW_OVERFLOW, ui_f_, ui_l_);
+    (void)c;
+    return allow && rect_contains_raw(scr, inp->mouse_x, inp->mouse_y);
+}
+
+static inline void chan_video_scrubber_end(SwCanvas *c) {
+    (void)c;
+    CHAN_REG_END(c);
+}
+
+static inline b32 chan_qr_drag_begin_impl(SwCanvas *c, const OS_Input *inp, b32 allow,
+                                          Rect r UI_SRC_PARAMS) {
+    CHAN_REG_BEGIN(c, CHAN_WT_QR_DRAG, UI_WK_INTERACTIVE, STR("qr_drag"), r,
+                   UI_WF_ENABLED | UI_WF_ALLOW_TEXT_CLIP, ui_f_, ui_l_);
+    (void)c;
+    return allow && rect_contains_raw(r, inp->mouse_x, inp->mouse_y);
+}
+
+static inline void chan_qr_drag_end(SwCanvas *c) {
+    (void)c;
+    CHAN_REG_END(c);
+}
+
+static inline b32 chan_qr_dropzone_begin_impl(SwCanvas *c, const OS_Input *inp, b32 allow,
+                                              Rect r UI_SRC_PARAMS) {
+    CHAN_REG_BEGIN(c, CHAN_WT_QR_DROPZONE, UI_WK_INTERACTIVE, STR("qr_attach"), r,
+                   UI_WF_ENABLED | UI_WF_ALLOW_TEXT_CLIP, ui_f_, ui_l_);
+    (void)c;
+    return allow && rect_contains_raw(r, inp->mouse_x, inp->mouse_y);
+}
+
+static inline void chan_qr_dropzone_end(SwCanvas *c) {
+    (void)c;
+    CHAN_REG_END(c);
+}
+
+static inline b32 chan_qr_captcha_begin_impl(SwCanvas *c, const OS_Input *inp, b32 allow,
+                                             Rect r UI_SRC_PARAMS) {
+    CHAN_REG_BEGIN(c, CHAN_WT_QR_CAPTCHA, UI_WK_INTERACTIVE, STR("qr_captcha"), r,
+                   UI_WF_ENABLED | UI_WF_ALLOW_TEXT_CLIP, ui_f_, ui_l_);
+    (void)c;
+    return allow && rect_contains_raw(r, inp->mouse_x, inp->mouse_y);
+}
+
+static inline void chan_qr_captcha_end(SwCanvas *c) {
+    (void)c;
+    CHAN_REG_END(c);
+}
+
 #if defined(BASE_UI_VERIFY) && BASE_UI_VERIFY
 #define chan_surface_begin(c, wt, nm, r, fl) \
     chan_surface_begin_impl((c), (wt), (nm), (r), (fl), __FILE__, __LINE__)
@@ -219,6 +323,20 @@ static inline void chan_treemap_canvas_end(SwCanvas *c) {
     chan_span_begin_impl((c), (inp), (al), (lb), (r), __FILE__, __LINE__)
 #define chan_treemap_canvas_begin(c, inp, al, r) \
     chan_treemap_canvas_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
+#define chan_gallery_stage_begin(c, inp, al, r) \
+    chan_gallery_stage_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
+#define chan_gallery_thumb_begin(c, inp, al, lb, r) \
+    chan_gallery_thumb_begin_impl((c), (inp), (al), (lb), (r), __FILE__, __LINE__)
+#define chan_video_player_begin(c, inp, al, r) \
+    chan_video_player_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
+#define chan_video_scrubber_begin(c, inp, al, r) \
+    chan_video_scrubber_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
+#define chan_qr_drag_begin(c, inp, al, r) \
+    chan_qr_drag_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
+#define chan_qr_dropzone_begin(c, inp, al, r) \
+    chan_qr_dropzone_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
+#define chan_qr_captcha_begin(c, inp, al, r) \
+    chan_qr_captcha_begin_impl((c), (inp), (al), (r), __FILE__, __LINE__)
 #else
 #define chan_surface_begin        chan_surface_begin_impl
 #define chan_quick_board_link     chan_quick_board_link_impl
@@ -229,4 +347,11 @@ static inline void chan_treemap_canvas_end(SwCanvas *c) {
 #define chan_media_slot_begin     chan_media_slot_begin_impl
 #define chan_span_begin           chan_span_begin_impl
 #define chan_treemap_canvas_begin chan_treemap_canvas_begin_impl
+#define chan_gallery_stage_begin  chan_gallery_stage_begin_impl
+#define chan_gallery_thumb_begin  chan_gallery_thumb_begin_impl
+#define chan_video_player_begin   chan_video_player_begin_impl
+#define chan_video_scrubber_begin chan_video_scrubber_begin_impl
+#define chan_qr_drag_begin        chan_qr_drag_begin_impl
+#define chan_qr_dropzone_begin    chan_qr_dropzone_begin_impl
+#define chan_qr_captcha_begin     chan_qr_captcha_begin_impl
 #endif

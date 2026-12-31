@@ -6,6 +6,7 @@
  */
 
 #include "os_win32_internal.h"
+#include "os_win32_drop.h"
 
 #include <objbase.h>
 #include <psapi.h>
@@ -17,33 +18,23 @@ __attribute__((used, optimize("no-tree-loop-distribute-patterns")))
 void *memcpy(void *dst, const void *src, usize n) {
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
-    for (usize i = 0; i < n; ++i) {
-        d[i] = s[i];
-    }
+    for (usize i = 0; i < n; ++i) d[i] = s[i];
     return dst;
 }
-
 __attribute__((used, optimize("no-tree-loop-distribute-patterns")))
 void *memset(void *dst, int v, usize n) {
     u8 *d = (u8 *)dst;
-    for (usize i = 0; i < n; ++i) {
-        d[i] = (u8)v;
-    }
+    for (usize i = 0; i < n; ++i) d[i] = (u8)v;
     return dst;
 }
-
 __attribute__((used, optimize("no-tree-loop-distribute-patterns")))
 void *memmove(void *dst, const void *src, usize n) {
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
     if (d < s) {
-        for (usize i = 0; i < n; ++i) {
-            d[i] = s[i];
-        }
+        for (usize i = 0; i < n; ++i) d[i] = s[i];
     } else if (d > s) {
-        for (usize i = n; i > 0; --i) {
-            d[i - 1] = s[i - 1];
-        }
+        for (usize i = n; i > 0; --i) d[i - 1] = s[i - 1];
     }
     return dst;
 }
@@ -422,6 +413,7 @@ static OS_Key win32_translate_vk(WPARAM vk) {
         case VK_RETURN:          return OS_KEY_RETURN;
         case VK_ESCAPE:          return OS_KEY_ESCAPE;
         case VK_TAB:             return OS_KEY_TAB;
+        case VK_SPACE:           return OS_KEY_SPACE;
         case VK_LEFT:            return OS_KEY_LEFT;
         case VK_RIGHT:           return OS_KEY_RIGHT;
         case VK_UP:              return OS_KEY_UP;
@@ -442,12 +434,21 @@ static OS_Key win32_translate_vk(WPARAM vk) {
         case 'C':                return OS_KEY_C;
         case 'F':                return OS_KEY_F;
         case 'G':                return OS_KEY_G;
+        case 'H':                return OS_KEY_H;
+        case 'J':                return OS_KEY_J;
+        case 'K':                return OS_KEY_K;
         case 'L':                return OS_KEY_L;
+        case 'M':                return OS_KEY_M;
+        case 'P':                return OS_KEY_P;
+        case 'Q':                return OS_KEY_Q;
         case 'R':                return OS_KEY_R;
+        case 'S':                return OS_KEY_S;
         case 'T':                return OS_KEY_T;
         case 'V':                return OS_KEY_V;
         case 'W':                return OS_KEY_W;
         case 'X':                return OS_KEY_X;
+        case 'Y':                return OS_KEY_Y;
+        case 'Z':                return OS_KEY_Z;
         case VK_BROWSER_BACK:    return OS_KEY_BACK_NAV;
         case VK_BROWSER_FORWARD: return OS_KEY_FWD_NAV;
         default:                 return OS_KEY_NONE;
@@ -670,6 +671,9 @@ static LRESULT CALLBACK win32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
         }
+        case WM_DROPFILES:
+            win32_handle_dropfiles((HDROP)wp);
+            return 0;
         default:
             break;
     }
@@ -806,6 +810,7 @@ b32 os_window_init(i32 w, i32 h, const char *title) {
         CW_USEDEFAULT, CW_USEDEFAULT, init_w + frame_w, init_h + frame_h,
         0, 0, hinst, 0);
     if (!g_win.hwnd) return 0;
+    win32_drop_init(g_win.hwnd);
     if (g_win.custom_chrome) win32_apply_custom_frame(g_win.hwnd);
 
     STARTUPINFOW si = {0};

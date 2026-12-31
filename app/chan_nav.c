@@ -5,6 +5,7 @@
 
 #include "base/base_prof.h"
 #include "app/chan_internal.h"
+#include "app/chan_gallery.h"
 
 enum {
     NAV_FILENAME_MAX    = 120,
@@ -350,6 +351,9 @@ b32 chan_tok_link_ctx_if_rclick(AppState *app, const OS_Input *inp, const Commen
 }
 
 void tab_clear_thread_state(AppState *app, BrowserTab *tab) {
+    if (app && tab && app->gallery.open && app->gallery.owner_tab_id == tab->tab_id) {
+        gallery_close(app);
+    }
     tab_collapse_all_media(app, tab);
     mem_zero(tab->inlines, sizeof(tab->inlines));
     tab->inline_count = 0;
@@ -612,6 +616,7 @@ void app_history_step(AppState *app, i32 delta) {
     tab->pending_restore_scroll = dst ? dst->scroll_y : 0.0f;
     tab->has_pending_restore_scroll = 1;
     hover_media_stop(app);
+    gallery_close(app);
     app->hover_quote.active = 0;
     tab_fetch_current(app, app->active_tab, 0);
     app_sync_window_title(app);
@@ -643,6 +648,7 @@ void app_set_volume(AppState *app, f32 vol) {
     if (app->hover_media.video.id != 0) {
         os_video_set_volume(app->hover_media.video, app->volume, is_muted);
     }
+    gallery_sync_volume(app, is_muted);
     for (i32 t = 0; t < app->tab_count; ++t) {
         for (i32 i = 0; i < MAX_EXPANDED_MEDIA; ++i) {
             ExpandedMedia *em = &app->tabs[t].expanded[i];
@@ -716,6 +722,7 @@ void app_init(AppState *app) {
 
 void app_shutdown(AppState *app) {
     app_save_config(app);
+    gallery_close(app);
     hover_media_stop(app);
     for (i32 i = 0; i < app->tab_count; ++i) tab_destroy(app, &app->tabs[i]);
     for (i32 i = 0; i < app->catalog_count; ++i) arena_destroy(&app->catalogs[i].arena);
@@ -725,6 +732,7 @@ void app_shutdown(AppState *app) {
     arena_destroy(&app->frame);
     img_scale_cache_shutdown(&app->img_scale_cache);
     ram_treemap_shutdown(app);
+    qr_shutdown(app);
 }
 
 static BrowserTab *app_find_tab_by_req(AppState *app, u64 req_id, i32 fallback_idx, i32 *out_idx) {

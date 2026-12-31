@@ -7,6 +7,8 @@
 #include "app/chan_find.h"
 #include "app/chan_cat_cache.h"
 #include "app/chan_ram_treemap.h"
+#include "app/chan_gallery.h"
+#include "app/chan_qr.h"
 
 enum {
     VW_MIN_BTN_H = 12, VW_MIN_NAV_W = 18, VW_MIN_GAP_S = 2, VW_MIN_GAP_M = 2, VW_MIN_GAP_L = 3,

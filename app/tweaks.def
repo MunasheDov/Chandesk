@@ -71,6 +71,7 @@ f64  seek_throttle_sec      0.06    0.01    0.5
 f64  vol_hud_sec            1.40    0.30    5.0
 f64  config_reload_sec      1.00    0.20   10.0
 f64  rss_poll_sec           2.00    0.50   30.0
+f64  gallery_slide_sec      5.00    1.00   60.0
 
 # Default Window Size & Prefetch Counts
 i32  default_win_w       1360     640    3840

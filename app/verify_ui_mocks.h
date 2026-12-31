@@ -66,6 +66,17 @@ u64  os_window_fb_bytes(i32 *cnt, i32 *w, i32 *h) {
     return 1280u * 720u * 4u;
 }
 void os_wake_event_loop(void) {}
+b32 os_window_take_drop(char *o, isize c, i32 *ox, i32 *oy) {
+    if (o && c > 0) o[0] = 0;
+    if (ox) *ox = 0;
+    if (oy) *oy = 0;
+    return 0;
+}
+b32 os_window_is_drop_hovering(i32 *ox, i32 *oy) {
+    if (ox) *ox = 0;
+    if (oy) *oy = 0;
+    return 0;
+}
 
 void os_clipboard_set(Str s) { cstr_copy(g_vui_clip, (isize)sizeof(g_vui_clip), s); }
 Str  os_clipboard_get(Arena *a) {
@@ -155,6 +166,43 @@ Str chan_read_config_file(Arena *a) {
     return g_vui_config_len > 0 ? str_clone(a, str_make(g_vui_config, g_vui_config_len)) : STR_EMPTY;
 }
 i64  chan_config_mtime_sec(void) { return 0; }
+void os_decoded_image_free(OS_DecodedImage *img) {
+    if (!img) return;
+    os_mem_free(img->pixels);
+    os_mem_free(img->delays_ms);
+    mem_zero(img, sizeof(*img));
+}
+void chan_qr_event_free(ChanQrEvent *ev) {
+    if (!ev) return;
+    os_decoded_image_free(&ev->preview);
+    os_decoded_image_free(&ev->cap_img);
+    os_decoded_image_free(&ev->cap_bg);
+    mem_zero(ev, sizeof(*ev));
+}
+u64 chan_qr_pick_file_async(void) { return 1; }
+u64 chan_qr_load_file_async(const char *p) {
+    (void)p;
+    return 1;
+}
+u64 chan_qr_fetch_captcha_async(const char *b, i64 t, const char *pc) {
+    (void)b;
+    (void)t;
+    (void)pc;
+    return 1;
+}
+static ChanQrEvent g_vui_qr_ev = {0};
+static b32         g_vui_qr_has_ev = 0;
+u64 chan_qr_submit_post_async(const ChanPostForm *f) {
+    (void)f;
+    return 1;
+}
+b32 chan_qr_poll_event(ChanQrEvent *out) {
+    if (!g_vui_qr_has_ev || !out) return 0;
+    *out = g_vui_qr_ev;
+    mem_zero(&g_vui_qr_ev, sizeof(g_vui_qr_ev));
+    g_vui_qr_has_ev = 0;
+    return 1;
+}
 void chan_write_config_file(Str s) {
     isize n = isize_min(s.len, (isize)sizeof(g_vui_config) - 1);
     if (n > 0) mem_copy(g_vui_config, s.data, (usize)n);
@@ -208,6 +256,12 @@ void chan_prefetch_thread_images(const ThreadData *td, i32 mw, i32 mh, i32 mc) {
     (void)mw;
     (void)mh;
     (void)mc;
+}
+void chan_image_prefetch_media(u64 kh, const char *u, i32 mw, i32 mh) {
+    (void)kh;
+    (void)u;
+    (void)mw;
+    (void)mh;
 }
 void chan_image_evict_idle(f64 n, f64 mm, f64 mt) {
     (void)n;

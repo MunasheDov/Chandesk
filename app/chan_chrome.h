@@ -15,17 +15,6 @@ static const f32 CHROME_SORT_W_DP  = 118.0f;
 static const f32 CHROME_VIEW_W_DP  = 96.0f;
 static const f32 CHROME_BTN_PAD_DP = 14.0f;
 
-static inline void top_bar_set_tooltip(ChanUi *ui, ChromeAnchors *ca, Rect r, Str tip) {
-    AppState *app = ui->app;
-    if (app->popover != POP_NONE || !tip.len) return;
-    app->hover_tooltip.active = 1;
-    app->hover_tooltip.anchor_x = r.x + r.w / 2;
-    app->hover_tooltip.anchor_y = r.y + r.h;
-    app->hover_tooltip.place_below = 1;
-    cstr_copy(app->hover_tooltip.text, (isize)sizeof(app->hover_tooltip.text), tip);
-    ca->hit_tooltip = 1;
-}
-
 void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, ChromeAnchors *ca) {
     AppState *app = ui->app;
     app_tick_background_tasks(app, ui->now_sec);
@@ -79,7 +68,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
     }
     if (top_f.allow_input && (home_res.hovered || ui_region_contains(ca->home_btn, inp->mouse_x, inp->mouse_y))) {
         Str htip = can_home ? str_fmt(&app->frame, "Back to /%s/", cur_entry->board) : STR("Board index");
-        top_bar_set_tooltip(ui, ca, ca->home_btn, htip);
+        chan_set_tooltip_below(ui, ca, ca->home_btn, htip);
     }
     (void)rect_cut_left(&row, gap_l);
 
@@ -93,7 +82,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
         ca->clicked_chrome_toggle = 1;
         *ui->f.needs_redraw = 1;
     }
-    if (set_res.hovered) top_bar_set_tooltip(ui, ca, ca->settings_btn, STR("Settings"));
+    if (set_res.hovered) chan_set_tooltip_below(ui, ca, ca->settings_btn, STR("Settings"));
 
     b32 in_thread = (tab && cur_entry && cur_entry->kind == VIEW_THREAD && tab->has_thread);
 
@@ -115,7 +104,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
         Str ptip = !in_thread ? STR("Prefetch thread images (open a thread)")
                               : (pref_on ? STR("Prefetch thread images: On (click to disable)")
                                          : STR("Prefetch thread images: Off (preload full images)"));
-        top_bar_set_tooltip(ui, ca, pref_r, ptip);
+        chan_set_tooltip_below(ui, ca, pref_r, ptip);
     }
 
     (void)rect_cut_right(&row, gap_s);
@@ -136,7 +125,42 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
         Str etip = !in_thread ? STR("Expand all images (open a thread)")
                               : (expand_on ? STR("Collapse all expanded images")
                                            : STR("Expand all images in thread"));
-        top_bar_set_tooltip(ui, ca, exp_r, etip);
+        chan_set_tooltip_below(ui, ca, exp_r, etip);
+    }
+
+    (void)rect_cut_right(&row, gap_s);
+    Rect gal_r = rect_cut_right(&row, icon_w);
+    i32 gal_files = in_thread ? gallery_count_media(tab) : 0;
+    b32 gal_en = (in_thread && gal_files > 0);
+    b32 gal_on = (in_thread && app->gallery.open);
+    UiBtnResult gal_res = ui_icon_toggle_button(&top_f, gal_r, DRAW_ICON_GALLERY, gal_en || gal_on, gal_on);
+    if (gal_res.clicked && (gal_en || gal_on)) {
+        gallery_toggle(app, tab, ui->now_sec);
+        *ui->f.needs_redraw = 1;
+    }
+    if (top_f.allow_input && (gal_res.hovered || ui_region_contains(gal_r, inp->mouse_x, inp->mouse_y))) {
+        Str gtip = !in_thread ? STR("Gallery mode (open a thread)")
+                              : (gal_on ? STR("Close gallery (G / Esc)")
+                                        : (gal_files > 0 ? str_fmt(&app->frame, "Open gallery (G) — %d files", gal_files)
+                                                         : STR("Gallery (no media in thread)")));
+        chan_set_tooltip_below(ui, ca, gal_r, gtip);
+    }
+
+    (void)rect_cut_right(&row, gap_s);
+    Rect qr_r = rect_cut_right(&row, icon_w);
+    b32 qr_en = (cur_entry && cur_entry->board[0] != 0);
+    UiBtnResult qr_res = ui_icon_toggle_button(&top_f, qr_r, DRAW_ICON_REPLY, qr_en || app->qr_open, app->qr_open);
+    if (qr_res.clicked && (qr_en || app->qr_open)) {
+        qr_toggle(app, tab, cur_entry);
+        ca->clicked_chrome_toggle = 1;
+        *ui->f.needs_redraw = 1;
+    }
+    if (top_f.allow_input && (qr_res.hovered || ui_region_contains(qr_r, inp->mouse_x, inp->mouse_y))) {
+        Str qtip = !qr_en ? STR("Quick Reply (open a board or thread)")
+                          : (app->qr_open ? STR("Close Quick Reply (Q)")
+                                          : (in_thread ? STR("Reply to thread (Q)")
+                                                       : str_fmt(&app->frame, "New thread on /%s/ (Q)", cur_entry->board)));
+        chan_set_tooltip_below(ui, ca, qr_r, qtip);
     }
 
     /* Thread/Catalog stats immediately to the left of Expand / Prefetch / Settings */
@@ -179,7 +203,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
             i32 st_ty = st_r.y + (st_r.h - fm12.line_height) / 2;
             draw_text(c, OS_FONT_REGULAR, f12, st_r.x, st_ty, stats_s, th->muted_text);
             if (top_f.allow_input && ui_region_contains(st_r, inp->mouse_x, inp->mouse_y)) {
-                top_bar_set_tooltip(ui, ca, st_r, stats_tip);
+                chan_set_tooltip_below(ui, ca, st_r, stats_tip);
             }
         }
     }
@@ -299,7 +323,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
             ca->clicked_chrome_toggle = 1;
             *ui->f.needs_redraw = 1;
         }
-        if (sort_res.hovered) top_bar_set_tooltip(ui, ca, ca->sort_btn, STR("Sort order"));
+        if (sort_res.hovered) chan_set_tooltip_below(ui, ca, ca->sort_btn, STR("Sort order"));
         (void)rect_cut_left(&mid_r, gap_s);
 
         ca->view_btn = rect_cut_left(&mid_r, view_btn_w);
@@ -313,7 +337,7 @@ void draw_top_bar(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entry, Ch
             *ui->f.needs_redraw = 1;
         }
         if (view_res.hovered) {
-            top_bar_set_tooltip(ui, ca, ca->view_btn,
+            chan_set_tooltip_below(ui, ca, ca->view_btn,
                                 is_classic ? STR("Board view: Classic (click for Catalog)")
                                            : STR("Board view: Catalog (click for Classic)"));
         }

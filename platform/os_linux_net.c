@@ -924,3 +924,5 @@ void os_http_batch_wake(void) {
         wake(m);
     }
 }
+
+#include "platform/os_linux_post.h"

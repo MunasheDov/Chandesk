@@ -166,6 +166,17 @@ static void ini_apply_setting_kv(AppState *app, Str key, Str val, i32 *out_activ
                 break;
             }
         }
+    } else if (str_eq_nocase(key, STR("gallery_fit"))) {
+        for (i32 i = 0; i < GAL_FIT_COUNT; ++i) {
+            if (str_eq_nocase(val, str_from_cstr(kGalleryFitKeys[i]))) {
+                app->gallery_fit_mode = (GalleryFitMode)i;
+                break;
+            }
+        }
+    } else if (str_eq_nocase(key, STR("gallery_hide_thumbs")) && str_parse_i64(val, &iv)) {
+        app->gallery_hide_thumbs = (iv != 0);
+    } else if (str_eq_nocase(key, STR("pass_cookie"))) {
+        cstr_copy(app->pass_cookie, (isize)sizeof(app->pass_cookie), str_trim(val));
     } else if (out_active_tab && str_eq_nocase(key, STR("width")) && str_parse_i64(val, &iv)) {
         app->saved_win.w = i32_clamp(INI_WIN_MIN_W, (i32)iv, INI_WIN_MAX_W);
     } else if (out_active_tab && str_eq_nocase(key, STR("height")) && str_parse_i64(val, &iv)) {
@@ -206,6 +217,8 @@ b32 app_load_config(AppState *app) {
     app->os_scroll_mult  = os_detect_scroll_multiplier();
     app->show_video_type = 0;
     app->board_view_mode = BOARD_DISP_CATALOG;
+    app->gallery_fit_mode = GAL_FIT_BOTH;
+    app->gallery_hide_thumbs = 0;
     app->saved_win       = (OS_WindowPlacement){ 0, 0, app->tw.default_win_w, app->tw.default_win_h, 0, 0 };
     cstr_copy_cstr(app->update_url, (isize)sizeof(app->update_url), CHAN_DEFAULT_UPDATE_URL);
     app->next_tab_id     = 1;
@@ -509,6 +522,11 @@ void app_save_config(const AppState *app) {
     ini_fmt(&io, "scroll_speed=%.2f\n", (f64)app->scroll_speed);
     ini_fmt(&io, "show_video_type=%d\n", app->show_video_type ? 1 : 0);
     ini_fmt(&io, "board_view=%s\n", kBoardDisplayKeys[i32_clamp(0, (i32)app->board_view_mode, BOARD_DISP_COUNT - 1)]);
+    ini_fmt(&io, "gallery_fit=%s\n", kGalleryFitKeys[i32_clamp(0, (i32)app->gallery_fit_mode, GAL_FIT_COUNT - 1)]);
+    ini_fmt(&io, "gallery_hide_thumbs=%d\n", app->gallery_hide_thumbs ? 1 : 0);
+    if (app->pass_cookie[0]) {
+        ini_fmt(&io, "pass_cookie=%s\n", app->pass_cookie);
+    }
     ini_fmt(&io, "width=%d\n", app->saved_win.w);
     ini_fmt(&io, "height=%d\n", app->saved_win.h);
     if (app->saved_win.has_pos) {

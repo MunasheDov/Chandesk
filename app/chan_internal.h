@@ -32,10 +32,12 @@ typedef struct {
     Rect home_btn;
     Rect find_rect;
     Rect ram_tm_rect;
+    Rect qr_rect;
     b32  clicked_chrome_toggle;
     b32  textbox_clicked;
     b32  hit_find_overlay;
     b32  hit_ram_treemap;
+    b32  hit_qr;
     b32  hit_quote;
     b32  hit_media;
     b32  hit_yt;
@@ -254,6 +256,8 @@ void draw_find_overlay(ChanUi *ui, BrowserTab *tab, const HistoryEntry *cur_entr
                        Rect viewport);
 void draw_status_bar(ChanUi *ui, ChromeAnchors *ca);
 void ram_treemap_shutdown(AppState *app);
+void qr_shutdown(AppState *app);
+void qr_quote_post(AppState *app, BrowserTab *tab, i64 post_no, f64 now_sec);
 
 /* ---- Shared Post, Comment & Embed Layout Constants ---- */
 enum {
@@ -486,6 +490,17 @@ static const f32 kHoverMediaHudPad      = 8.0f;
 /* ---- app/chan_popovers.c ---- */
 void draw_popovers(ChanUi *ui, BrowserTab *tab, ChromeAnchors *ca);
 void draw_hover_tooltip(ChanUi *ui);
+
+static inline void chan_set_tooltip_below(ChanUi *ui, ChromeAnchors *ca, Rect r, Str tip) {
+    AppState *app = ui->app;
+    if (app->popover != POP_NONE || !tip.len) return;
+    app->hover_tooltip.active = 1;
+    app->hover_tooltip.anchor_x = r.x + r.w / 2;
+    app->hover_tooltip.anchor_y = r.y + r.h;
+    app->hover_tooltip.place_below = 1;
+    cstr_copy(app->hover_tooltip.text, (isize)sizeof(app->hover_tooltip.text), tip);
+    ca->hit_tooltip = 1;
+}
 
 static inline b32 app_cdn_video_blocked(AppState *app, const char *url) {
     enum { kSecPerMin = 60 };

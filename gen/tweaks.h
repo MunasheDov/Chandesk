@@ -64,6 +64,7 @@ typedef struct {
     f64 vol_hud_sec;
     f64 config_reload_sec;
     f64 rss_poll_sec;
+    f64 gallery_slide_sec;
     i32 default_win_w;
     i32 default_win_h;
     i32 catalog_prefetch_n;
@@ -77,7 +78,7 @@ typedef struct {
     f64            max_val;
 } ChanTweaksMeta;
 
-static const ChanTweaksMeta kChanTweaksMeta[55] = {
+static const ChanTweaksMeta kChanTweaksMeta[56] = {
     { "top_bar_h", TWEAK_F32, (f64)27.0, (f64)16.0, (f64)64.0 },
     { "tab_bar_h", TWEAK_F32, (f64)26.0, (f64)16.0, (f64)56.0 },
     { "tool_bar_h", TWEAK_F32, (f64)27.0, (f64)16.0, (f64)60.0 },
@@ -130,6 +131,7 @@ static const ChanTweaksMeta kChanTweaksMeta[55] = {
     { "vol_hud_sec", TWEAK_F64, (f64)1.40, (f64)0.30, (f64)5.0 },
     { "config_reload_sec", TWEAK_F64, (f64)1.00, (f64)0.20, (f64)10.0 },
     { "rss_poll_sec", TWEAK_F64, (f64)2.00, (f64)0.50, (f64)30.0 },
+    { "gallery_slide_sec", TWEAK_F64, (f64)5.00, (f64)1.00, (f64)60.0 },
     { "default_win_w", TWEAK_I32, (f64)1360, (f64)640, (f64)3840 },
     { "default_win_h", TWEAK_I32, (f64)860, (f64)480, (f64)2160 },
     { "catalog_prefetch_n", TWEAK_I32, (f64)36, (f64)8, (f64)120 },
@@ -189,6 +191,7 @@ static inline ChanTweaks chan_tweaks_defaults(void) {
         .vol_hud_sec = 1.40,
         .config_reload_sec = 1.00,
         .rss_poll_sec = 2.00,
+        .gallery_slide_sec = 5.00,
         .default_win_w = 1360,
         .default_win_h = 860,
         .catalog_prefetch_n = 36,
@@ -458,6 +461,11 @@ static inline b32 chan_tweaks_apply_kv(ChanTweaks *tw, Str key, Str val) {
         if (str_parse_f64(val, &v)) { tw->rss_poll_sec = f64_clamp(0.50, v, 30.0); return 1; }
         return 0;
     }
+    if (str_eq(key, STR("gallery_slide_sec"))) {
+        f64 v = 0.0;
+        if (str_parse_f64(val, &v)) { tw->gallery_slide_sec = f64_clamp(1.00, v, 60.0); return 1; }
+        return 0;
+    }
     if (str_eq(key, STR("default_win_w"))) {
         i64 v = 0;
         if (str_parse_i64(val, &v)) { tw->default_win_w = i32_clamp(640, (i32)v, 3840); return 1; }
@@ -687,6 +695,10 @@ static inline void chan_tweaks_write_ini(StrBuf *sb, const ChanTweaks *tw) {
     if (f64_abs(tw->rss_poll_sec - def.rss_poll_sec) > 0.0001) {
         if (!wrote_hdr) { sb_cstr(sb, "\n[tweaks]\n"); wrote_hdr = 1; }
         sb_fmt(sb, "rss_poll_sec=%.3f\n", tw->rss_poll_sec);
+    }
+    if (f64_abs(tw->gallery_slide_sec - def.gallery_slide_sec) > 0.0001) {
+        if (!wrote_hdr) { sb_cstr(sb, "\n[tweaks]\n"); wrote_hdr = 1; }
+        sb_fmt(sb, "gallery_slide_sec=%.3f\n", tw->gallery_slide_sec);
     }
     if (tw->default_win_w != def.default_win_w) {
         if (!wrote_hdr) { sb_cstr(sb, "\n[tweaks]\n"); wrote_hdr = 1; }

@@ -40,6 +40,8 @@ static const char *const kAppCoreSrcs[] = {
     "app/chan_comment_embed.c",
     "app/chan_post.c",
     "app/chan_views.c",
+    "app/chan_gallery.c",
+    "app/chan_qr.c",
     "app/chan_popovers.c",
     "app/chan_ram_treemap.c",
     "app/chan_syntax.c",

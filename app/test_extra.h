@@ -639,10 +639,12 @@ static void test_settings_quick_boards_and_find_overlay(void) {
     app_update_and_render(app, &inp, &cv, 2.65);
     CHECK(tt->prefetch_images == 0);
 
-    /* Hover stats string to the left of Expand -> tooltip explains Posts / Files / IPs / Page */
+    /* Hover stats string to the left of Quick Reply -> tooltip explains Posts / Files / IPs / Page */
+    i32 gal_x = exp_x - 26 - 3;
+    i32 qr_x = gal_x - 26 - 3;
     inp.btn_down[OS_MBTN_LEFT] = 0;
     inp.btn_pressed[OS_MBTN_LEFT] = 0;
-    inp.mouse_x = exp_x - 20;
+    inp.mouse_x = qr_x - 20;
     inp.mouse_y = btn_y;
     canvas_init(&cv, fb, W, H);
     app_update_and_render(app, &inp, &cv, 2.70);

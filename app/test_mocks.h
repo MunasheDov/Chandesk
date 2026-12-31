@@ -125,6 +125,12 @@ u64  os_video_ram_bytes(i32 *out_active_count) {
     return g_mock_video_ram_bytes;
 }
 void os_mem_trim(void) {}
+void os_decoded_image_free(OS_DecodedImage *img) {
+    if (!img) return;
+    os_mem_free(img->pixels);
+    os_mem_free(img->delays_ms);
+    mem_zero(img, sizeof(*img));
+}
 f32  os_detect_scroll_multiplier(void) { return 1.0f; }
 f32  os_detect_dpi_scale(void) { return g_mock_dpi_scale; }
 static OS_WindowPlacement g_mock_win_placement = {0};
@@ -205,6 +211,54 @@ b32 os_dialog_save_file(const char *t, const char *d, const char *n, char *o, is
     if (o && c > 0) o[0] = 0;
     return 0;
 }
+b32 os_dialog_open_file(const char *t, const char *d, char *o, isize c) {
+    (void)t;
+    (void)d;
+    if (o && c > 0) o[0] = 0;
+    return 0;
+}
+static char g_mock_drop_path[PATH_CAP];
+static b32  g_mock_has_drop = 0;
+static i32  g_mock_drop_x = 0;
+static i32  g_mock_drop_y = 0;
+b32 os_window_take_drop(char *out_path, isize out_cap, i32 *out_x, i32 *out_y) {
+    if (!g_mock_has_drop) return 0;
+    g_mock_has_drop = 0;
+    if (out_path && out_cap > 0) cstr_copy_cstr(out_path, out_cap, g_mock_drop_path);
+    if (out_x) *out_x = g_mock_drop_x;
+    if (out_y) *out_y = g_mock_drop_y;
+    g_mock_drop_path[0] = 0;
+    return 1;
+}
+b32 os_window_is_drop_hovering(i32 *out_x, i32 *out_y) {
+    if (out_x) *out_x = 0;
+    if (out_y) *out_y = 0;
+    return 0;
+}
+b32 os_http_get_sync_hdr(const char *u, const char *h, isize mb, u8 **ob, isize *ol, i32 *os, char oe[ERR_CAP]) {
+    (void)u;
+    (void)h;
+    (void)mb;
+    if (ob) *ob = 0;
+    if (ol) *ol = 0;
+    if (os) *os = 0;
+    if (oe) oe[0] = 0;
+    return 0;
+}
+b32 os_http_post_sync(const char *u, const char *ct, const char *h, const u8 *b, isize bl,
+                      isize mb, u8 **ob, isize *ol, i32 *os, char oe[ERR_CAP]) {
+    (void)u;
+    (void)ct;
+    (void)h;
+    (void)b;
+    (void)bl;
+    (void)mb;
+    if (ob) *ob = 0;
+    if (ol) *ol = 0;
+    if (os) *os = 0;
+    if (oe) oe[0] = 0;
+    return 0;
+}
 void os_wake_event_loop(void) {}
 
 static char  g_mock_config[65536];
@@ -244,6 +298,45 @@ b32 chan_updater_poll(UpdaterInfo *out_info) {
 }
 Str  chan_read_config_file(Arena *a) { return g_mock_config_len > 0 ? str_clone(a, str_make(g_mock_config, g_mock_config_len)) : STR_EMPTY; }
 i64  chan_config_mtime_sec(void) { return g_mock_config_mtime; }
+static i32 g_mock_qr_pick_calls = 0;
+static i32 g_mock_qr_load_calls = 0;
+static char g_mock_qr_last_file[PATH_CAP];
+static i32 g_mock_qr_captcha_calls = 0;
+static i32 g_mock_qr_post_calls = 0;
+static ChanPostForm g_mock_qr_last_form = {0};
+static ChanQrEvent g_mock_qr_ev = {0};
+static b32 g_mock_qr_has_ev = 0;
+void chan_qr_event_free(ChanQrEvent *ev) {
+    if (!ev) return;
+    os_decoded_image_free(&ev->preview);
+    os_decoded_image_free(&ev->cap_img);
+    os_decoded_image_free(&ev->cap_bg);
+    mem_zero(ev, sizeof(*ev));
+}
+u64 chan_qr_pick_file_async(void) { return (u64)(++g_mock_qr_pick_calls); }
+u64 chan_qr_load_file_async(const char *path) {
+    g_mock_qr_load_calls++;
+    if (path) cstr_copy_cstr(g_mock_qr_last_file, (isize)sizeof(g_mock_qr_last_file), path);
+    return (u64)g_mock_qr_load_calls;
+}
+u64 chan_qr_fetch_captcha_async(const char *board, i64 thread_no, const char *pass_cookie) {
+    (void)board;
+    (void)thread_no;
+    (void)pass_cookie;
+    return (u64)(++g_mock_qr_captcha_calls);
+}
+u64 chan_qr_submit_post_async(const ChanPostForm *form) {
+    g_mock_qr_post_calls++;
+    if (form) g_mock_qr_last_form = *form;
+    return (u64)g_mock_qr_post_calls;
+}
+b32 chan_qr_poll_event(ChanQrEvent *out) {
+    if (!g_mock_qr_has_ev || !out) return 0;
+    *out = g_mock_qr_ev;
+    mem_zero(&g_mock_qr_ev, sizeof(g_mock_qr_ev));
+    g_mock_qr_has_ev = 0;
+    return 1;
+}
 void chan_write_config_file(Str s) {
     isize n = isize_min(s.len, (isize)sizeof(g_mock_config) - 1);
     if (n > 0) mem_copy(g_mock_config, s.data, (usize)n);
@@ -326,6 +419,15 @@ void chan_prefetch_thread_images(const ThreadData *td, i32 max_w, i32 max_h, i32
     (void)max_h;
     (void)max_count;
     g_mock_prefetch_thread_imgs_calls++;
+}
+static i32 g_mock_prefetch_media_calls = 0;
+static u64 g_mock_prefetch_media_last_hash = 0;
+void chan_image_prefetch_media(u64 key_hash, const char *url, i32 max_w, i32 max_h) {
+    (void)url;
+    (void)max_w;
+    (void)max_h;
+    g_mock_prefetch_media_calls++;
+    g_mock_prefetch_media_last_hash = key_hash;
 }
 void chan_image_evict_idle(f64 now_sec, f64 max_media_idle_sec, f64 max_thumb_idle_sec) {
     (void)now_sec;

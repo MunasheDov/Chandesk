@@ -47,6 +47,10 @@ enum {
     CHAN_JOB_DECODE_MEM   = 6,
     CHAN_JOB_UPD_CHECK    = 7,
     CHAN_JOB_UPD_DOWNLOAD = 8,
+    CHAN_JOB_QR_PICK      = 9,
+    CHAN_JOB_QR_LOAD_FILE = 10,
+    CHAN_JOB_QR_CAPTCHA   = 11,
+    CHAN_JOB_QR_POST      = 12,
 };
 
 typedef struct {
@@ -458,6 +462,7 @@ static void chan_exec_image_job(ChanWorkerJob *job) {
 }
 
 #include "app/chan_updater_jobs.h"
+#include "app/chan_qr_jobs.h"
 
 /* ---- Worker queue scheduling ---- */
 
@@ -541,6 +546,10 @@ static void chan_worker_main(void *arg) {
             case CHAN_JOB_COPY_MEDIA:   chan_exec_copy_media_job(job); break;
             case CHAN_JOB_UPD_CHECK:    chan_exec_upd_check_job(job); break;
             case CHAN_JOB_UPD_DOWNLOAD: chan_exec_upd_download_job(job); break;
+            case CHAN_JOB_QR_PICK:      chan_exec_qr_pick_job(job); break;
+            case CHAN_JOB_QR_LOAD_FILE: chan_exec_qr_load_file_job(job); break;
+            case CHAN_JOB_QR_CAPTCHA:   chan_exec_qr_captcha_job(job); break;
+            case CHAN_JOB_QR_POST:      chan_exec_qr_post_job(job); break;
             case CHAN_JOB_PRUNE_CACHE:
                 PROF_BEGIN("cache_prune_job");
                 chan_media_cache_prune_dir(g_thumbs_dir, CHAN_DISK_THUMBS_CAP_BYTES, CHAN_CACHE_PRUNE_MAX);
@@ -586,6 +595,7 @@ void chan_jobs_init(void) {
     g_res_head = 0;
     g_res_tail = 0;
     g_res_count = 0;
+    chan_qr_events_clear_locked();
     g_img_render_frame = 1;
     g_img_active_frame = 0;
     g_img_ram_bytes = 0;
@@ -652,6 +662,7 @@ void chan_jobs_shutdown(void) {
     g_res_head = 0;
     g_res_tail = 0;
     g_res_count = 0;
+    chan_qr_events_clear_locked();
     mem_zero(&g_reads, sizeof(g_reads));
     g_job_head = 0;
     g_job_tail = 0;
